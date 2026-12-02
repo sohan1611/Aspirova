@@ -239,7 +239,7 @@ uv run python -m scripts.flag_listing --slug <slug> --clear
 Use `--kind recalled` for a recalled listing. `--source-url` is optional but must be HTTPS when supplied; without it, the Aspirova listing page and founder note are the reference, with no external warning link. Repeating a command is safe. Flagged listings are retained by closed-listing cleanup so saved warnings and notice links remain available. Clearing restores the prior status and removes only the closure timestamp created by the flag. The command refreshes the API detail cache and then requests listing-page revalidation after commit; check both printed results. Saved notices run with the existing daily `--closing-soon` worker. Email follows the Saved listings preference; in-app warnings stay on. Closures settle for 24 hours. The breaker holds each candidate when catalogue-wide early closures within 24 hours either side of its own `closed_at` exceed `SAVED_CLOSURE_NOTICE_BREAKER` (default 1500); safety bypasses it. One query per run reads hourly counts from the last 8 days, covering the full window of every 7-day candidate. Held candidates get no in-app row or email, and stay held on later runs unless closures reopen. A held candidate's pending email is cancelled like any other ineligible event. The run logs one warning with the number held and the largest window count.
 
 For flags and clears, the order is **DB commit → API detail refresh → listing-page revalidation**.
-The refresh bypasses the cached detail and replaces it before Vercel regenerates the listing page.
+The refresh bypasses the cached detail and replaces it before the Cloudflare Worker regenerates the listing page.
 When both requests succeed, the listing page updates at once on its next request. Founder commands
 leave landing list pages alone so they cannot regenerate from still-cached feeds: feeds catch up
 within the normal API window (15 minutes), and list pages within their normal window (up to 6 h).
@@ -284,8 +284,8 @@ repeating its resolution and note is a no-op (no repeated correction or reporter
 Each resolve accepts at most one listing action, supports `--dry-run`, and commits the report,
 listing diff and in-app notice together. Resolving an open report records triage at the same time.
 For a resolution with a listing action, the order is **DB commit → API detail refresh → listing-page
-revalidation**. Both results are printed. The API refresh replaces the detail cache before Vercel
-regenerates it, so the listing page updates at once on its next request when both calls succeed.
+revalidation**. Both results are printed. The API refresh replaces the detail cache before the frontend
+regenerates the listing page on its next request when both calls succeed.
 Actionless resolutions and triage do not refresh listings. Repeating a listing-action resolution
 retries the cache work without changing the outcome or sending a second reporter email.
 Founder corrections do not revalidate landing list pages: feeds catch up within the normal API

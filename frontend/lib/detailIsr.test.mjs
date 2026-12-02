@@ -127,8 +127,26 @@ test("existing API callers keep cache windows, including the OG route and client
   assert.equal(clientSnapshot.expiresAt - clientSnapshot.loadedAt, week * 1000);
 });
 
+test("opportunity OG images use standard cache control", async () => {
+  const load = testModuleLoader({
+    "next/og": {
+      ImageResponse: class extends Response {
+        constructor(_element, options) { super(null, options); }
+      },
+    },
+    "@/app/opengraph-image": { __esModule: true, default: component },
+    "@/lib/api": { getOpportunity: async () => ({ title: "Example role", category: "job", meta: {} }) },
+  });
+  const image = await load("app/opportunity/[slug]/opengraph-image.tsx").default({
+    params: Promise.resolve({ slug: "example" }),
+  });
+  assert.deepEqual(Array.from(image.headers), [
+    ["cache-control", "public, max-age=86400, stale-while-revalidate=604800"],
+  ]);
+});
+
 test("only the company directory owns the loading boundary", () => {
-  for (const filename of ["app/companies/(directory)/page.tsx", "app/companies/(directory)/loading.tsx", "app/companies/error.tsx"]) {
+  for (const filename of ["app/companies/(directory)/page.tsx", "app/companies/(directory)/page/[n]/page.tsx", "app/companies/(directory)/loading.tsx", "app/companies/error.tsx"]) {
     assert.ok(fs.existsSync(new URL("../" + filename, import.meta.url)), filename);
   }
   for (const filename of ["app/loading.tsx", "app/companies/loading.tsx", "app/companies/page.tsx", "app/companies/[slug]/loading.tsx", "app/companies/[slug]/page/loading.tsx", "app/companies/[slug]/page/[n]/loading.tsx", "app/opportunity/loading.tsx", "app/opportunity/[slug]/loading.tsx"]) {
@@ -149,7 +167,7 @@ test("Next config initializes Cloudflare bindings only for development", async (
   for (const agent of ["", "Mozilla/5.0", "Googlebot", "Twitterbot"]) assert.ok(config.htmlLimitedBots.test(agent));
 });
 
-test("the ISR registration guard requires every detail route", () => {
+test("the ISR registration guard requires the detail and companies directory pagination routes", () => {
   const source = fs.readFileSync(new URL("../scripts/check-isr-registration.mjs", import.meta.url), "utf8")
     .replace(/^import .*;\r?\n/gm, "").replaceAll("import.meta.url", JSON.stringify(import.meta.url));
   const staticRoutes = Object.fromEntries(Object.entries({
@@ -161,8 +179,8 @@ test("the ISR registration guard requires every detail route", () => {
     "/jobs/page/[n]", "/jobs/in/[place]", "/jobs/role/[role]", "/programme/[slug]",
     "/remote/page/[n]", "/scholarships/page/[n]",
   ].map(route => [route, {}]));
-  const detailRoutes = ["/opportunity/[slug]", "/companies/[slug]", "/companies/[slug]/page/[n]"];
-  for (const route of detailRoutes) dynamicRoutes[route] = {};
+  const checkedRoutes = ["/opportunity/[slug]", "/companies/[slug]", "/companies/[slug]/page/[n]", "/companies/page/[n]"];
+  for (const route of checkedRoutes) dynamicRoutes[route] = {};
   function run(routes) {
     const errors = [];
     let exitCode = 0;
@@ -179,7 +197,7 @@ test("the ISR registration guard requires every detail route", () => {
     return { errors, exitCode };
   }
   assert.equal(run(dynamicRoutes).exitCode, 0);
-  for (const route of detailRoutes) {
+  for (const route of checkedRoutes) {
     const routes = { ...dynamicRoutes };
     delete routes[route];
     const { errors, exitCode } = run(routes);

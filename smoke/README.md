@@ -1,6 +1,6 @@
 # Production smoke checks
 
-Small, anonymous, read-only canaries for the public Vercel frontend and Render API.
+Small, anonymous, read-only canaries for the public Cloudflare Workers frontend and Render API.
 This folder has its own uv environment; backend/frontend dependencies are untouched.
 
 Checks: API health (one retry after 20 seconds), home search/CTA, uncaught home page
@@ -60,8 +60,8 @@ Source rows track programmes, not a count of open opportunities. See the
 
 Before comparing counts, the canary waits up to **360 seconds**, polling every
 **20 seconds**, for a 200 coverage response whose `source_digest` matches both
-checked-out calendar JSON files. Vercel and Render deploy independently: the
-frontend can finish while the API still serves the preceding source data or
+checked-out calendar JSON files. Cloudflare Workers and Render deploy independently.
+The frontend can finish while the API still serves the preceding source data or
 returns 404 for a newly added endpoint. Connection failures are failed polls too.
 A wait logs elapsed seconds and poll count; a timeout reports the expected digest,
 last HTTP status and last digest, and points to the Render deploy. A matching

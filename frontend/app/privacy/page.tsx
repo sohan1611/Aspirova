@@ -165,7 +165,7 @@ export default function PrivacyPage() {
             <strong className="font-semibold text-foreground">Render</strong> for our API, hosted in Singapore.
           </li>
           <li>
-            <strong className="font-semibold text-foreground">Vercel</strong> for the website, including cookieless visit statistics.
+            <strong className="font-semibold text-foreground">Cloudflare</strong> for website hosting, DNS, security, and cookieless visit statistics via Cloudflare Web Analytics.
           </li>
           <li>
             <strong className="font-semibold text-foreground">Razorpay</strong> for payments.

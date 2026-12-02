@@ -31,7 +31,8 @@
 | Conversion — optimistic | **5%** | Achievable with indispensable Pro features |
 | Render (backend) | $7/mo | always-on API |
 | Supabase | $0 ≤~1k users, then $25/mo | free ≤500MB, Pro from ~5k |
-| Vercel + GitHub Actions | $0 | frontend + crawlers on free tiers |
+| Cloudflare Workers Paid | $5/mo base | Next.js via OpenNext, Cloudflare DNS/WAF, R2 incremental cache (`aspirova-next-cache`), D1 tag cache (`aspirova-next-tags`) |
+| GitHub Actions | $0 | crawlers on the free tier |
 | Upstash Redis | $0 → $5 → $10 | serverless, pay-per-use |
 | Email (AWS SES) | $0.10 / 1,000 emails | daily digest ≈ 30 emails/active user/mo |
 | AI (run lean) | $3 → $20/mo | **fixed-ish** — scales with opportunities, not users (Doc 05) |
@@ -42,23 +43,28 @@
 
 ## 3. Realistic scenario (3% conversion, lean operation, ₹95/$)
 
-Revenue = payers × ₹47.5. Out-of-pocket = costs − revenue.
+Revenue = payers × ₹47.5. Monthly net = revenue − costs.
 
-| Users | Payers | Costs ₹/mo | Subscription income ₹/mo | **Out of pocket ₹/mo** |
+| Users | Payers | Costs ₹/mo | Subscription income ₹/mo | **Monthly net ₹/mo** |
 |------:|-------:|-----------:|-------------------------:|-----------------------:|
-| 100    | 3   | ~1,074 | 143    | **−931** |
-| 500    | 15  | ~1,283 | 713    | **−570** |
-| 1,000  | 30  | ~1,520 | 1,425  | **−95** (≈ break-even) |
-| 5,000  | 150 | ~6,175 | 7,125  | **+950** (profit) |
-| 10,000 | 300 | ~8,835 | 14,250 | **+5,415** (profit) |
+| 100    | 3   | ~1,549 | 143    | **−1,406** |
+| 500    | 15  | ~1,758 | 713    | **−1,045** |
+| 1,000  | 30  | ~1,995 | 1,425  | **−570** |
+| 5,000  | 150 | ~6,650 | 7,125  | **+475** (profit) |
+| 10,000 | 300 | ~9,310 | 14,250 | **+4,940** (profit) |
 
-**What changed vs the old ₹25/₹30 model — and why it matters:** raising prices to ₹39/₹49 lifts ARPPU from ₹29.25 → ₹47.5 (**+62%**). That, combined with lean costs, **moves break-even from ~10,000 users down to ~1,100 users.** The pricing change is the single biggest improvement to viability.
+Raising prices from ₹25/₹30 to ₹39/₹49 lifted blended monthly revenue per paying user from ₹29.25 to ₹47.5 (**+62%**). The largest monthly loss among the modeled scenarios is **₹1,406 at 100 users**, within the ₹2,000/mo budget.
 
-- **You reach roughly break-even at ~1,000 users** (−₹95/mo, a rounding error).
-- **You are clearly profitable from ~1,500 users onward**, reaching **+₹5,415/mo at 10,000 users.**
-- **Out-of-pocket never exceeds ~₹931/mo** (at 100 users) and shrinks from there — **comfortably inside a ₹2,000/mo budget the entire way.**
+The breakdown includes $5 for Cloudflare Workers Paid at each tier.
 
-**Cost breakdown (USD, ×95 → ₹):** 100u: Render 7 + domain 1 + email 0.3 + AI 3 = $11.3. 1k: 7+1+3+5 = $16. 5k: 7+1+Supabase 25+Upstash 5+email 15+AI 12 = $65. 10k: 7+1+25+10+30+20 = $93. *(If you run fuller AI rather than lean, add roughly $15–30/mo at scale — still profitable past ~2k users.)*
+| Users | Monthly costs in USD | Total |
+|------:|----------------------|------:|
+| 100 | Cloudflare 5 + Render 7 + domain 1 + email 0.3 + AI 3 | $16.30 |
+| 1,000 | Cloudflare 5 + Render 7 + domain 1 + email 3 + AI 5 | $21 |
+| 5,000 | Cloudflare 5 + Render 7 + domain 1 + Supabase 25 + Upstash 5 + email 15 + AI 12 | $70 |
+| 10,000 | Cloudflare 5 + Render 7 + domain 1 + Supabase 25 + Upstash 10 + email 30 + AI 20 | $98 |
+
+A fuller AI rollout would add roughly $15–30/mo at scale.
 
 ---
 
@@ -66,13 +72,13 @@ Revenue = payers × ₹47.5. Out-of-pocket = costs − revenue.
 
 Same lean costs; only conversion changes.
 
-| Users | Payers | Income ₹/mo | Costs ₹/mo | **Out of pocket ₹/mo** |
+| Users | Payers | Income ₹/mo | Costs ₹/mo | **Monthly net ₹/mo** |
 |------:|-------:|------------:|-----------:|-----------------------:|
-| 1,000  | 50  | 2,375  | 1,520 | **+855 (profit)** |
-| 5,000  | 250 | 11,875 | 6,175 | **+5,700 (profit)** |
-| 10,000 | 500 | 23,750 | 8,835 | **+14,915 (profit)** |
+| 1,000  | 50  | 2,375  | 1,995 | **+380 (profit)** |
+| 5,000  | 250 | 11,875 | 6,650 | **+5,225 (profit)** |
+| 10,000 | 500 | 23,750 | 9,310 | **+14,440 (profit)** |
 
-At 5% conversion you're **profitable below 1,000 users.** Conversion remains the highest-leverage variable: every paywall decision is a bet on this number.
+At 5% conversion the model shows a profit at 1,000 users.
 
 ---
 
@@ -80,7 +86,7 @@ At 5% conversion you're **profitable below 1,000 users.** Conversion remains the
 
 Even though the new pricing makes B2C viable on its own, these stack on top:
 
-1. **Conversion (3%→5%)** — at 1,000 users this is the difference between −₹95 and +₹855/mo. Fully in your control via Match/Copilot/instant alerts.
+1. **Conversion (3%→5%)** — at 1,000 users this is the difference between −₹570 and +₹380/mo. Fully in your control via Match/Copilot/instant alerts.
 2. **B2B campus licenses** — one license at ₹30,000/yr = ₹2,500/mo = the revenue of **~53 Pro subscribers**, from one relationship at ~zero incremental cost. A single deal makes you solidly profitable at **1,000 users**; a few deals dwarf B2C.
 3. **Annual plans (₹399/₹499)** — ~15% discount the student happily takes; you get cash upfront, ~12× fewer transactions, and far less involuntary churn (failed monthly auto-renewals — the silent killer of micro-subscriptions). Highlight annual as the default.
 4. **Ethical, clearly-labeled sponsored listings** — never pollute the organic feed.
@@ -93,7 +99,7 @@ Even though the new pricing makes B2C viable on its own, these stack on top:
 - **Change detection (Doc 04 §6):** unchanged pages skip parse + dedup + AI — keeps the AI line flat as crawl frequency rises.
 - **Lean AI (Doc 05):** cheapest model, short outputs, extractive fallback, enrich once per *canonical* opp after dedup. Embeddings are ~free; LLM summaries are the cost.
 - **Email discipline:** one daily digest (not per-opportunity), company + domain alerts grouped per user within follow limits (Free 1, Pro Lite 5, Pro unlimited); paid plans get crawl-time alerts and Free gets at most one per UTC day, suppress inactive recipients, Resend → SES at scale. Halving the active-recipient rate halves the email line.
-- **Free tiers everywhere:** Vercel, GitHub Actions, Supabase-free (≤1k), Upstash-free early.
+- **Free tiers:** GitHub Actions, Supabase-free (≤1k), Upstash-free early.
 - **Render stays light:** never run crawlers/Playwright on the paid dyno.
 
 ---
@@ -115,8 +121,8 @@ Even though the new pricing makes B2C viable on its own, these stack on top:
 ## 8. Bottom line
 
 With **Pro Lite ₹39 / Pro ₹49** (annual ₹399 / ₹499, ~15% off) at **₹95/$**:
-- Running lean, **out-of-pocket stays under ~₹950/mo at every stage** — well inside a ₹2,000/mo budget.
-- **Break-even at ~1,000 users; profitable from ~1,500 users** on subscriptions alone at a sober 3% conversion.
+- The largest monthly loss in the lean scenarios is **₹1,406**, within a ₹2,000/mo budget.
+- At 3% conversion, the model shows a monthly loss at **1,000 users** and a profit at **5,000 users** on subscriptions alone.
 - A **single campus B2B deal** brings profit forward to ~1,000 users; higher conversion or annual uptake accelerates it further.
 - As a *project*, the takeaway is simpler: it costs little to run, and the economics are sound enough to go live later without re-architecting.
 
@@ -125,7 +131,7 @@ With **Pro Lite ₹39 / Pro ₹49** (annual ₹399 / ₹499, ~15% off) at **₹9
 ## Footnote — arithmetic, so figures are auditable
 
 - Payers = round(users × conversion). Income₹ = payers × 47.5. Costs₹ = Σ(USD line items) × 95.
-- Out-of-pocket₹ = Costs₹ − Income₹ (negative = loss, positive = profit).
+- Monthly net in rupees equals income minus costs. Negative values show a loss.
 - Annual saving% = (12×monthly − annual) ÷ (12×monthly). Pro Lite 69/468 = 14.7%; Pro 89/588 = 15.1%.
 - All rupee figures rounded for display; recompute from raw for decisions.
 

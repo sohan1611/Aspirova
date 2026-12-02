@@ -28,11 +28,15 @@ Numbers move daily; `GET /stats` is the live answer.
 ## Architecture
 
 ```
-Next.js 16 (Vercel) ──► FastAPI / Python 3.12 (Render, Singapore) ──► Postgres (Supabase, Mumbai)
-                                      ▲                                        ▲
-                                      │                                        │
-                        Upstash Redis (cache + rate limit)     GitHub Actions (crawlers, cron)
+Next.js 16 (Cloudflare Workers) ──► FastAPI / Python 3.12 (Render, Singapore) ──► Postgres (DigitalOcean, Singapore)
+                                             ▲                                             ▲
+                                             │                                             │
+                               Upstash Redis (cache + rate limit)         GitHub Actions (crawlers, cron)
 ```
+
+OpenNext runs the frontend on the `aspirova-web` Worker. Cloudflare provides DNS and WAF.
+The incremental cache uses R2 (`aspirova-next-cache`), with the tag cache in D1
+(`aspirova-next-tags`).
 
 Three decisions carry most of the design:
 
@@ -66,10 +70,8 @@ script that loads authored content. A stale registry degrades to *informative*, 
 The whole thing runs on free and near-free tiers, and the engineering reflects that. Real constraints
 that drove real decisions:
 
-- Vercel's free tier allows **4h/month** of Fluid Active CPU, so ~20,700 crawlable pages and OG
-  images are served from ISR cache rather than invoking a function per request.
-- Supabase egress is the binding database limit, so the test suite is run selectively against
-  production rather than in full.
+- **Cloudflare Workers Paid starts at $5/month.** Public pages use ISR to limit repeat renders, and
+  `wrangler.jsonc` caps CPU at 1 second per request.
 - GitHub Actions minutes are budgeted; the crawler was refactored to set-based bulk operations once
   round-trip latency — not commit frequency — was measured as the real bottleneck.
 
@@ -120,6 +122,10 @@ pnpm dev
 Both need local env files that are not in git — see `backend/.env.example` and
 `frontend/.env.local.example` for the required keys, plus [`backend/README.md`](backend/README.md)
 and [`frontend/README.md`](frontend/README.md).
+
+Deploy the frontend from `frontend/` with `pnpm run deploy` after authenticating Wrangler.
+The [`deploy-cloudflare` workflow](.github/workflows/deploy-cloudflare.yml) deploys frontend
+changes on `master` once `CLOUDFLARE_API_TOKEN` is set in GitHub Actions secrets.
 
 ## License
 

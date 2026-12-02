@@ -14,13 +14,11 @@
 ## The canon is law
 `docs/` is the single source of truth. `docs/README.md` is the index + append-only **Decision log** (never contradict a **Binding** row without an architect amendment). Docs 01-08 cover product/architecture/data/crawler/AI/pricing/roadmap/governance. Phase handoffs + reports live in `docs/handoffs/`. **Doc 08 §3 HARD RULES are the merge gate.**
 
-## Where things stand (2026-06-30)
-- **Phase 1 (Foundation + Ingestion + Read API + Frontend): DONE, reviewed (PASS), and DEPLOYED live.**
+## Where things stand (2026-12-02)
+- **Phases 1 and 2 are deployed.** See `CLAUDE.md` for current project status and the `docs/README.md` decision log for binding rulings.
   - Backend: FastAPI on **Render Singapore** → `https://aspirova-api.onrender.com`
-  - Frontend: Next.js on **Vercel** → `https://aspirova.vercel.app`
-  - DB: **Supabase Postgres, ap-south-1 (Mumbai)**; crawler on **GitHub Actions** (repo `sohan1611/Aspirova`)
-- **Phase 2 (Production-ready platform): HANDED OFF — start here.** Read `docs/handoffs/PHASE-2-HANDOFF.md`. Begin at **Part 2.1 (rate limiting + caching)** — most urgent, since the API is already public.
-  - Binding rulings carried in: **Lever-1** (crawler set-based bulk ops) must land *before* new adapters; **rate limiting is urgent**; **Lever-2** (Supabase→Singapore migration) is deferred pending isolated `X-DB-Time-Ms` measurement; **all AI is out of scope until Phase 3.**
+  - Frontend: Next.js via OpenNext on **Cloudflare Workers Paid ($5/month)** → `https://www.aspirova.org`
+  - DB: **DigitalOcean Postgres (Singapore)**. Supabase (Mumbai) serves Auth and Storage. The crawler runs on **GitHub Actions** (repo `sohan1611/Aspirova`).
 
 ## Local setup (after clone/unzip on a new machine)
 - **Backend:** Python 3.12+ and `uv`. `cd backend && uv sync`, then `uv run uvicorn api.main:app --reload`. Tests: `uv run pytest`. Migrations: `uv run alembic upgrade head`.
@@ -33,5 +31,7 @@
 - Commit as **`sohan1611`** (`sohanmandal1611@gmail.com`). **Never** add a `Co-Authored-By: Codex` trailer. **Never** add Dependabot. Only `sohan1611` should appear as a contributor.
 - Branch for changes; commit/push when the work for a part is done and green (ruff + black + pytest for backend; eslint + tsc for frontend).
 
-## Cloud infra (all under the user's accounts; secrets already configured)
-Supabase (Mumbai) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Vercel (Hobby) · GitHub Actions (crawler + CI). `DATABASE_URL` is set as a GitHub Actions secret. Phase 2 will add: Razorpay, Resend, Upstash, and R2/B2 (user creates these when prompted).
+## Cloud infra
+DigitalOcean (Singapore, Postgres) · Supabase (Mumbai, Auth and Storage) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Cloudflare (DNS, WAF, Worker `aspirova-web`, R2 incremental cache `aspirova-next-cache`, D1 tag cache `aspirova-next-tags`) · GitHub Actions (crawler + CI) · Vercel (domain registrar).
+
+Deploy from `frontend/` with `pnpm run deploy` after authenticating Wrangler, or use the `deploy-cloudflare` workflow once `CLOUDFLARE_API_TOKEN` is set in GitHub Actions secrets. `DATABASE_URL` is a GitHub Actions secret.

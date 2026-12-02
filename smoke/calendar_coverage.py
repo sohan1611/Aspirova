@@ -35,7 +35,7 @@ def wait_for_deployed_coverage(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Wait out independent Vercel/Render deploys using anonymous coverage reads."""
+    """Wait for independent frontend and API deploys using anonymous coverage reads."""
     if timeout_s < 0 or interval_s <= 0:
         raise ValueError("timeout_s must be nonnegative and interval_s positive")
     started = clock()
