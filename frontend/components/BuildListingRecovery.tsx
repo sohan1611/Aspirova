@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import CompanyFavicon from "@/components/CompanyFavicon";
+import CompanyDirectoryResults from "@/components/CompanyDirectoryResults";
 import CompanyOpportunities from "@/components/CompanyOpportunities";
 import ProgrammeCard from "@/components/ProgrammeCard";
 import ProgrammeAlmanac from "@/components/ProgrammeAlmanac";
 import { ListingEmpty, ListingFailure } from "@/components/ListingFeedback";
 import { getCompanies, getCompanyPage, getProgrammes, type ProgrammeParams } from "@/lib/api";
+import { totalCompanyPages } from "@/lib/companiesDirectory";
 import { failedList, loadedList, type ListState } from "@/lib/listState";
 
 // Only the explicit CI/local-build failure shell uses this recovery path. Fetch
@@ -50,21 +50,16 @@ export function ProgrammeBuildRecovery({ params, pathname = "/programmes", query
   </>;
 }
 
-export function CompaniesBuildRecovery() {
+export function CompaniesBuildRecovery({ page }: { page: number }) {
   const { state, retry } = useBuildListing(getCompanies, arrayCount);
   const companies = state.data;
   if (!companies || (state.status === "failed" && !companies.length)) return <ListingFailure retry={retry} />;
-  if (state.status === "empty") return <ListingEmpty pathname="/companies" title="No companies are hiring here yet." />;
+  if (page > totalCompanyPages(companies.length)) {
+    return <ListingEmpty pathname="/companies" title="Page not found" description="Browse the companies directory from the first page." />;
+  }
   return <>
     {state.status === "failed" && <ListingFailure retry={retry} loadedAt={state.loadedAt} />}
-    <p className="my-4 text-sm text-muted-foreground">{companies.length} companies</p>
-    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-      {companies.map(company => <Link key={company.slug} href={`/companies/${encodeURIComponent(company.slug)}`} className="rounded-lg border border-border bg-card p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <CompanyFavicon company={company} size={70} />
-        <h2 className="mt-4 font-serif text-lg font-bold">{company.name}</h2>
-        <p className="mt-2 text-sm text-muted-foreground">{company.active_count} open roles</p>
-      </Link>)}
-    </div>
+    <CompanyDirectoryResults companies={companies} page={page} />
   </>;
 }
 

@@ -44,7 +44,7 @@
                                                  │ writes
                                                  ▼
                     ┌───────────────────────────────────────────────────┐
-                    │            POSTGRES  (Supabase managed)            │
+                    │         POSTGRES (DigitalOcean, Singapore)        │
                     │  relational • tsvector FTS • pg_trgm • pgvector    │
                     │  • job queue (SKIP LOCKED) • events (partitioned)  │
                     └───────────────────────────────────────────────────┘
@@ -54,11 +54,11 @@
                          │                  READ PATH                      │
                          │             (fast, cheap, always-on)            │
                          │                                                 │
-   ┌──────────┐          │   ┌──────────────┐        ┌──────────────────┐  │
-   │ Browser/ │  HTTPS   │   │  FastAPI     │        │ Notification     │  │
-   │ Next.js  │◄────────►│   │  (Render)    │◄──────►│ Worker (cron)    │──┼──► Resend/SES
-   │ (Vercel) │   REST   │   │  - search    │        │ - digest         │  │
-   └──────────┘          │   │  - feed      │        │ - instant alerts │  │
+   ┌────────────┐        │   ┌──────────────┐        ┌──────────────────┐  │
+   │ Browser/   │ HTTPS  │   │  FastAPI     │        │ Notification     │  │
+   │ Next.js    │◄──────►│   │  (Render)    │◄──────►│ Worker (cron)    │──┼──► Resend/SES
+   │ Cloudflare │ REST   │   │  - search    │        │ - digest         │  │
+   └────────────┘        │   │  - feed      │        │ - instant alerts │  │
         ▲                │   │  - copilot   │        └──────────────────┘  │
         │ SSR/SEO        │   │  - match     │                              │
         │ pages          │   └──────┬───────┘   ┌──────────────┐           │
@@ -75,16 +75,20 @@
 
 ## 3. Component-by-component
 
-### 3.1 Frontend — Next.js on Vercel
-- **Decision:** Next.js (App Router), hosted on **Vercel free (Hobby) tier**.
-- **Why:** (1) Server-side rendering gives every opportunity page an SEO-indexable URL — a core growth surface (Doc 01). (2) Vercel's free tier is generous and purpose-built for Next.js — *zero* infra cost for the frontend. (3) Edge caching of public pages = fast + cheap.
-- **Rejected:** SPA (React/Vite) — loses SSR/SEO, the whole organic-growth engine. Hosting frontend on Render — wastes the paid dyno on static serving Vercel does free.
+### 3.1 Frontend — Next.js on Cloudflare Workers
+- **Decision (2026-12-02):** OpenNext deploys the Next.js App Router to `aspirova-web` on
+  **Cloudflare Workers Paid ($5/month)**. Cloudflare handles DNS and WAF.
+- **Why:** Server-rendered opportunity pages give search engines indexable URLs (Doc 01). The
+  OpenNext incremental cache uses R2 (`aspirova-next-cache`) with a regional cache, D1
+  (`aspirova-next-tags`) for tags, and a Durable Object queue for regeneration.
+- **Deployments:** Run `pnpm run deploy` from `frontend/` after authenticating Wrangler, or use
+  the `deploy-cloudflare` workflow once `CLOUDFLARE_API_TOKEN` is set in GitHub Actions secrets.
 - **Note:** Public opportunity pages are statically generated / ISR-cached; authenticated dashboard is client-rendered against the API.
 
-**Amendment (2026-08-09) — "zero infra cost" was wrong at this page count.** The claim above
-held when the catalogue was small. At ~20,400 indexed opportunities it is false, and the free
-tier was exceeded on three meters at once: ISR Writes 434K/200K, Fluid Active CPU 6h15m/4h,
-Fast Origin Transfer 9.82GB/10GB.
+**Historical amendment (2026-08-09) — Vercel Hobby costs at catalogue scale.** The original
+free-tier decision held while the catalogue was small. At ~20,400 indexed opportunities, two
+meters exceeded their limits and a third approached its limit. ISR Writes reached 434K/200K,
+Fluid Active CPU reached 6h15m/4h, and Fast Origin Transfer reached 9.82GB/10GB.
 
 - **The governing relationship is `renders/day ≈ cacheable paths ÷ revalidate window`.** Every
   ISR regeneration is a *full server render*, so one regeneration bills three meters at once:
@@ -111,7 +115,7 @@ Fast Origin Transfer 9.82GB/10GB.
   `last_seen_at` touch. Time-based revalidation remains only as a backstop. This decouples
   freshness from cost: without it, freshness can only be bought with renders.
 
-**Amendment (2026-08-14) — the ROOT CAUSE, and the rule that matters most.** Everything above
+**Historical amendment (2026-08-14) — the ROOT CAUSE, and the rule that matters most.** Everything above
 was real but marginal, because for three weeks the dominant term was never touched.
 
 - **A route's ISR window is the MINIMUM of its `export const revalidate` and the
@@ -141,14 +145,14 @@ was real but marginal, because for three weeks the dominant term was never touch
 - **Render stays light:** the web dyno only serves API + SSR data. It must **never** run Playwright or heavy crawl/enrich loops (those are GH Actions). 0.5 CPU / 512MB is fine for a JSON API at this scale; it is *not* fine for headless Chromium.
 
 ### 3.3 Crawlers — Python workers on GitHub Actions cron
-- **Decision:** Crawl/normalize/dedup/enrich pipeline runs as scheduled **GitHub Actions** workflows (cron + job matrix for parallel sources), writing to Supabase.
+- **Decision:** Crawl/normalize/dedup/enrich pipeline runs as scheduled **GitHub Actions** workflows (cron + job matrix for parallel sources), writing to the app database.
 - **Why:** GitHub Actions gives **free scheduled compute** (generous monthly minutes for the relevant account tier), perfectly suited to "run every 1–6–24h, do work, exit." It keeps the heavy, bursty, RAM-hungry work entirely off the paid Render dyno. Matrix builds parallelize sources for free.
 - **Rejected:** Always-on crawler service on Render (would need a bigger, costlier instance and wastes money idling between crawls). Celery+Redis worker fleet (operational overhead unjustified at this scale).
 - **Detail in Doc 04.** Failure recovery: each source run is independent; a failed adapter logs + alerts but doesn't fail the batch.
 
-### 3.4 Database — Postgres via Supabase
-- **Decision:** Single **Postgres** (Supabase), with `pg_trgm`, `tsvector`, `pgvector` extensions.
-- **Why:** One managed database is the store, the search engine, the vector index, and the job queue. Supabase free tier (Postgres + auth + 500MB) gets us to thousands of users at $0; Pro ($25/mo) scales well past that. Managed = no DBA work for a solo founder.
+### 3.4 Database — Postgres on DigitalOcean
+- **Decision (2026-10-21):** The app uses a single self-managed **Postgres 17** database on DigitalOcean in Singapore at about ₹810/month. Supabase serves Auth and Storage. See the decision log and the [database runbook](../infra/db/RUNBOOK.md).
+- **Why:** One database handles storage, search, vector indexing, and the job queue. The app database previously ran on Supabase, where Pro had become the largest infrastructure cost.
 - **Rejected:** Self-hosted Postgres on Render (ops burden, backups, no free tier benefit). Separate Elasticsearch/Pinecone/RabbitMQ (each is cost + ops we have not earned). See Doc 03 for why Postgres FTS/vector is sufficient.
 
 ### 3.5 Search — Postgres FTS + trigram

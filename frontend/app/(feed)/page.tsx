@@ -15,8 +15,8 @@ import { fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalend
 import { type FeedResultData, defaultFeedRequest, loadFeedData } from "@/lib/feedQuery";
 import type { OpportunityListItem, StatsResponse } from "@/lib/types";
 
-// ISR. This page no longer reads `searchParams` - that is what forced a full
-// server render on every visit, which is what exhausted the Vercel CPU budget.
+// Keep this page on ISR by leaving `searchParams` to the client. Reading them
+// here would force a full server render on every visit.
 // Filtered and search URLs are handled by FeedResults after hydration.
 // Literal, not an imported constant, because Next only honours a statically
 // analysable value here.
@@ -77,9 +77,9 @@ export default async function HomePage() {
   const asOf = Date.parse(`${calendarQuery.from}T00:00:00+05:30`);
   // IST midnight can fall inside a six-hour cache bucket. Refresh the closing
   // snapshot when its cutoff changes, before filtering out yesterday's dates.
-  // Run reads concurrently: each withBuildFallback has a total 40s Vercel
-  // build budget, leaving room under Next's 60s page limit for the recovery
-  // shell to render. A failed/null feed is retried on client mount and by ISR.
+  // Run reads concurrently. Each withBuildFallback has a 40s hosted build
+  // budget, leaving room under Next's 60s page limit for the recovery shell
+  // to render. A failed/null feed is retried on client mount and by ISR.
   const [stats, trending, data, closing, calendar] = await Promise.all([
     withBuildFallback(loadStats, data => data?.opportunities ?? 0).then(state => state.data),
     withBuildFallback(signal => getTrending(undefined, PAGE_REVALIDATE, true, signal), data => data.items.length).then(state => state.data),

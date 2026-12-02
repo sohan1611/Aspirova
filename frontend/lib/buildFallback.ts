@@ -34,7 +34,7 @@ export async function withBuildFallback<T>(
   load: (signal?: AbortSignal) => Promise<T>,
   count: (data: T) => number,
 ): Promise<ListState<T>> {
-  const isHosted = process.env.VERCEL === "1" || process.env.ASPIROVA_HOSTED_BUILD === "1";
+  const isHosted = process.env.ASPIROVA_HOSTED_BUILD === "1";
   const hostedBuild = process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD && isHosted;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;

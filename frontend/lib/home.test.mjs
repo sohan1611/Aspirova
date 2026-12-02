@@ -106,8 +106,8 @@ for (const data of [null, []]) {
 }
 
 for (const env of [
-  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, VERCEL: "1" },
-  { NEXT_PHASE: "phase-production-server", VERCEL: "1" },
+  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "1" },
+  { NEXT_PHASE: "phase-production-server", ASPIROVA_HOSTED_BUILD: "1" },
 ]) {
   test(`successful home HTTP reads render both previews: ${env.NEXT_PHASE}`, async () => {
     const hidden = component(() => null);
@@ -183,7 +183,7 @@ for (const phase of [PHASE_PRODUCTION_BUILD, "phase-production-server"]) {
         };
       } },
     }, {
-      process: { env: { NEXT_PHASE: phase, VERCEL: "1", NEXT_PUBLIC_API_URL: "http://127.0.0.1:9999" } },
+      process: { env: { NEXT_PHASE: phase, ASPIROVA_HOSTED_BUILD: "1", NEXT_PUBLIC_API_URL: "http://127.0.0.1:9999" } },
       Date: class extends Date {
         constructor(...args) { super(...(args.length ? args : [clock])); }
         static now() { return clock; }

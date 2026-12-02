@@ -8,8 +8,8 @@ import { testModuleLoader } from "../scripts/test-module.mjs";
 const offline = async () => { throw new Error("API unavailable"); };
 const count = data => data.items.length;
 
-const vercelBuild = { NEXT_PHASE: PHASE_PRODUCTION_BUILD, VERCEL: "1" };
-function retryHarness(env = vercelBuild, timer, overrides = {}) {
+const hostedBuild = { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "1" };
+function retryHarness(env = hostedBuild, timer, overrides = {}) {
   const waits = [], logs = [];
   const pending = new Map();
   let nextTimer = 0;
@@ -36,9 +36,9 @@ function retryHarness(env = vercelBuild, timer, overrides = {}) {
   return { load, waits, logs, pending, expireBudget, withBuildFallback: load("lib/buildFallback.ts").withBuildFallback };
 }
 
-test("Vercel build waits before retrying a timeout, then returns the loaded snapshot", async () => {
+test("Hosted build waits before retrying a timeout, then returns the loaded snapshot", async () => {
   const timers = [];
-  const harness = retryHarness(vercelBuild, resolve => timers.push(resolve));
+  const harness = retryHarness(hostedBuild, resolve => timers.push(resolve));
   const data = { items: [1], loadedAt: 123 };
   let calls = 0;
   const result = harness.withBuildFallback(async () => {
@@ -58,9 +58,9 @@ test("Vercel build waits before retrying a timeout, then returns the loaded snap
   assert.deepEqual(harness.logs, ["[build] API read failed (TimeoutError), retrying in 3s (attempt 2/3)"]);
 });
 
-test("Vercel build honours both waits then renders failed/null after three transient failures", async () => {
+test("Hosted build honours both waits then renders failed/null after three transient failures", async () => {
   const timers = [];
-  const harness = retryHarness(vercelBuild, resolve => timers.push(resolve));
+  const harness = retryHarness(hostedBuild, resolve => timers.push(resolve));
   const errors = [new DOMException("slow", "TimeoutError"), new DOMException("aborted", "AbortError"), new TypeError("fetch failed")];
   let calls = 0;
   const result = harness.withBuildFallback(async () => { throw errors[calls++]; }, count);
@@ -100,9 +100,9 @@ test("Cloudflare hosted builds retry transient failures and render a recovery sh
 });
 
 for (const phase of ["read", "wait", "retry"]) {
-  test(`Vercel build budget bounds a stalled ${phase} and stops further attempts`, async () => {
+  test(`Hosted build budget bounds a stalled ${phase} and stops further attempts`, async () => {
     const timers = [];
-    const harness = retryHarness(vercelBuild, resolve => timers.push(resolve));
+    const harness = retryHarness(hostedBuild, resolve => timers.push(resolve));
     let calls = 0;
     let activeSignal;
     const result = harness.withBuildFallback(async signal => {
@@ -129,7 +129,7 @@ for (const phase of ["read", "wait", "retry"]) {
 
 for (const status of [429, 500, 502, 503, 504, 599]) {
   for (const representation of ["listJson", "status"]) {
-    test(`Vercel build retries HTTP ${status} from ${representation}`, async () => {
+    test(`Hosted build retries HTTP ${status} from ${representation}`, async () => {
       const harness = retryHarness();
       let calls = 0;
       const data = { items: [1] };
@@ -148,7 +148,7 @@ for (const status of [429, 500, 502, 503, 504, 599]) {
 
 test("home feed forwards the build deadline signal through to the listing fetch", async () => {
   let fetchSignal;
-  const harness = retryHarness(vercelBuild, undefined, {
+  const harness = retryHarness(hostedBuild, undefined, {
     "./listingFetch": { fetchListing(_url, _seconds, _shape, signal) {
       fetchSignal = signal;
       return new Promise(() => {});
@@ -164,7 +164,7 @@ test("home feed forwards the build deadline signal through to the listing fetch"
 });
 
 for (const message of ["fetch failed", "Failed to fetch", "NetworkError when attempting to fetch resource."]) {
-  test("Vercel build retries fetch TypeError: " + message, async () => {
+  test("Hosted build retries fetch TypeError: " + message, async () => {
     const harness = retryHarness();
     let calls = 0;
     const state = await harness.withBuildFallback(async () => {
@@ -185,7 +185,7 @@ for (const error of [
   Object.assign(new Error("HTTP failure"), { status: 600 }),
   new Error("Unknown failure: 503"), { message: "unknown" },
 ]) {
-  test("Vercel build immediately throws non-transient failure: " + error.message, async () => {
+  test("Hosted build immediately throws non-transient failure: " + error.message, async () => {
     const harness = retryHarness();
     let calls = 0;
     await assert.rejects(harness.withBuildFallback(async () => { calls++; throw error; }, count), actual => actual === error);
@@ -195,9 +195,9 @@ for (const error of [
   });
 }
 
-for (const vercel of [undefined, "0"]) {
-  test("CI/local build returns failed/null outside Vercel=" + vercel, async () => {
-    const load = testModuleLoader({}, { process: { env: { NEXT_PHASE: PHASE_PRODUCTION_BUILD, VERCEL: vercel } } });
+for (const hostedFlag of [undefined, "0"]) {
+  test("CI/local build returns failed/null with ASPIROVA_HOSTED_BUILD=" + hostedFlag, async () => {
+    const load = testModuleLoader({}, { process: { env: { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: hostedFlag } } });
     const state = await load("lib/buildFallback.ts").withBuildFallback(offline, count);
     assert.equal(state.status, "failed");
     assert.equal(state.data, null);
@@ -208,8 +208,6 @@ for (const vercel of [undefined, "0"]) {
 
 for (const env of [
   { NEXT_PHASE: PHASE_PRODUCTION_BUILD },
-  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, VERCEL: "0" },
-  { NEXT_PHASE: "phase-production-server", VERCEL: "1" },
   { NEXT_PHASE: "phase-production-server" },
   {},
   { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "0" },
@@ -233,7 +231,7 @@ for (const env of [
   });
 }
 
-test("Vercel build preserves genuine zero without retrying", async () => {
+test("Hosted build preserves genuine zero without retrying", async () => {
   const harness = retryHarness();
   const data = { items: [], total: 0 };
   let calls = 0;
@@ -248,8 +246,6 @@ test("Vercel build preserves genuine zero without retrying", async () => {
 });
 
 for (const env of [
-  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, VERCEL: "1" },
-  { NEXT_PHASE: "phase-production-server", VERCEL: "1" },
   { NEXT_PHASE: "phase-production-server" },
   {},
   { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "1" },
@@ -306,7 +302,7 @@ test("home prerender keeps healthy blocks when the landing read exhausts its bui
     "FeedGrid", "FeedNavigation", "MostViewed", "RecentlyViewed", "HomeDesk",
     "SignedOutHero", "TopCompanies",
   ].map(name => ["@/components/" + name, hidden]));
-  const harness = retryHarness(vercelBuild, undefined, {
+  const harness = retryHarness(hostedBuild, undefined, {
     ...overrides,
     "@/components/ListingFeedback": {
       ListingUnavailable: () => React.createElement("p", null, "Unavailable feed"),
@@ -344,12 +340,17 @@ for (const kind of ["programme", "companies", "company"]) {
     const slots = []; let index = 0; const effects = []; let calls = 0;
     const request = async () => {
       calls++;
-      if (kind === "companies") return [{ slug: "acme", name: "Acme", active_count: 1 }];
+      if (kind === "companies") return Array.from({ length: 121 }, (_, index) => ({
+        slug: `company-${index + 1}`,
+        name: `Employer ${index + 1}`,
+        active_count: 1,
+      }));
       if (kind === "company") return { company: { name: "Acme", slug: "acme" }, items: [{ slug: "engineer" }], total: 1 };
       return { items: [{ slug: "summer", name: "Summer programme" }], total: 1 };
     };
     const load = testModuleLoader({
       react: {
+        Fragment: React.Fragment,
         useCallback: fn => fn,
         useState(initial) {
           const slot = index++;
@@ -358,28 +359,37 @@ for (const kind of ["programme", "companies", "company"]) {
         },
         useEffect: effect => effects.push(effect),
       },
-      "next/link": component(({ children }) => React.createElement("a", null, children)),
+      "next/link": component(({ children, href }) => React.createElement("a", { href }, children)),
       "@/lib/api": { getProgrammes: request, getCompanies: request, getCompanyPage: request },
       "@/components/CompanyFavicon": hidden,
+      "@/components/ui/button": { Button: ({ children }) => children },
       "@/components/CompanyOpportunities": component(({ data }) => React.createElement("p", null, data.company.name)),
       "@/components/ProgrammeCard": component(({ programme }) => React.createElement("p", null, programme.name)),
       "@/components/ProgrammeAlmanac": hidden,
       "@/components/ListingFeedback": {
         ListingFailure: () => React.createElement("p", null, "Couldn't load results. Retry"),
         ListingEmpty: () => React.createElement("p", null, "True zero"),
+        ListingSnapshotNotice: () => null,
       },
     });
     const exports = load("components/BuildListingRecovery.tsx");
     const render = () => {
       index = 0;
       return kind === "programme" ? exports.ProgrammeBuildRecovery({ params: { category: ["fellowship"] } })
-        : kind === "companies" ? exports.CompaniesBuildRecovery() : exports.CompanyBuildRecovery({ slug: "acme", page: 1, limit: 20 });
+        : kind === "companies" ? exports.CompaniesBuildRecovery({ page: 2 }) : exports.CompanyBuildRecovery({ slug: "acme", page: 1, limit: 20 });
     };
     assert.match(renderToStaticMarkup(render()), /Couldn&#x27;t load results/);
     effects.splice(0).forEach(effect => effect());
     await new Promise(setImmediate);
     const html = renderToStaticMarkup(render());
-    assert.match(html, kind === "programme" ? /Summer programme/ : /Acme/);
+    if (kind === "companies") {
+      assert.match(html, /Page 2 of 2/);
+      assert.match(html, /Employer 121<\/h2>/);
+      assert.doesNotMatch(html, /Employer 120<\/h2>/);
+      assert.match(html, /href="\/companies">Previous/);
+    } else {
+      assert.match(html, kind === "programme" ? /Summer programme/ : /Acme/);
+    }
     assert.doesNotMatch(html, /True zero|Couldn&#x27;t load results/);
     assert.equal(calls, 1);
   });
