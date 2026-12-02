@@ -16,15 +16,13 @@ const anchor = ({ children, href, "aria-label": ariaLabel }) => React.createElem
 const label = ({ children }) => React.createElement("span", {}, children);
 let current;
 const requestCaches = [];
-const cacheTags = [];
 const opportunityCalls = [];
 const similarCalls = [];
-const events = [];
 
 beforeEach(() => {
   current = base;
   for (const entries of requestCaches) entries.clear();
-  for (const calls of [cacheTags, opportunityCalls, similarCalls, events]) calls.length = 0;
+  for (const calls of [opportunityCalls, similarCalls]) calls.length = 0;
 });
 
 function load(filename) {
@@ -46,17 +44,12 @@ function load(filename) {
           return entries.get(key);
         };
       } };
-      if (name === "@vercel/functions") return { addCacheTag: async tag => {
-        cacheTags.push(tag);
-        events.push("tag");
-      } };
       if (name === "next/link") return { default: anchor };
       if (name === "next/navigation") return { notFound() { throw Error("not found"); } };
       if (name === "lucide-react") return new Proxy({}, { get: () => () => null });
       if (name === "@/lib/api") return {
         getOpportunity: async (...args) => {
           opportunityCalls.push(args);
-          events.push("opportunity");
           return current;
         },
         getSimilarOpportunities: async (...args) => { similarCalls.push(args); return []; },
@@ -95,39 +88,24 @@ const base = {
 };
 const props = { params: Promise.resolve({ slug: base.slug }) };
 
-test("opportunity responses use dynamic CDN caching without ISR exports", () => {
-  assert.equal(page.dynamic, "force-dynamic");
-  assert.equal(Object.hasOwn(page, "revalidate"), false);
-  assert.equal(Object.hasOwn(page, "generateStaticParams"), false);
+test("opportunity pages register for seven-day on-demand ISR", async () => {
+  assert.equal(Object.hasOwn(page, "dynamic"), false);
+  assert.equal(page.revalidate, 604800);
+  assert.deepEqual(Array.from(await page.generateStaticParams()), []);
 });
 
-test("metadata and the page share one uncached opportunity read per request", async () => {
+test("metadata and the page share a read with the route's ISR window", async () => {
   await page.generateMetadata(props);
   await page.default(props);
-  assert.deepEqual(opportunityCalls, [[base.slug, 0]]);
-  assert.deepEqual(similarCalls, [[base.slug, 6, 0]]);
+  assert.deepEqual(opportunityCalls, [[base.slug, 604800]]);
+  assert.deepEqual(similarCalls, [[base.slug, 6, 604800]]);
 });
 
-for (const slug of [base.slug, "1-role", "a".repeat(120)]) {
-  test("valid opportunity slug receives a CDN tag: " + slug, async () => {
-    await page.default({ params: Promise.resolve({ slug }) });
-    assert.deepEqual(cacheTags, [`opportunity-${slug}`]);
-    assert.deepEqual(events.slice(0, 2), ["tag", "opportunity"]);
-  });
-}
-
-for (const slug of ["test,intern", "Test-intern", "a".repeat(121), "-intern", ""]) {
-  test("invalid opportunity slug receives no CDN tag: " + slug, async () => {
-    await page.default({ params: Promise.resolve({ slug }) });
-    assert.deepEqual(cacheTags, []);
-  });
-}
-
-test("missing opportunities are tagged before the 404 read", async () => {
+test("missing opportunities still return a 404 during ISR", async () => {
   current = null;
   await assert.rejects(page.default(props), /not found/);
-  assert.deepEqual(cacheTags, [`opportunity-${base.slug}`]);
-  assert.deepEqual(events, ["tag", "opportunity"]);
+  assert.deepEqual(opportunityCalls, [[base.slug, 604800]]);
+  assert.deepEqual(similarCalls, []);
 });
 
 for (const level of ["internship", "apprenticeship", "graduate", "experienced", "unknown", null]) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from "next/constants.js";
 import vm from "node:vm";
 import { testModuleLoader } from "../scripts/test-module.mjs";
 
@@ -13,9 +14,7 @@ const component = () => null;
 
 function harness(response = () => Response.json(company), globals = {}) {
   const reads = [];
-  const tags = [];
   const cached = [];
-  const events = [];
   const load = testModuleLoader({
     react: { cache: fn => {
       const values = new Map();
@@ -25,7 +24,6 @@ function harness(response = () => Response.json(company), globals = {}) {
         return values.get(key);
       };
     } },
-    "@vercel/functions": { addCacheTag: async tag => { tags.push(tag); events.push("tag"); } },
     "next/cache": { unstable_cache: (fn, _key, options) => { cached.push(options); return fn; } },
     "next/navigation": {
       notFound() { throw new Error("not found"); },
@@ -35,41 +33,36 @@ function harness(response = () => Response.json(company), globals = {}) {
     "@/components/CompanyOpportunities": { __esModule: true, default: component },
     "@/components/SourceCompanyDetail": { __esModule: true, default: component },
   }, {
-    fetch: async (...args) => { reads.push(args); events.push("fetch"); return response(...args); },
+    fetch: async (...args) => { reads.push(args); return response(...args); },
     ...globals,
   });
-  return { load, reads, tags, cached, events };
+  return { load, reads, cached };
 }
 
 for (const route of companyRoutes) {
-  test(route + " shares one uncached API read between metadata and page", async () => {
-    const { load, reads, tags, cached, events } = harness();
+  test(route + " shares one ISR-cached API read between metadata and page", async () => {
+    const { load, reads, cached } = harness();
     const page = load(route);
-    assert.equal(page.dynamic, "force-dynamic");
-    assert.equal(Object.hasOwn(page, "revalidate"), false);
-    assert.equal(Object.hasOwn(page, "generateStaticParams"), false);
+    assert.equal(Object.hasOwn(page, "dynamic"), false);
+    assert.equal(page.revalidate, week);
+    assert.deepEqual(Array.from(await page.generateStaticParams()), []);
     const props = { params: Promise.resolve({ slug: "example", n: "2" }) };
     const rendered = await page.default(props);
     const metadata = await page.generateMetadata(props);
     assert.equal(metadata.title, "Example opportunities");
     assert.equal(reads.length, 1);
-    assert.equal(reads[0][1].cache, "no-store");
     assert.equal(rendered.props.data.expiresAt - rendered.props.data.loadedAt, week * 1000);
-    assert.deepEqual(tags, ["company-example"]);
-    assert.deepEqual(cached, []);
-    assert.deepEqual(events, ["tag", "fetch"]);
+    assert.deepEqual(cached.map(options => options.revalidate), [week]);
     const pageNumber = route === companyRoutes[0] ? 1 : 2;
     assert.equal(new URL(reads[0][0]).searchParams.get("page"), String(pageNumber));
     assert.equal(metadata.alternates.canonical, pageNumber === 1 ? "/companies/example" : "/companies/example/page/2");
   });
 
-  test(route + " validates CDN tags and tags 404s before loading", async () => {
-    for (const slug of ["a".repeat(120), "bad,slug", "Uppercase", "a".repeat(121)]) {
-      const { load, tags, events } = harness(() => new Response(null, { status: 404 }));
-      await assert.rejects(load(route).default({ params: Promise.resolve({ slug, n: "2" }) }), /not found/);
-      assert.deepEqual(tags, slug.length === 120 ? [`company-${slug}`] : []);
-      assert.deepEqual(events, slug.length === 120 ? ["tag", "fetch"] : ["fetch"]);
-    }
+  test(route + " keeps 404 behavior during ISR", async () => {
+    const { load, reads } = harness(() => new Response(null, { status: 404 }));
+    const props = { params: Promise.resolve({ slug: "missing-company", n: "2" }) };
+    await assert.rejects(load(route).default(props), /not found/);
+    assert.equal(reads.length, 1);
   });
 
   test(route + " propagates runtime API errors", async () => {
@@ -83,13 +76,12 @@ for (const route of companyRoutes) {
 }
 
 test("curated company pages retain metadata and render without API reads", async () => {
-  const { load, reads, tags } = harness();
+  const { load, reads } = harness();
   const page = load(companyRoutes[0]);
   const props = { params: Promise.resolve({ slug: "google" }) };
   await page.default(props);
   assert.equal((await page.generateMetadata(props)).alternates.canonical, "/companies/google");
   assert.deepEqual(reads, []);
-  assert.deepEqual(tags, ["company-google"]);
 });
 
 test("company pagination retains redirects and out-of-range notFound behaviour", async () => {
@@ -144,23 +136,20 @@ test("only the company directory owns the loading boundary", () => {
   }
 });
 
-test("CDN headers target only detail URLs and metadata blocks for every user agent", async () => {
-  const config = testModuleLoader({}, { __dirname: "frontend" })("next.config.ts").default;
-  const entries = (await config.headers()).filter(entry => entry.headers.some(header => header.key === "Vercel-CDN-Cache-Control"));
-  assert.deepEqual(Array.from(entries, entry => entry.source), ["/opportunity/:slug", "/companies/:slug", "/companies/:slug/page/:n"]);
-  const { pathToRegexp } = require("next/dist/compiled/path-to-regexp");
-  for (const entry of entries) {
-    assert.equal(entry.headers[0].key, "Vercel-CDN-Cache-Control");
-    assert.equal(entry.headers[0].value, "max-age=604800");
-    const matcher = pathToRegexp(entry.source);
-    for (const url of ["/opportunity/sitemap/0.xml", "/opportunity/example/opengraph-image", "/companies", "/jobs"]) {
-      assert.equal(matcher.test(url), false, url);
-    }
-  }
+test("Next config initializes Cloudflare bindings only for development", async () => {
+  let initializations = 0;
+  const configure = testModuleLoader({
+    "@opennextjs/cloudflare": { initOpenNextCloudflareForDev: async () => { initializations++; } },
+  }, { __dirname: "frontend" })("next.config.ts").default;
+  const config = configure(PHASE_PRODUCTION_BUILD);
+  assert.equal(initializations, 0);
+  configure(PHASE_DEVELOPMENT_SERVER);
+  assert.equal(initializations, 1);
+  assert.deepEqual(Array.from(await config.headers(), entry => entry.source), ["/:path*"]);
   for (const agent of ["", "Mozilla/5.0", "Googlebot", "Twitterbot"]) assert.ok(config.htmlLimitedBots.test(agent));
 });
 
-test("the ISR registration guard rejects any detail route registered again", () => {
+test("the ISR registration guard requires every detail route", () => {
   const source = fs.readFileSync(new URL("../scripts/check-isr-registration.mjs", import.meta.url), "utf8")
     .replace(/^import .*;\r?\n/gm, "").replaceAll("import.meta.url", JSON.stringify(import.meta.url));
   const staticRoutes = Object.fromEntries(Object.entries({
@@ -172,12 +161,14 @@ test("the ISR registration guard rejects any detail route registered again", () 
     "/jobs/page/[n]", "/jobs/in/[place]", "/jobs/role/[role]", "/programme/[slug]",
     "/remote/page/[n]", "/scholarships/page/[n]",
   ].map(route => [route, {}]));
-  function run(extra) {
+  const detailRoutes = ["/opportunity/[slug]", "/companies/[slug]", "/companies/[slug]/page/[n]"];
+  for (const route of detailRoutes) dynamicRoutes[route] = {};
+  function run(routes) {
     const errors = [];
     let exitCode = 0;
     try {
       vm.runInNewContext(source, {
-        fs: { existsSync: () => true, readFileSync: () => JSON.stringify({ routes: staticRoutes, dynamicRoutes: { ...dynamicRoutes, ...extra } }) },
+        fs: { existsSync: () => true, readFileSync: () => JSON.stringify({ routes: staticRoutes, dynamicRoutes: routes }) },
         path: require("node:path"), fileURLToPath: require("node:url").fileURLToPath,
         console: { error: message => errors.push(message), log() {} },
         process: { exit(code) { exitCode = code; throw new Error("exit"); } },
@@ -187,9 +178,11 @@ test("the ISR registration guard rejects any detail route registered again", () 
     }
     return { errors, exitCode };
   }
-  assert.equal(run({}).exitCode, 0);
-  for (const route of ["/opportunity/[slug]", "/companies/[slug]", "/companies/[slug]/page/[n]"]) {
-    const { errors, exitCode } = run({ [route]: {} });
+  assert.equal(run(dynamicRoutes).exitCode, 0);
+  for (const route of detailRoutes) {
+    const routes = { ...dynamicRoutes };
+    delete routes[route];
+    const { errors, exitCode } = run(routes);
     assert.equal(exitCode, 1);
     assert.ok(errors.includes(route));
   }

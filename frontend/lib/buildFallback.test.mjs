@@ -86,6 +86,19 @@ test("Vercel build honours both waits then renders failed/null after three trans
   ]);
 });
 
+test("Cloudflare hosted builds retry transient failures and render a recovery shell", async () => {
+  const harness = retryHarness({ NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "1" });
+  let calls = 0;
+  const state = await harness.withBuildFallback(async () => {
+    calls++;
+    throw new Error("Couldn't load results: 503");
+  }, count);
+  assert.equal(calls, 3);
+  assert.deepEqual(harness.waits, [3_000, 8_000]);
+  assert.equal(state.status, "failed");
+  assert.equal(state.data, null);
+});
+
 for (const phase of ["read", "wait", "retry"]) {
   test(`Vercel build budget bounds a stalled ${phase} and stops further attempts`, async () => {
     const timers = [];
@@ -199,8 +212,10 @@ for (const env of [
   { NEXT_PHASE: "phase-production-server", VERCEL: "1" },
   { NEXT_PHASE: "phase-production-server" },
   {},
+  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "0" },
+  { NEXT_PHASE: "phase-production-server", ASPIROVA_HOSTED_BUILD: "1" },
 ]) {
-  test("transient failure never retries outside a Vercel build: " + JSON.stringify(env), async () => {
+  test("transient failure never retries outside a hosted build: " + JSON.stringify(env), async () => {
     const harness = retryHarness(env);
     const error = new DOMException("slow", "TimeoutError");
     let calls = 0;
@@ -237,8 +252,10 @@ for (const env of [
   { NEXT_PHASE: "phase-production-server", VERCEL: "1" },
   { NEXT_PHASE: "phase-production-server" },
   {},
+  { NEXT_PHASE: PHASE_PRODUCTION_BUILD, ASPIROVA_HOSTED_BUILD: "1" },
+  { NEXT_PHASE: "phase-production-server", ASPIROVA_HOSTED_BUILD: "1" },
 ]) {
-  test("Vercel builds and runtime rethrow " + JSON.stringify(env), async () => {
+  test("Hosted builds and runtime rethrow " + JSON.stringify(env), async () => {
     const load = testModuleLoader({}, { process: { env } });
     await assert.rejects(load("lib/buildFallback.ts").withBuildFallback(offline, count), /API unavailable/);
   });

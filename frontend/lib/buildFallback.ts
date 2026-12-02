@@ -2,10 +2,10 @@ import { PHASE_PRODUCTION_BUILD } from "next/constants";
 import { failedList, loadedList, type ListState } from "./listState";
 
 // CI/local next builds deliberately use an unreachable placeholder API. Only in
-// that build phase, outside Vercel, render an explicit failure with data=null.
+// that build phase, outside hosted builds, render an explicit failure with data=null.
 // Its client results component fetches on mount so an offline build can heal.
 // Never substitute [] or total=0: ISR would cache that as a successful empty page.
-// Vercel builds retry transient load failures twice (after 3s and 8s), within
+// Hosted builds retry transient load failures twice (after 3s and 8s), within
 // one 40s budget including reads and waits, then render the same failed/null
 // shell. The client fetches on mount and ISR can fill it later. Unknown
 // failures and other 4xx responses throw immediately; CI/local builds never retry.
@@ -34,12 +34,13 @@ export async function withBuildFallback<T>(
   load: (signal?: AbortSignal) => Promise<T>,
   count: (data: T) => number,
 ): Promise<ListState<T>> {
-  const vercelBuild = process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD && process.env.VERCEL === "1";
+  const isHosted = process.env.VERCEL === "1" || process.env.ASPIROVA_HOSTED_BUILD === "1";
+  const hostedBuild = process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD && isHosted;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
-  const controller = vercelBuild ? new AbortController() : null;
+  const controller = hostedBuild ? new AbortController() : null;
   try {
-    const budget = vercelBuild ? new Promise<never>((_resolve, reject) => {
+    const budget = hostedBuild ? new Promise<never>((_resolve, reject) => {
       budgetTimer = setTimeout(() => {
         expired = true;
         const error = new Error("Build API read budget exhausted");
@@ -55,7 +56,7 @@ export async function withBuildFallback<T>(
         break;
       } catch (error) {
         const delay = BUILD_RETRY_DELAYS_MS[attempt];
-        const failure = vercelBuild ? transientFailure(error) : null;
+        const failure = hostedBuild ? transientFailure(error) : null;
         if (!failure || expired || delay === undefined) throw error;
         console.error(`[build] API read failed (${failure}), retrying in ${delay / 1000}s (attempt ${attempt + 2}/3)`);
         let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -71,8 +72,8 @@ export async function withBuildFallback<T>(
     return loadedList(data, count(data), loadedAt);
   } catch (error) {
     if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD &&
-      (process.env.VERCEL !== "1" || transientFailure(error))) {
-      if (vercelBuild) console.error("[build] API read unavailable; rendering recovery shell");
+      (!isHosted || transientFailure(error))) {
+      if (hostedBuild) console.error("[build] API read unavailable; rendering recovery shell");
       return failedList<T>(null);
     }
     throw error;

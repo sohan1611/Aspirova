@@ -2,18 +2,21 @@ import { withBuildFallback } from "@/lib/buildFallback";
 import { CompanyBuildRecovery } from "@/components/BuildListingRecovery";
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { addCacheTag } from "@vercel/functions";
 import { cache } from "react";
 import CompanyOpportunities from "@/components/CompanyOpportunities";
 import { getCompanyPage } from "@/lib/api";
 
 const LIMIT = 20;
 
-// Rendered per request, cached by Vercel's CDN via Vercel-CDN-Cache-Control in next.config.ts to preserve the free-plan ISR write budget.
-// Responses use the company-<slug> cache tag for CDN purges.
-export const dynamic = "force-dynamic";
+// Next 16 requires both a literal revalidate and generateStaticParams to
+// register a dynamic segment for ISR. Returning [] generates URLs on demand.
+export const revalidate = 604800;
 
-const loadCompanyPage = cache((slug: string, page: number) => getCompanyPage(slug, page, LIMIT, 0));
+export async function generateStaticParams(): Promise<{ slug: string; n: string }[]> {
+  return [];
+}
+
+const loadCompanyPage = cache((slug: string, page: number) => getCompanyPage(slug, page, LIMIT, revalidate));
 
 interface PageProps {
   params: Promise<{ slug: string; n: string }>;
@@ -78,9 +81,6 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function CompanyPaginatedPage({ params }: PageProps) {
   const { slug, n } = await params;
-  if (slug.length <= 120 && /^[a-z0-9][a-z0-9-]*$/.test(slug)) {
-    await addCacheTag(`company-${slug}`);
-  }
   const page = parsePage(n);
   if (page <= 1) {
     redirect(companyPath(slug));
