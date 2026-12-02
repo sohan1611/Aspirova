@@ -19,8 +19,9 @@
 keep it current, because it is the first thing every session reads.*
 
 - **Live and healthy.** Backend on **Render Singapore** (`https://aspirova-api.onrender.com`),
-  frontend on **Vercel** at **`https://www.aspirova.org`** (the `aspirova.vercel.app` domain still
-  serves and canonicalises to it), crawler + digests on **GitHub Actions**. All production routes
+  frontend on **Cloudflare Workers** (Worker `aspirova-web`, OpenNext, Workers Paid $5/mo) at
+  **`https://www.aspirova.org`** since 2026-12-02 (Vercel paused the team; see the decision log),
+  crawler + digests on **GitHub Actions**. DNS for aspirova.org is on Cloudflare. All production routes
   answer 200.
 - **Database (since 2026-10-21): self-managed Postgres 17 on a DigitalOcean droplet,
   `aspirova-db`, `168.144.242.186`, Singapore (SGP1), ~₹810/mo.** It moved off Supabase Pro
@@ -60,4 +61,4 @@ keep it current, because it is the first thing every session reads.*
 - Branch for changes; commit/push when the work for a part is done and green (ruff + black + pytest for backend; eslint + tsc for frontend).
 
 ## Cloud infra (all under the user's accounts; secrets already configured)
-DigitalOcean (Singapore droplet, the app database, daily backups) · Supabase (Mumbai, Auth + Storage only) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Vercel (Hobby) · GitHub Actions (crawler + CI). `DATABASE_URL` (the droplet) and `SUPABASE_DB_URL` (Supabase, used only for the nightly Auth backup) are GitHub Actions secrets. Phase 2 will add: Razorpay, Resend, Upstash, and R2/B2 (user creates these when prompted).
+DigitalOcean (Singapore droplet, the app database, daily backups) · Supabase (Mumbai, Auth + Storage only) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Cloudflare (DNS, WAF, Workers Paid $5: frontend; R2 `aspirova-next-cache`, D1 `aspirova-next-tags`) · Vercel (Hobby, paused, domain registrar only) · GitHub Actions (crawler + CI). `DATABASE_URL` (the droplet) and `SUPABASE_DB_URL` (Supabase, used only for the nightly Auth backup) are GitHub Actions secrets. Phase 2 will add: Razorpay, Resend, Upstash, and R2/B2 (user creates these when prompted).

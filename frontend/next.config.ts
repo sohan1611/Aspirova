@@ -1,5 +1,7 @@
 import path from "path";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
 const nextConfig: NextConfig = {
   // An unrelated package-lock.json elsewhere on this machine was confusing
@@ -20,9 +22,9 @@ const nextConfig: NextConfig = {
   // below. Adding a landing page means adding its rule here too.
   // SEC-03. Only directives that cannot break a page are enforced. A full
   // script-src policy would need per-request nonces, which turns every
-  // ISR-cached page dynamic (Vercel CPU budget), so it is deliberately absent.
+  // ISR-cached page dynamic, so it is deliberately absent.
   // `form-action` is left out because Razorpay's checkout may post from this
-  // origin. Vercel already sends HSTS (max-age=63072000) for the domain.
+  // origin.
   async headers() {
     return [
       {
@@ -40,20 +42,6 @@ const nextConfig: NextConfig = {
             value: "camera=(), microphone=(), geolocation=(), browsing-topics=()",
           },
         ],
-      },
-      // Vercel's CDN honours this for function responses; Next.js still sends
-      // its own private Cache-Control to browsers, which is fine.
-      {
-        source: "/opportunity/:slug",
-        headers: [{ key: "Vercel-CDN-Cache-Control", value: "max-age=604800" }],
-      },
-      {
-        source: "/companies/:slug",
-        headers: [{ key: "Vercel-CDN-Cache-Control", value: "max-age=604800" }],
-      },
-      {
-        source: "/companies/:slug/page/:n",
-        headers: [{ key: "Vercel-CDN-Cache-Control", value: "max-age=604800" }],
       },
     ];
   },
@@ -88,4 +76,9 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default function config(phase: string): NextConfig {
+  if (phase === PHASE_DEVELOPMENT_SERVER) {
+    void initOpenNextCloudflareForDev();
+  }
+  return nextConfig;
+}
