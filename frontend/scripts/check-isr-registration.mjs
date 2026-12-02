@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const REQUIRED_ISR_ROUTES = [
   "/companies/[slug]",
   "/companies/[slug]/page/[n]",
+  "/companies/page/[n]",
   "/internships/page/[n]",
   "/internships/in/[place]",
   "/internships/role/[role]",

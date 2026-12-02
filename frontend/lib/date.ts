@@ -30,7 +30,7 @@ const LONG_UTC_DATE_FORMATTER = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * Deadlines and posted dates are calendar days stored in UTC (often 23:59:59Z). Format them in
- * UTC, as OpportunityCard and the action center do, so the Vercel server (UTC) and a browser in
+ * UTC, as OpportunityCard and the action center do, so the server and a browser in
  * IST print the same day on one page.
  */
 export function formatDateUtc(value: string | Date, now: Date = new Date()): string {

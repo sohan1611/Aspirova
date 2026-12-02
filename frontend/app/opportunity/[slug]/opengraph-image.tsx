@@ -125,11 +125,9 @@ export default async function Image({ params }: { params: Promise<{ slug: string
     </div>,
     {
       ...size,
-      // ImageResponse defaults to max-age=0, which live on Vercel went stale within
-      // seconds, so a request could re-render the image. Keep it at the CDN for a day.
+      // Cache generated images for a day and allow stale responses during revalidation.
       headers: {
-        "Cache-Control": "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800",
-        "Vercel-CDN-Cache-Control": "max-age=86400, stale-while-revalidate=604800",
+        "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
       },
     },
   );
