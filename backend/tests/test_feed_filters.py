@@ -39,7 +39,7 @@ def client(db_session: Session, monkeypatch):
 @pytest.fixture
 def feed_rows(db_session: Session):
     suffix = str(uuid.uuid4())
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"Filterville-{suffix}"
     company_a = models.Company(
         slug=f"feed-filter-alpha-{suffix}",
@@ -169,7 +169,7 @@ def test_feed_early_experience_filter_excludes_senior_titles(
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"EarlyCareerFilterville-{suffix}"
     company = models.Company(
         slug=f"early-career-filter-company-{suffix}",
@@ -232,7 +232,7 @@ def test_feed_early_experience_filter_excludes_new_senior_terms_and_keeps_studen
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"SeniorTermFilterville-{suffix}"
     company = models.Company(
         slug=f"senior-term-filter-company-{suffix}",
@@ -318,7 +318,7 @@ def test_feed_default_student_sort_prioritizes_internships_and_early_roles(
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"StudentFirstFilterville-{suffix}"
     company = models.Company(
         slug=f"student-first-filter-company-{suffix}",
@@ -385,7 +385,7 @@ def test_feed_location_scope_excludes_foreign_remote_by_default_and_allows_opt_i
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"LocationScopeville-{suffix}"
     company = models.Company(
         slug=f"location-scope-company-{suffix}",
@@ -507,7 +507,7 @@ def test_feed_accepts_hackathon_category_and_rejects_bogus_category(
     db_session: Session,
 ) -> None:
     suffix = str(uuid.uuid4())
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"HackathonFilterville-{suffix}"
     company = models.Company(
         slug=f"hackathon-filter-company-{suffix}",
@@ -561,7 +561,7 @@ def test_feed_accepts_scholarship_category(
 ) -> None:
     """A crawled scholarship category is dead code if /feed rejects it."""
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"ScholarshipFilterville-{suffix}"
     company = models.Company(
         slug=f"scholarship-filter-company-{suffix}",
@@ -611,7 +611,7 @@ def test_feed_top_filter_returns_ranked_companies_and_combines_with_category(
     db_session: Session,
 ) -> None:
     suffix = str(uuid.uuid4())
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"TopFilterville-{suffix}"
     ranked_company = models.Company(
         slug=f"top-filter-ranked-{suffix}",
@@ -706,12 +706,13 @@ def test_feed_top_filter_returns_ranked_companies_and_combines_with_category(
     assert {item["slug"] for item in top_10_internship["items"]} == expected_ranked_slugs
 
 
-def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
+def test_feed_orders_open_roles_and_competitions_and_excludes_closed(
     client: TestClient,
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
     now = datetime.now(UTC)
+    # posted_at mirrors last_seen_at: "recent" orders by posting time (S-07).
     location_token = f"OrderingFilterville-{suffix}"
     company = models.Company(
         slug=f"ordering-filter-company-{suffix}",
@@ -727,6 +728,7 @@ def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
         deadline=now + timedelta(days=10),
         status="active",
         last_seen_at=now - timedelta(hours=3),
+        posted_at=now - timedelta(hours=3),
     )
     closed_internship = models.Opportunity(
         slug=f"ordering-filter-closed-internship-{suffix}",
@@ -738,6 +740,7 @@ def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
         deadline=now - timedelta(days=2),
         status="active",
         last_seen_at=now,
+        posted_at=now,
     )
     no_deadline_job = models.Opportunity(
         slug=f"ordering-filter-no-deadline-job-{suffix}",
@@ -749,6 +752,7 @@ def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
         deadline=None,
         status="active",
         last_seen_at=now - timedelta(hours=1),
+        posted_at=now - timedelta(hours=1),
     )
     ppi_competition = models.Opportunity(
         slug=f"ordering-filter-ppi-competition-{suffix}",
@@ -761,6 +765,7 @@ def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
         meta={"offers_ppi": True},
         status="active",
         last_seen_at=now - timedelta(hours=2),
+        posted_at=now - timedelta(hours=2),
     )
     db_session.add_all(
         [
@@ -791,28 +796,25 @@ def test_feed_orders_open_and_real_roles_before_closed_and_competitions(
         params={"location": location_token, "sort": "recent", "limit": 10},
     ).json()
 
-    assert deadline_sorted["total"] == 2
+    assert deadline_sorted["total"] == 1
     assert [item["slug"] for item in deadline_sorted["items"]] == [
         open_internship.slug,
-        closed_internship.slug,
     ]
-    assert roles["total"] == 4
+    assert roles["total"] == 3
     assert [item["slug"] for item in roles["items"]] == [
         open_internship.slug,
         no_deadline_job.slug,
         ppi_competition.slug,
-        closed_internship.slug,
     ]
-    assert recent["total"] == 4
+    assert recent["total"] == 3
     assert [item["slug"] for item in recent["items"]] == [
         no_deadline_job.slug,
         ppi_competition.slug,
         open_internship.slug,
-        closed_internship.slug,
     ]
 
 
-def test_feed_keeps_grace_period_and_undated_rows_but_excludes_expired_categories(
+def test_feed_keeps_open_undated_rows_and_excludes_all_closure_signals(
     client: TestClient,
     db_session: Session,
 ) -> None:
@@ -996,42 +998,25 @@ def test_feed_keeps_grace_period_and_undated_rows_but_excludes_expired_categorie
         params={"kind": "roles", "location": location_token, "limit": 10},
     ).json()
 
-    assert all_opportunities["total"] == 9
+    assert all_opportunities["total"] == 4
     assert {item["slug"] for item in all_opportunities["items"]} == {
-        recently_closed_competition.slug,
-        earlier_closed_hackathon.slug,
         soon_hackathon.slug,
         future_hackathon.slug,
         no_deadline_competition.slug,
         ats_internship_without_deadline.slug,
-        past_deadline_role.slug,
-        recently_detected_closed_job.slug,
-        uncategorized_past_deadline.slug,
     }
-    recent_closed_job_item = next(
-        item
-        for item in all_opportunities["items"]
-        if item["slug"] == recently_detected_closed_job.slug
-    )
-    assert recent_closed_job_item["closed_at"] is not None
     assert stale_detected_closed_job.slug not in {
         item["slug"] for item in all_opportunities["items"]
     }
-    assert competitions["total"] == 5
+    assert competitions["total"] == 3
     assert [item["slug"] for item in competitions["items"]] == [
         soon_hackathon.slug,
         future_hackathon.slug,
         no_deadline_competition.slug,
-        recently_closed_competition.slug,
-        earlier_closed_hackathon.slug,
     ]
-    assert roles["total"] == 5
+    assert roles["total"] == 1
     assert {item["slug"] for item in roles["items"]} == {
-        recently_closed_competition.slug,
-        earlier_closed_hackathon.slug,
         ats_internship_without_deadline.slug,
-        past_deadline_role.slug,
-        recently_detected_closed_job.slug,
     }
 
 
@@ -1129,7 +1114,7 @@ def test_feed_experienced_only_filter_is_null_safe_and_detail_still_serves(
     db_session: Session,
 ) -> None:
     suffix = uuid.uuid4().hex
-    seen_at = datetime.now(UTC) - timedelta(days=30)
+    seen_at = datetime.now(UTC)
     location_token = f"ExperiencedOnlyFilterville-{suffix}"
     company = models.Company(
         slug=f"experienced-only-filter-company-{suffix}",
@@ -1239,3 +1224,51 @@ def test_is_stale_opportunity_falls_back_to_first_seen_at() -> None:
     assert is_stale_opportunity(undated_old_with_future_deadline, now) is False
     assert is_stale_opportunity(dated_recent_seen_long_ago, now) is False
     assert is_stale_opportunity(dated_old, now) is True
+
+
+@pytest.mark.parametrize("endpoint", ["/feed", "/search"])
+def test_new_grad_experience_requires_a_matching_job_title(
+    client: TestClient, db_session: Session, endpoint: str
+) -> None:
+    suffix = uuid.uuid4().hex
+    company = models.Company(slug=f"new-grad-filter-{suffix}", name=f"New Grad Filter {suffix}")
+    fixtures = [
+        ("Software Engineer, New Grad", "job"),
+        ("2027 US AI Engineering – New College Graduate", "job"),
+        ("Campus Hiring Program 2027", "job"),
+        ("New Graduate Internship", "internship"),
+        ("Software Engineer", "job"),
+        ("Graduate Data Analyst", "job"),
+    ]
+    rows = [
+        models.Opportunity(
+            slug=f"new-grad-filter-{index}-{suffix}",
+            title=title,
+            title_normalized=title.lower(),
+            company=company,
+            category=category,
+            location=f"NewGradFilterville-{suffix}",
+            description_raw="auditlistingtruth",
+            apply_url=f"https://example.com/new-grad-filter/{index}/{suffix}",
+            status="active",
+            last_seen_at=datetime.now(UTC),
+        )
+        for index, (title, category) in enumerate(fixtures)
+    ]
+    db_session.add_all([company, *rows])
+    db_session.flush()
+
+    response = client.get(
+        endpoint,
+        params={
+            "q": "auditlistingtruth",
+            "experience": "new_grad",
+            "company": company.slug,
+            "limit": 100,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 4
+    assert {item["slug"] for item in response.json()["items"]} == {
+        row.slug for row in [*rows[:3], rows[5]]
+    }

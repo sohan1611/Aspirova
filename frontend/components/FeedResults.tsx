@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useSearchParams } from "next/navigation";
 import FeedCountryPreference from "@/components/FeedCountryPreference";
 import FeedGrid from "@/components/FeedGrid";
+import ListingResultsState, { listingEmptyDescription } from "@/components/ListingResultsState";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import FeedViewControls from "@/components/FeedViewControls";
 import ForYouControl from "@/components/ForYouControl";
@@ -12,6 +14,7 @@ import PersonalisePrompt from "@/components/PersonalisePrompt";
 import SearchFilters from "@/components/SearchFilters";
 import SourceCompanyCard from "@/components/SourceCompanyCard";
 import TopCompanies from "@/components/TopCompanies";
+import SearchBestMatches from "@/components/SearchBestMatches";
 import { Button } from "@/components/ui/button";
 import { useFeedCountry, usePreferredCountry } from "@/lib/feedPreference";
 import { findExternalCompany } from "@/lib/externalCompanies";
@@ -24,7 +27,7 @@ interface FeedResultsProps {
   // The statically prerendered clean default feed. Reused as-is whenever the
   // visitor's query string describes that same view, which is the overwhelming
   // majority of traffic - that reuse is the entire point of this component.
-  initialData: FeedResultData;
+  initialData: FeedResultData | null;
   trendingItems: OpportunityListItem[];
 }
 
@@ -56,23 +59,22 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
   // Results are held outside React, keyed by route plus query string - see
   // lib/listingResults.ts for why component state could not hold them on these
   // statically prerendered, useSearchParams-reading routes.
-  const settled = useListingResults(
+  const { settled, retry } = useListingResults(
     "/",
     queryKey,
     !request.canReusePrerenderedFeed || preference !== null,
     () => loadFeedData({ ...request, prefer_country: preference ?? undefined }),
+    initialData,
+    request.q,
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.
-  const isLoading = !request.canReusePrerenderedFeed && !settled;
-  // On a failed fetch (`settled.data === null`) this keeps the prerendered
-  // listings on screen rather than blanking the feed - the empty state would
-  // otherwise claim there are no matches when the real problem was a dead
-  // request.
+  const isLoading = !settled ? !request.canReusePrerenderedFeed : settled.status === "loading";
   const data = settled?.data ?? initialData;
 
   const sourceCompany = request.q ? findExternalCompany(request.q) : undefined;
   const showResearch = request.q ? matchesResearchIntent(request.q) : false;
+  if (!data) return <ListingFailure retry={retry} pending={settled?.status === "loading"} />;
   const totalPages = Math.max(1, Math.ceil(data.total / request.limit));
 
   return (
@@ -80,7 +82,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
       {request.isCleanDefaultFeed && <MostViewed items={trendingItems} />}
 
       <FeedNavigationProvider>
-        <div id="feed-search" className="mb-6 scroll-mt-20 pt-10">
+        <div id="feed-search" className="mb-5 scroll-mt-20 pt-5 sm:pt-8">
           <PersonalisePrompt />
           <ForYouControl />
           <div className="mt-3">
@@ -90,9 +92,9 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
 
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">
-            {!request.q && !request.isForYou && typeof data.open_total === "number"
+            {!isLoading && !settled?.error ? (!request.q && !request.isForYou && typeof data.open_total === "number"
               ? `${data.open_total.toLocaleString("en-IN")} ${request.kind === "roles" ? "open jobs and internships" : "open opportunities"}`
-              : `${data.total.toLocaleString("en-IN")} opportunities`}
+              : `${data.total.toLocaleString("en-IN")} opportunities`) : (data.items.length ? "Previously loaded opportunities" : settled?.status === "failed" ? "Results unavailable" : "Loading opportunities")}
             {preferenceApplies && (
               <FeedCountryPreference countryCode={countryCode} preferredCountry={preference} />
             )}
@@ -109,7 +111,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
 
         {showResearch && (
           <section className="mb-6 max-w-md">
-            <div className="rounded-xl border border-border bg-card p-5 shadow-soft">
+            <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
               <p className="eyebrow">Research track</p>
               <p className="mt-3 text-sm leading-6 text-muted-foreground">
                 India&apos;s flagship IISc, IIT, NIT &amp; TIFR research fellowships and
@@ -124,14 +126,35 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
 
         <TopCompanies />
 
-        <FeedGrid
-          items={isLoading ? [] : data.items}
-          cols={request.cols}
-          skeletonCount={data.items.length || Math.min(request.limit, 9)}
-        />
+        {request.q?.trim() && <SearchBestMatches scope="/" queryKey={queryKey} q={request.q} loading={isLoading || Boolean(settled?.error)} excludeCompanyNames={sourceCompany ? [sourceCompany.name] : undefined} />}
 
-        {totalPages > 1 && (
-          <div className="mt-8 flex items-center justify-center gap-4">
+        {data.loadedAt && !settled?.error && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
+        <ListingResultsState
+          loadedAt={settled?.loadedAt ?? data.loadedAt}
+          loading={isLoading}
+          error={settled?.error ?? null}
+          retry={retry}
+          retrying={settled?.retrying ?? false}
+          hasItems={data.items.length > 0}
+          skeletonCount={data.items.length || Math.min(request.limit, 9)}
+          cols={request.cols}
+        >
+          <FeedGrid
+            emptyQuery={query.toString()}
+            items={data.items}
+            cols={request.cols}
+            skeletonCount={data.items.length || Math.min(request.limit, 9)}
+            emptyHref="/"
+            emptyActionLabel="Clear filters"
+            emptyDescription={listingEmptyDescription(
+              query,
+              "Try a broader search or clear your filters — the almanac updates daily.",
+            )}
+          />
+        </ListingResultsState>
+
+        {!isLoading && !settled?.error && totalPages > 1 && (
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4">
             <Button
               variant="outline"
               size="sm"

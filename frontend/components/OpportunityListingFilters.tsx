@@ -1,6 +1,8 @@
 "use client";
+import EligibilityFilters from "@/components/EligibilityFilters";
+import { ELIGIBILITY_FILTER_KEYS } from "@/lib/eligibility";
 
-import { ArrowUpDown, Loader2 } from "lucide-react";
+import { ArrowUpDown, GraduationCap, Loader2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import RoleSignalFilters from "@/components/RoleSignalFilters";
@@ -52,6 +54,7 @@ import {
 } from "@/lib/opportunityListingQuery";
 import type { Facets } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { parseSortParams, writeSortParams, type UiSort } from "@/lib/sortParams";
 
 export type OpportunityListingFacetsStatus = CountedFacetsStatus;
 
@@ -70,10 +73,10 @@ const SOURCE_FILTER_OPTIONS = [
   { value: "remoteok", label: "RemoteOK" },
   { value: "devpost", label: "Devpost" },
 ] as const;
-const SORT_OPTIONS: Array<{ value: OpportunityListingSort; label: string }> = [
-  { value: "student", label: "For students" },
-  { value: "recent", label: "Newest" },
+const SORT_OPTIONS: Array<{ value: UiSort; label: string }> = [
+  { value: "newest", label: "Newest" },
   { value: "deadline", label: "Closing soon" },
+  { value: "pay", label: "Highest paid" },
 ];
 const FACET_CATEGORY_VALUES = new Set(["internship", "job", "hackathon", "competition"]);
 
@@ -152,11 +155,11 @@ export function useOpportunityListingFacets(
             locationOptions: defaultOpportunityListingLocationOptions(baseQuery),
             sourceOptions: SOURCE_FILTER_OPTIONS.map((option) => ({
               ...option,
-              count: 0,
+              count: undefined,
             })),
             experienceOptions: OPPORTUNITY_EXPERIENCE_OPTIONS.map((option) => ({
               ...option,
-              count: 0,
+              count: undefined,
             })),
           });
           setFacetsStatus("error");
@@ -171,25 +174,14 @@ export function useOpportunityListingFacets(
   return { data: cached ?? data, facetsStatus: cached ? "loaded" : facetsStatus };
 }
 
-function getSort(
-  value: string | null,
-  defaultSort: OpportunityListingSort,
-): OpportunityListingSort {
-  if (value === "student" || value === "recent" || value === "deadline") {
-    return value;
-  }
-
-  return defaultSort;
-}
-
 function sourceOptions(data: OpportunityListingFacetsData | null) {
   if (data?.sourceOptions.length) return data.sourceOptions;
-  return SOURCE_FILTER_OPTIONS.map((option) => ({ ...option, count: 0 }));
+  return SOURCE_FILTER_OPTIONS.map((option) => ({ ...option, count: undefined }));
 }
 
 function experienceOptions(data: OpportunityListingFacetsData | null) {
   if (data?.experienceOptions.length) return data.experienceOptions;
-  return OPPORTUNITY_EXPERIENCE_OPTIONS.map((option) => ({ ...option, count: 0 }));
+  return OPPORTUNITY_EXPERIENCE_OPTIONS.map((option) => ({ ...option, count: undefined }));
 }
 
 function companyOptions(data: OpportunityListingFacetsData | null) {
@@ -197,7 +189,7 @@ function companyOptions(data: OpportunityListingFacetsData | null) {
   return (data?.facets.companies ?? []).map((company) => ({
     value: company,
     label: company,
-    count: 0,
+    count: undefined,
   }));
 }
 
@@ -208,6 +200,7 @@ export function getOpportunityListingAdvancedFilterCount(
     activeValues(searchParams, "company").length +
     (activeSingleValue(searchParams, "source") ? 1 : 0) +
     (activeSingleValue(searchParams, "experience") ? 1 : 0) +
+    ELIGIBILITY_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length +
     ROLE_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length
   );
 }
@@ -255,7 +248,7 @@ function OpportunityListingAdvancedPanel({
 
   function clearAdvancedFilters() {
     const params = new URLSearchParams(searchParams.toString());
-    for (const key of ["company", "source", "experience", ...ROLE_FILTER_KEYS] as const) {
+    for (const key of ["company", "source", "experience", ...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS] as const) {
       params.delete(key);
     }
     commit(params);
@@ -300,6 +293,8 @@ function OpportunityListingAdvancedPanel({
         />
       )}
 
+      <EligibilityFilters searchParams={searchParams} onChange={commit} disabled={isPending} idPrefix={idPrefix} />
+
       <FilterPanelSection title="Company">
         <div className="grid gap-3">
           <Label htmlFor={`${idPrefix}-company-search`} className="sr-only">
@@ -310,7 +305,7 @@ function OpportunityListingAdvancedPanel({
             type="search"
             placeholder="Search companies"
             value={companySearch}
-            disabled={isPending || facetsStatus !== "loaded"}
+            disabled={isPending}
             onChange={(event) => setCompanySearch(event.target.value)}
           />
           <CountedMultiSelectGroup
@@ -318,7 +313,7 @@ function OpportunityListingAdvancedPanel({
             options={visibleCompanies}
             values={activeValues(searchParams, "company")}
             onToggle={toggleCompany}
-            disabled={isPending || facetsStatus !== "loaded"}
+            disabled={isPending}
             emptyLabel={companyNeedle ? "No company matches" : emptyLabel}
           />
         </div>
@@ -330,7 +325,7 @@ function OpportunityListingAdvancedPanel({
           options={sourceOptions(data)}
           value={activeSingleValue(searchParams, "source")}
           onSelect={(value) => setSingleParam("source", value)}
-          disabled={isPending || facetsStatus !== "loaded"}
+          disabled={isPending}
           emptyLabel={emptyLabel}
         />
       </FilterPanelSection>
@@ -341,7 +336,7 @@ function OpportunityListingAdvancedPanel({
           options={experienceOptions(data)}
           value={activeSingleValue(searchParams, "experience")}
           onSelect={(value) => setSingleParam("experience", value)}
-          disabled={isPending || facetsStatus !== "loaded"}
+          disabled={isPending}
           emptyLabel={emptyLabel}
         />
       </FilterPanelSection>
@@ -408,7 +403,6 @@ export function OpportunityListingAdvancedFilters({
 export function OpportunityListingFilterBar({
   basePath,
   baseQuery,
-  defaultSort,
   data,
   facetsStatus,
   onRequestFacets,
@@ -424,7 +418,7 @@ export function OpportunityListingFilterBar({
   const query = new URLSearchParams(searchParams.toString());
   const { navigate, isFeedPending: isPending } = useFeedNavigation();
   const activeLocation = getOpportunityListingLocation(query, baseQuery);
-  const sort = getSort(searchParams.get("sort"), defaultSort);
+  const { uiSort, forStudents } = parseSortParams(searchParams);
   const locationOptions =
     data?.locationOptions ?? defaultOpportunityListingLocationOptions(baseQuery);
 
@@ -439,13 +433,9 @@ export function OpportunityListingFilterBar({
     commit(params);
   }
 
-  function setSort(nextSort: OpportunityListingSort) {
+  function setSort(nextSort: UiSort, nextForStudents: boolean) {
     const params = new URLSearchParams(searchParams.toString());
-    if (nextSort === defaultSort) {
-      params.delete("sort");
-    } else {
-      params.set("sort", nextSort);
-    }
+    writeSortParams(params, nextSort, nextForStudents);
     commit(params);
   }
 
@@ -489,8 +479,8 @@ export function OpportunityListingFilterBar({
             <Badge
               key={option.value}
               asChild
-              variant={isActive ? "heritage" : "outline"}
-              className="px-2.5 py-1"
+              variant="outline"
+              className={cn("min-h-11 rounded-full px-3 py-1.5 sm:min-h-9", isActive ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-secondary")}
             >
               <button
                 type="button"
@@ -507,15 +497,31 @@ export function OpportunityListingFilterBar({
         })}
       </div>
 
-      <Select
-        value={sort}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-pressed={forStudents}
+        title="Internships and early-career roles first"
         disabled={isPending}
-        onValueChange={(value) => setSort(value as OpportunityListingSort)}
+        onClick={() => setSort(uiSort, !forStudents)}
+        className={cn(
+          forStudents && "border-primary bg-accent text-accent-foreground hover:bg-accent",
+        )}
+      >
+        <GraduationCap aria-hidden="true" />
+        For students
+      </Button>
+
+      <Select
+        value={uiSort}
+        disabled={isPending}
+        onValueChange={(value) => setSort(value as UiSort, forStudents)}
       >
         <SelectTrigger size="sm" aria-label="Sort opportunities">
           <ArrowUpDown aria-hidden="true" />
           <SelectValue>
-            {SORT_OPTIONS.find((option) => option.value === sort)?.label}
+            {SORT_OPTIONS.find((option) => option.value === uiSort)?.label}
           </SelectValue>
         </SelectTrigger>
         <SelectContent align="end">
@@ -578,6 +584,11 @@ export function OpportunityListingActiveFilterChips({
   }
 
   const filters: ActiveFilterChip[] = [];
+  const { uiSort } = parseSortParams(searchParams);
+  if (uiSort !== "newest") {
+    const label = uiSort === "deadline" ? "Closing soon" : "Highest paid";
+    filters.push({ id: "sort", label, humanLabel: label, onRemove: () => removeSingleParam("sort") });
+  }
   const q = activeSingleValue(searchParams, "q");
   if (q) {
     filters.push({
@@ -646,11 +657,18 @@ export function OpportunityListingActiveFilterChips({
     filters.push({ id: key, label, humanLabel: label, onRemove: () => removeSingleParam(key) });
   }
 
+  const visa = activeSingleValue(searchParams, "visa");
+  if (visa === "needs") {
+    filters.push({ id: "visa", label: "I need visa sponsorship", humanLabel: "I need visa sponsorship", onRemove: () => removeSingleParam("visa") });
+  }
+
   const clearableFilterCount =
+    (uiSort !== "newest" ? 1 : 0) +
     (hasLocationFilter ? 1 : 0) +
     activeValues(searchParams, "company").length +
     (source ? 1 : 0) +
     (experience ? 1 : 0) +
+    (visa === "needs" ? 1 : 0) +
     ROLE_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length;
 
   return (
@@ -682,13 +700,13 @@ export function OpportunityListingRoleChips({ basePath }: { basePath: Opportunit
     <div className="mb-5 w-full min-w-0 max-w-full overflow-x-auto pb-1" role="group" aria-label="Filter by role">
       <div className="flex w-max gap-2">
         {ROLE_OPTIONS.map((option) => (
-          <Badge key={option.value} asChild variant={selected === option.value ? "heritage" : "outline"}>
+          <Badge key={option.value} asChild variant="outline" className={cn("rounded-full", selected === option.value ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-secondary")}>
             <button
               type="button"
               aria-pressed={selected === option.value}
               disabled={isFeedPending}
               onClick={() => toggleRole(option.value)}
-              className="shrink-0 whitespace-nowrap px-3 py-2"
+              className="min-h-11 shrink-0 whitespace-nowrap px-3 py-2 sm:min-h-9"
             >
               {option.label}
             </button>

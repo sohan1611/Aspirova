@@ -1,5 +1,8 @@
+import { withBuildFallback } from "@/lib/buildFallback";
+import { CompanyBuildRecovery } from "@/components/BuildListingRecovery";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import CompanyOpportunities from "@/components/CompanyOpportunities";
 import SourceCompanyDetail from "@/components/SourceCompanyDetail";
 import { getCompanyPage } from "@/lib/api";
@@ -7,14 +10,15 @@ import { getExternalCompany } from "@/lib/externalCompanies";
 
 const LIMIT = 20;
 
-// Sized so each path renders about four times a month; every regeneration is a full render and costs both Fluid CPU and an ISR write.
+// Next 16 requires both a literal revalidate and generateStaticParams to
+// register a dynamic segment for ISR. Returning [] generates URLs on demand.
 export const revalidate = 604800;
 
-// Registers the route for on-demand ISR without prerendering any page at build
-// time; without this Next leaves a dynamic segment fully per-request.
 export async function generateStaticParams(): Promise<{ slug: string }[]> {
   return [];
 }
+
+const loadCompanyPage = cache((slug: string) => getCompanyPage(slug, 1, LIMIT, revalidate));
 
 interface PageProps {
   params: Promise<{ slug: string }>;
@@ -44,7 +48,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     };
   }
 
-  const data = await getCompanyPage(slug, 1, 1);
+  // Same URL as the page body, so one render makes one API call, not two.
+  const result = await withBuildFallback(() => loadCompanyPage(slug), data => data?.items.length ?? 0);
+  if (result.status === "failed") return { title: "Company opportunities" };
+  const data = result.data;
   if (!data) {
     return { title: "Company not found" };
   }
@@ -82,7 +89,9 @@ export default async function CompanyPage({ params }: PageProps) {
     );
   }
 
-  const data = await getCompanyPage(slug, 1, LIMIT);
+  const result = await withBuildFallback(() => loadCompanyPage(slug), data => data?.items.length ?? 0);
+  if (result.status === "failed") return <CompanyBuildRecovery slug={slug} page={1} limit={LIMIT} />;
+  const data = result.data;
   if (!data) {
     notFound();
   }

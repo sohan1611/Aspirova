@@ -4,22 +4,29 @@ from fastapi.middleware.cors import CORSMiddleware
 from api import (
     account,
     bookmarks,
+    calendar,
     company,
     copilot,
+    digest,
     dream_companies,
+    delivery,
+    email_samples,
     facets,
     feed,
     for_you,
+    home,
     notifications,
     opportunity,
     payments,
     plans,
+    programme_watches,
     programmes,
     referral,
     reports,
     resume,
     saved_searches,
     search,
+    search_related,
     sitemap,
     stats,
     trending,
@@ -47,36 +54,47 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
 app.include_router(feed.router)
 app.include_router(for_you.router)
+app.include_router(home.router)
 app.include_router(account.router)
 app.include_router(search.router)
+app.include_router(search_related.router)
 app.include_router(opportunity.router)
 app.include_router(company.router)
 app.include_router(bookmarks.router)
 app.include_router(saved_searches.router)
 app.include_router(notifications.router)
+app.include_router(digest.router)
 app.include_router(copilot.router)
 app.include_router(dream_companies.router)
+app.include_router(email_samples.router)
 app.include_router(facets.router)
 app.include_router(resume.router)
 app.include_router(payments.router)
 app.include_router(plans.router)
 app.include_router(programmes.router)
+app.include_router(calendar.router)
+app.include_router(programme_watches.router)
 app.include_router(referral.router)
 app.include_router(reports.router)
 app.include_router(sitemap.router)
 app.include_router(stats.router)
 app.include_router(trending.router)
 app.include_router(waitlist.router)
+app.include_router(delivery.router)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+async def health() -> dict[str, str]:
+    # async on purpose: a sync handler waits for a worker thread, and when a burst
+    # of requests holds every thread waiting for a DB connection, Render's 5 s
+    # health check times out and restarts a working instance (2026-11-10 outage).
+    # This handler does no I/O, so it runs on the event loop and always answers.
     # Safe to expose: this is only a truncated hash of the domain-derived key,
     # not key material. Digest workers compare it before sending so mismatched
     # GitHub Actions/Render secrets fail the run instead of mailing broken links.

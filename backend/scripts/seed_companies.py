@@ -10,6 +10,8 @@ without verifying it first, and remove any that start 404ing.
 Idempotent - safe to re-run. Usage: uv run python -m scripts.seed_companies
 """
 
+import argparse
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -332,13 +334,39 @@ _ADAPTER_SOURCES: dict[str, tuple[str, str, str, list[tuple[str, str, str | None
     ),
     "keka": ("keka", "Keka", "https://www.keka.com", KEKA_COMPANIES),
     "amazon": ("amazon", "Amazon", "https://www.amazon.jobs", AMAZON_COMPANIES),
+    "workday": ("workday", "Workday", "https://www.myworkdayjobs.com", []),
 }
 
 # Aggregator sources (Doc 04 sec 1: best-effort tier) have no fixed
 # per-company list - crawl_aggregator resolves/creates each listing's
 # Company row dynamically (pipeline/company_resolution.py) - so they're
 # seeded as a bare Source row only, separately from _ADAPTER_SOURCES.
+_DISABLED_AGGREGATORS: dict[str, str] = {
+    "meity_careers": (
+        "WAF returns HTTP 403 to the AspirovaBot User-Agent (verified 2026-11-13); "
+        "re-enable only if MeitY allows our identity"
+    ),
+    # Both work from India but fail from GitHub's US runners, where the crawl
+    # runs: robots.txt is unreachable there (probe run 43370802148). Re-enable
+    # once the crawl runs from an Indian location or the sites stop blocking.
+    "nic_dii": "unreachable from GitHub Actions US runners (verified 2026-11-13)",
+    "drdo": "unreachable from GitHub Actions US runners (verified 2026-11-13)",
+}
+
 _AGGREGATOR_SOURCES: dict[str, tuple[str, str, str]] = {
+    "meity_careers": ("meity_careers", "MeitY careers", "https://www.meity.gov.in"),
+    "nic_dii": ("nic_dii", "NIC Digital India Internship", "https://dii.nic.in"),
+    "drdo": (
+        "drdo",
+        "DRDO vacancies",
+        "https://xn--m1b0a2bb8esed.xn--11b7cb3a6a.xn--h2brj9c",
+    ),
+    "nec_internships": (
+        "nec_internships",
+        "North Eastern Council internships",
+        "https://necouncil.gov.in",
+    ),
+    "isro": ("isro", "ISRO recruitment", "https://www.isro.gov.in"),
     "arbeitnow": ("arbeitnow", "Arbeitnow", "https://www.arbeitnow.com"),
     "devfolio": ("devfolio", "Devfolio", "https://devfolio.co"),
     "devpost": ("devpost", "Devpost", "https://devpost.com"),
@@ -347,10 +375,15 @@ _AGGREGATOR_SOURCES: dict[str, tuple[str, str, str]] = {
     "jobicy": ("jobicy", "Jobicy", "https://jobicy.com"),
     "remoteok": ("remoteok", "RemoteOK", "https://remoteok.com"),
     "unstop": ("unstop", "Unstop", "https://unstop.com"),
+    "github_lists": (
+        "github_lists",
+        "GitHub internship lists (SimplifyJobs)",
+        "https://github.com/SimplifyJobs",
+    ),
 }
 
 
-def seed() -> None:
+def seed(*, sources_only: bool = False) -> None:
     engine = make_engine()
     with Session(engine) as session:
         total_created, total_updated = 0, 0
@@ -371,7 +404,7 @@ def seed() -> None:
             else:
                 print(f"source already exists: {slug}")
 
-            for board_token, company_name, domain in companies:
+            for board_token, company_name, domain in ([] if sources_only else companies):
                 # Bare board_token, matching the already-seeded Greenhouse
                 # companies exactly (Doc 08: never change an existing
                 # identifier scheme without a real migration) - a
@@ -412,9 +445,12 @@ def seed() -> None:
                         base_url=base_url,
                         crawl_tier=1,
                         adapter_key=adapter_key,
+                        enabled=slug not in _DISABLED_AGGREGATORS,
+                        legal_status="ok",
                     )
                 )
-                print(f"created source: {slug}")
+                reason = _DISABLED_AGGREGATORS.get(slug)
+                print(f"created source: {slug}" + (f" (disabled: {reason})" if reason else ""))
             else:
                 print(f"source already exists: {slug}")
 
@@ -423,4 +459,8 @@ def seed() -> None:
 
 
 if __name__ == "__main__":
-    seed()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sources-only", action="store_true", help="seed source rows without changing companies"
+    )
+    seed(sources_only=parser.parse_args().sources_only)

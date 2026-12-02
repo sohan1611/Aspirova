@@ -16,6 +16,7 @@ from api.deps import get_db
 from api.schemas import NotificationItem, NotificationsResponse
 from core import models
 from core.unsubscribe import verify_token
+from pipeline.programme_watch_notifications import programme_watch_copy
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -25,15 +26,31 @@ def _notification_copy(
     notification_type: str,
     opportunity_title: str | None,
     company_name: str | None,
+    meta: dict | None = None,
 ) -> tuple[str, str]:
     """Return client-ready copy so notification rendering stays server-side."""
+    if notification_type == "report_resolved":
+        values = meta or {}
+        return (
+            "Your report was resolved",
+            f"{values.get('reference', '')}: {values.get('note', '')}",
+        )
+    if notification_type == "saved_closed":
+        title = opportunity_title or "An opportunity"
+        company = company_name or "Unknown company"
+        return "A saved listing closed", f"‘{title}’ at {company} stopped accepting applications."
+    if notification_type == "saved_safety":
+        title = opportunity_title or "An opportunity"
+        flag = (meta or {}).get("safety") or {}
+        label = "reported as a scam" if flag.get("kind") == "scam" else "withdrawn"
+        return "Safety warning", f"‘{title}’ was {label}. Don't pay fees or share documents."
     if notification_type == "closing_soon":
         title = opportunity_title or "An opportunity"
         return "Closing soon", f"‘{title}’ closes soon — don’t miss it."
     if notification_type == "instant_alert":
         title = opportunity_title or "An opportunity"
-        company = company_name or "a dream company"
-        return "New at a dream company", f"‘{title}’ just opened at {company}."
+        company = company_name or "a company you follow"
+        return "New at a company you follow", f"‘{title}’ just opened at {company}."
     # `digest` is the legacy type currently emitted by the notification
     # worker. Keep it readable alongside the specified `daily_digest` type.
     if notification_type in {"daily_digest", "digest"}:
@@ -44,9 +61,10 @@ def _notification_copy(
 
 
 def _delivered_notification_filter():
-    return or_(
-        models.Notification.status == "sent",
-        models.Notification.sent_at.is_not(None),
+    # Accounting-only row for notice-only mail; the existing saved_* in-app
+    # notices already represent its content, so never add a duplicate card.
+    return (models.Notification.type != "saved_listing_notice") & or_(
+        models.Notification.status == "sent", models.Notification.sent_at.is_not(None)
     )
 
 
@@ -86,7 +104,10 @@ def list_notifications(
     for notification, opportunity, company, notification_created_at in rows:
         opportunity_title = opportunity.title if opportunity else None
         company_name = company.name if company else None
-        title, body = _notification_copy(notification.type, opportunity_title, company_name)
+        meta = notification.meta if isinstance(notification.meta, dict) else {}
+        title, body = _notification_copy(notification.type, opportunity_title, company_name, meta)
+        if notification.type == "programme_watch":
+            title, body = programme_watch_copy(meta)
         items.append(
             NotificationItem(
                 id=notification.id,
@@ -94,6 +115,9 @@ def list_notifications(
                 title=title,
                 body=body,
                 opportunity_slug=opportunity.slug if opportunity else None,
+                programme_slug=(
+                    meta.get("programme_slug") if notification.type == "programme_watch" else None
+                ),
                 opportunity_title=opportunity_title,
                 company_name=company_name,
                 created_at=notification_created_at,
@@ -202,12 +226,34 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
         return "invalid"
 
     user_id, preference_key = verified
+    saved_search_id = None
+    if preference_key.startswith("saved_search:"):
+        try:
+            saved_search_id = int(preference_key.partition(":")[2])
+        except ValueError:
+            return "invalid"
+        # Generated IDs are positive Postgres bigint values. Reject overflow before SQL.
+        if not 0 < saved_search_id < 2**63:
+            return "invalid"
+
     try:
         user = db.get(models.User, uuid.UUID(user_id))
     except (ValueError, AttributeError, TypeError):
         return "invalid"
     if user is None:
         return "no_user"
+
+    if saved_search_id is not None:
+        saved_search = db.scalar(
+            select(models.SavedSearch).where(
+                models.SavedSearch.id == saved_search_id,
+                models.SavedSearch.user_id == user.id,
+            )
+        )
+        if saved_search is not None:
+            saved_search.alerts_enabled = False
+            db.commit()
+        return "unsubscribed"
 
     # Merge rather than replace: this turns off exactly the one list the reader
     # clicked from, and leaves every other preference untouched.
@@ -217,9 +263,22 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
 
 
 def _unsubscribe_detail(preference_key: str) -> str:
+    if preference_key.startswith("saved_search:"):
+        return (
+            "You won't get alerts for this saved search any more. "
+            "You can turn them back on under Saved searches in your account."
+        )
+    if preference_key == "closing_soon":
+        return (
+            "You won't get updates about your saved opportunities (deadline reminders, "
+            "closures and safety warnings) by email any more. In-app warnings stay on. "
+            "You can turn them back on in your account settings."
+        )
     list_name = {
-        "daily_digest": "the daily opportunity digest",
+        "daily_digest": "the daily digest (opportunities, hackathons and watched programmes)",
         "hackathon_digest": "the hackathon digest",
+        "instant_alerts": "alerts for companies you follow",
+        "weekly_report": "the weekly career report",
     }.get(preference_key, "these emails")
     return (
         f"You won't get {list_name} any more. " "You can turn it back on in your account settings."

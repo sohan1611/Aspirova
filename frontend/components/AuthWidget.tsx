@@ -1,12 +1,15 @@
 "use client";
 
-import { Loader2, MailCheck, UserCheck } from "lucide-react";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
+import { Loader2, MailCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PasswordInput } from "@/components/PasswordInput";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AUTH_CONNECTION_ERROR } from "@/lib/authErrors";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password";
+import { signOutWithFeedback } from "@/lib/signOut";
 import { createClient } from "@/lib/supabase/client";
 import { useSession } from "@/lib/useSession";
 
@@ -14,7 +17,11 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 type OAuthProvider = "google" | "github";
 
 /** A terminal message that replaces the form once an action succeeds. */
-type AuthNotice = "check-email" | "already-registered" | "reset-sent";
+type AuthNotice = "check-email" | "reset-sent";
+
+function authErrorMessage(error: Error): string {
+  return isAuthRetryableFetchError(error) ? AUTH_CONNECTION_ERROR : error.message;
+}
 
 function getAuthRedirectTo(): string | undefined {
   return typeof window !== "undefined"
@@ -22,7 +29,7 @@ function getAuthRedirectTo(): string | undefined {
     : undefined;
 }
 
-function GoogleIcon() {
+export function GoogleIcon() {
   return (
     <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path
@@ -45,7 +52,7 @@ function GoogleIcon() {
   );
 }
 
-function GitHubIcon() {
+export function GitHubIcon() {
   return (
     <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path
@@ -65,7 +72,11 @@ const SOCIAL_PROVIDERS: Array<{
   { provider: "github", label: "Continue with GitHub", Icon: GitHubIcon },
 ];
 
-export default function AuthWidget() {
+export default function AuthWidget({ reauthenticate = false, onAuthenticated, expectedUserId }: {
+  reauthenticate?: boolean;
+  onAuthenticated?: (accessToken: string) => void;
+  expectedUserId?: string;
+} = {}) {
   const session = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -87,13 +98,13 @@ export default function AuthWidget() {
     return () => window.removeEventListener("pageshow", handlePageShow);
   }, []);
 
-  if (session) {
+  if (session && !reauthenticate) {
     return (
       <div className="flex items-center gap-3 text-sm">
         <span className="hidden max-w-48 truncate text-muted-foreground md:inline">
           {session.user.email}
         </span>
-        <Button variant="outline" size="sm" onClick={() => supabase.auth.signOut()}>
+        <Button variant="outline" size="sm" onClick={() => signOutWithFeedback(supabase)}>
           Sign out
         </Button>
       </div>
@@ -108,6 +119,7 @@ export default function AuthWidget() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setTouched(true);
     setFormError(null);
 
@@ -123,14 +135,18 @@ export default function AuthWidget() {
     setLoading(true);
     try {
       if (mode === "signin") {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) {
-          setFormError(error.message);
+          setFormError(authErrorMessage(error));
+        } else if (expectedUserId && data.user?.id !== expectedUserId) {
+          setFormError("Sign in to the account you want to delete, then confirm deletion again.");
+        } else if (data.session) {
+          onAuthenticated?.(data.session.access_token);
         }
         return;
       }
 
-      const { data, error } = await supabase.auth.signUp({
+      const { error } = await supabase.auth.signUp({
         email,
         password,
         options: {
@@ -138,24 +154,15 @@ export default function AuthWidget() {
         },
       });
 
-      if (error) {
-        setFormError(error.message);
+      if (error && !/already\s+(registered|exists)/i.test(error.message)) {
+        setFormError(authErrorMessage(error));
         return;
       }
 
-      // Supabase answers an already-registered address with success and a decoy
-      // user so signup cannot be used to enumerate accounts — but it sends no
-      // email, so claiming we did would be a lie. The empty identities array is
-      // what distinguishes that case.
-      const identities = data.user?.identities;
-      if (Array.isArray(identities) && identities.length === 0) {
-        setNotice("already-registered");
-        return;
-      }
-
-      // Unrecognised shape: fall back rather than guess. A wrong "already
-      // registered" would block a genuine signup.
+      // Checking identities would let signup test whether an address has an account.
       setNotice("check-email");
+    } catch {
+      setFormError(AUTH_CONNECTION_ERROR);
     } finally {
       setLoading(false);
     }
@@ -179,14 +186,12 @@ export default function AuthWidget() {
       });
 
       if (error) {
-        setFormError(error.message);
+        setFormError(authErrorMessage(error));
       } else {
         setNotice("reset-sent");
       }
-    } catch (error) {
-      setFormError(
-        error instanceof Error ? error.message : "Unable to send the reset link.",
-      );
+    } catch {
+      setFormError(AUTH_CONNECTION_ERROR);
     } finally {
       setResetLoading(false);
     }
@@ -205,42 +210,13 @@ export default function AuthWidget() {
       });
 
       if (error) {
-        setFormError(error.message);
+        setFormError(authErrorMessage(error));
         setOauthLoadingProvider(null);
       }
-    } catch (error) {
-      setFormError(error instanceof Error ? error.message : "Unable to start social sign-in.");
+    } catch {
+      setFormError(AUTH_CONNECTION_ERROR);
       setOauthLoadingProvider(null);
     }
-  }
-
-  if (notice === "already-registered") {
-    return (
-      <div className="flex flex-col items-center gap-2 py-4 text-center">
-        <UserCheck className="h-8 w-8 text-primary" aria-hidden="true" />
-        <p className="font-medium text-foreground">That email already has an account</p>
-        {/* Built as one expression: JSX drops the space between {email} and
-            adjacent text here, which renders "…@gmail.comis already". */}
-        <p className="text-sm text-muted-foreground">
-          {`${email} is already registered, so we didn't send a new confirmation link. Sign in instead, or reset your password if you've forgotten it.`}
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="mt-2"
-          onClick={() => {
-            setNotice(null);
-            setMode("signin");
-            setPassword("");
-            setTouched(false);
-            setFormError(null);
-          }}
-        >
-          Sign in instead
-        </Button>
-      </div>
-    );
   }
 
   if (notice === "reset-sent") {
@@ -261,8 +237,23 @@ export default function AuthWidget() {
         <MailCheck className="h-8 w-8 text-primary" aria-hidden="true" />
         <p className="font-medium text-foreground">Check your email</p>
         <p className="text-sm text-muted-foreground">
-          {`We sent a confirmation link to ${email}.`}
+          {`If ${email} can be used for a new account, a confirmation link is on its way. Already have an account? We won't send a new link, so sign in or reset your password instead.`}
         </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-2"
+          onClick={() => {
+            setNotice(null);
+            setMode("signin");
+            setPassword("");
+            setTouched(false);
+            setFormError(null);
+          }}
+        >
+          Back to sign in
+        </Button>
       </div>
     );
   }
@@ -313,7 +304,7 @@ export default function AuthWidget() {
       <div className="grid gap-1.5">
         <div className="flex items-center justify-between gap-2">
           <Label htmlFor="auth-password">Password</Label>
-          {mode === "signin" && (
+          {mode === "signin" && !reauthenticate && (
             <button
               type="button"
               onClick={() => void handleForgotPassword()}
@@ -348,7 +339,7 @@ export default function AuthWidget() {
         {mode === "signin" ? "Sign in" : "Sign up"}
       </Button>
 
-      <button
+      {!reauthenticate && <button
         type="button"
         onClick={() => {
           setMode(mode === "signin" ? "signup" : "signin");
@@ -358,7 +349,7 @@ export default function AuthWidget() {
         className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
       >
         {mode === "signin" ? "Need an account? Sign up" : "Have an account? Sign in"}
-      </button>
+      </button>}
     </form>
   );
 }

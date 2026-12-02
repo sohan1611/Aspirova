@@ -1,5 +1,7 @@
+import { ELIGIBILITY_FILTER_KEYS, parseEligibilityParams } from "@/lib/eligibility";
 import { type FeedParams, getFeed, getForYou, searchOpportunities } from "@/lib/api";
 import { parseRoleSignalParams, ROLE_FILTER_KEYS } from "@/lib/roleSignalQuery";
+import { parseSortParams, type UiSort } from "@/lib/sortParams";
 import type { OpportunityListItem } from "@/lib/types";
 
 // The three sources this page can draw from return different envelopes -
@@ -7,6 +9,8 @@ import type { OpportunityListItem } from "@/lib/types";
 // actually renders from. Page and limit come from the parsed request, which is
 // the authority for them anyway.
 export interface FeedResultData {
+  loadedAt?: number;
+  expiresAt?: number;
   items: OpportunityListItem[];
   total: number;
   open_total?: number | null;
@@ -27,7 +31,10 @@ export interface FeedRequest {
   cols: number;
   rows: number;
   limit: number;
-  sort: "student" | "recent" | "deadline";
+  uiSort: UiSort;
+  forStudents: boolean;
+  sort: "student" | "recent" | "deadline" | "pay";
+  students?: boolean;
   kind: "roles" | "competitions" | undefined;
   filters: FeedParams;
   prefer_country?: string;
@@ -52,7 +59,6 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
   const q = get("q");
   const category = get("category");
   const kindParam = get("kind");
-  const sortParam = get("sort");
   const view = get("view");
   const remote = get("remote");
   const topParam = get("top");
@@ -64,8 +70,7 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
   const rows = Math.min(20, Math.max(5, Number(get("rows") ?? String(DEFAULT_ROWS)) || DEFAULT_ROWS));
   const top = topParam ? Number(topParam) : undefined;
 
-  const sort: "student" | "recent" | "deadline" =
-    sortParam === "deadline" ? "deadline" : sortParam === "recent" ? "recent" : "student";
+  const sortState = parseSortParams(sp);
 
   const kind = kindParam
     ? (kindParam as "roles" | "competitions")
@@ -74,11 +79,11 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
       : "roles";
 
   const filters: FeedParams = {
-    ...parseRoleSignalParams(sp),
+    ...parseRoleSignalParams(sp), ...parseEligibilityParams(sp),
     category: category as "internship" | "job" | undefined,
     kind: kindParam as "roles" | "competitions" | undefined,
     source: get("source") as "direct" | "unstop" | "remoteok" | "devpost" | undefined,
-    experience: get("experience") as "early" | undefined,
+    experience: get("experience") as "early" | "new_grad" | undefined,
     remote: remote === "true" ? true : remote === "false" ? false : undefined,
     location: location.length > 0 ? location : undefined,
     company: company.length > 0 ? company : undefined,
@@ -92,14 +97,14 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
   const forYouTerms = splitList(sp.get("terms"));
   const forYouSkills = splitList(sp.get("skills"));
   const isForYou = (view === "foryou" || Boolean(forYouSkills?.length)) && !q &&
-    !ROLE_FILTER_KEYS.some((key) => sp.has(key));
+    ![...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS].some((key) => sp.has(key));
 
   const hasActiveFilters = Boolean(
     category ||
       kindParam ||
       get("source") ||
       get("experience") ||
-      ROLE_FILTER_KEYS.some((key) => sp.has(key)) ||
+      [...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS].some((key) => sp.has(key)) ||
       remote !== undefined ||
       location.length > 0 ||
       company.length > 0 ||
@@ -107,11 +112,11 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
       get("scope") ||
       get("country") ||
       get("remote_abroad") === "true" ||
-      sortParam === "recent" ||
-      sortParam === "deadline",
+      sp.has("sort") ||
+      sp.has("students"),
   );
 
-  // Unchanged from the original page: this drives whether MostViewed is shown.
+  // This also controls MostViewed. Explicit presentation params trigger a fresh fetch.
   const isCleanDefaultFeed =
     !q &&
     view !== "foryou" &&
@@ -135,7 +140,7 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
     cols,
     rows,
     limit: cols * rows,
-    sort,
+    ...sortState,
     kind,
     filters,
     forYouFields,
@@ -154,9 +159,16 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
 export function loadFeedData(
   request: FeedRequest,
   revalidateSeconds?: number,
+  signal?: AbortSignal,
 ): Promise<FeedResultData> {
   if (request.q) {
-    return searchOpportunities(request.q, request.filters, request.page, request.limit);
+    return searchOpportunities(
+      request.q,
+      { ...request.filters, sort: request.sort, students: request.students },
+      request.page,
+      request.limit,
+      signal,
+    );
   }
 
   if (request.isForYou) {
@@ -169,19 +181,22 @@ export function loadFeedData(
       scope: request.filters.scope,
       page: request.page,
       limit: request.limit,
-    });
+    }, signal);
   }
 
   return getFeed(
     {
       ...request.filters,
       prefer_country: request.prefer_country ?? request.filters.prefer_country,
+      prefer_logos: request.isCleanDefaultFeed ? true : undefined,
       kind: request.kind,
       sort: request.sort,
+      students: request.students,
       page: request.page,
       limit: request.limit,
     },
     revalidateSeconds,
+    signal,
   );
 }
 

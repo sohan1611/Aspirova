@@ -1,9 +1,12 @@
 """POST/PATCH/DELETE /bookmarks + GET /bookmarks - the authenticated surface
 in Phase 1."""
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session, undefer
 
 from api.auth import get_current_user
 from api.deps import get_db
@@ -55,10 +58,14 @@ def add_bookmark(
     user: models.User = Depends(enforce_bookmark_write_limit),
 ) -> None:
     opportunity = _get_opportunity_or_404(db, opportunity_slug)
-    existing = db.get(models.Bookmark, (user.id, opportunity.id))
-    if existing is None:
-        db.add(models.Bookmark(user_id=user.id, opportunity_id=opportunity.id))
-        db.commit()
+    # The composite primary key arbitrates concurrent retries without resetting
+    # an existing application's stage. Both requests return the same 204.
+    db.execute(
+        insert(models.Bookmark)
+        .values(user_id=user.id, opportunity_id=opportunity.id)
+        .on_conflict_do_nothing(index_elements=["user_id", "opportunity_id"])
+    )
+    db.commit()
 
 
 @router.delete("/bookmarks/{opportunity_slug}", status_code=204)
@@ -67,7 +74,11 @@ def remove_bookmark(
     db: Session = Depends(get_db),
     user: models.User = Depends(enforce_bookmark_write_limit),
 ) -> None:
-    opportunity = _get_opportunity_or_404(db, opportunity_slug)
+    opportunity = db.scalar(
+        select(models.Opportunity).where(models.Opportunity.slug == opportunity_slug)
+    )
+    if opportunity is None:
+        return
     existing = db.get(models.Bookmark, (user.id, opportunity.id))
     if existing is not None:
         db.delete(existing)
@@ -86,7 +97,13 @@ def update_bookmark_status(
     if bookmark is None:
         raise HTTPException(status_code=404, detail="Bookmark not found")
 
-    bookmark.status = update.status
+    changes = update.model_dump(exclude_unset=True)
+    if "status" in changes and changes["status"] != bookmark.status:
+        bookmark.status = changes["status"]
+        bookmark.status_changed_at = datetime.now(timezone.utc)
+    for field in ("note", "status_date"):
+        if field in changes:
+            setattr(bookmark, field, changes[field])
     db.commit()
 
 
@@ -96,10 +113,12 @@ def list_bookmarks(
     user: models.User = Depends(get_current_user),
 ) -> list[SavedOpportunityItem]:
     rows = db.execute(
-        select(models.Opportunity, models.Bookmark.status)
+        select(models.Opportunity, models.Bookmark)
         .join(models.Bookmark, models.Bookmark.opportunity_id == models.Opportunity.id)
-        .options(*opportunity_list_load_options())
+        .options(*opportunity_list_load_options(), undefer(models.Opportunity.apply_url))
         .where(models.Bookmark.user_id == user.id)
         .order_by(models.Bookmark.created_at.desc())
     ).all()
-    return [SavedOpportunityItem.from_models(opportunity, status) for opportunity, status in rows]
+    return [
+        SavedOpportunityItem.from_models(opportunity, bookmark) for opportunity, bookmark in rows
+    ]

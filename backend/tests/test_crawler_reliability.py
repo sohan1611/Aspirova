@@ -16,6 +16,13 @@ from crawlers.watchdog import CrawlWatchdog
 from pipeline.ingest import RAW_LISTING_EXTERNAL_ID_CHUNK_SIZE, load_source_raw_listings
 
 
+@pytest.fixture(autouse=True)
+def _offline_freshness_batch(monkeypatch):
+    monkeypatch.setattr(runner, "_begin_ats_freshness_batch", lambda *_: {})
+    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_: None)
+    monkeypatch.setattr(runner, "_note_freshness_recoveries", lambda *_: None)
+
+
 def _raw_listing(external_id: str) -> RawListing:
     return RawListing(
         source_slug="greenhouse",
@@ -433,9 +440,10 @@ def test_ats_prefetch_is_bounded_and_isolates_failed_boards(monkeypatch) -> None
 
     prefetched = runner._prefetch_ats_boards(jobs)
 
-    assert set(prefetched) == {
-        f"company-{board_token}" for board_token in board_tokens if board_token != "bad-board"
-    }
+    assert set(prefetched) == {f"company-{board_token}" for board_token in board_tokens}
+    failed_board = prefetched["company-bad-board"]
+    assert failed_board.health == "degraded"
+    assert failed_board.coverage["board_outcome"]["board_state"] == "error"
     assert 1 < peak_fetches <= runner.ATS_FETCH_MAX_WORKERS
 
 
@@ -664,6 +672,9 @@ def test_run_tier_ingests_other_boards_when_one_prefetch_fails(monkeypatch) -> N
         prefetched_health,
         **_kwargs,
     ):
+        if prefetched_health == "degraded":
+            assert not prefetched
+            return {}
         assert prefetched_health == "ok"
         ingested_ids.append(prefetched[0].external_id)
         return {}
@@ -678,7 +689,9 @@ def test_run_tier_ingests_other_boards_when_one_prefetch_fails(monkeypatch) -> N
     runner.run_tier(1, group="ats")
 
     assert ingested_ids == ["good-one", "good-two"]
-    assert len(session_factory.sessions) == 3  # gather + one session per successful board
+    # gather + one session per board: the failed prefetch still records its
+    # degraded/error run so dead-board evidence is never silently dropped.
+    assert len(session_factory.sessions) == 4
 
 
 class _AggregatorAdapter:
@@ -740,7 +753,9 @@ def test_aggregator_loads_source_raw_listings_once_for_multi_company_batch(monke
     source = SimpleNamespace(id=1, crawl_tier=1, adapter_key="aggregator-test")
 
     monkeypatch.setattr(
-        runner, "resolve_company", lambda _session, name, _domain: _company_for_name(name)
+        runner,
+        "resolve_company",
+        lambda _session, name, _domain, **_kwargs: _company_for_name(name),
     )
     monkeypatch.setattr(
         runner,
@@ -783,7 +798,9 @@ def test_aggregator_new_raw_listing_is_visible_across_company_states(monkeypatch
         return object(), True
 
     monkeypatch.setattr(
-        runner, "resolve_company", lambda _session, name, _domain: _company_for_name(name)
+        runner,
+        "resolve_company",
+        lambda _session, name, _domain, **_kwargs: _company_for_name(name),
     )
     monkeypatch.setattr(runner, "ingest_one", fake_ingest)
 
@@ -820,7 +837,9 @@ def test_aggregator_reloads_shared_raw_listing_map_after_rollback(monkeypatch) -
         return object(), True
 
     monkeypatch.setattr(
-        runner, "resolve_company", lambda _session, name, _domain: _company_for_name(name)
+        runner,
+        "resolve_company",
+        lambda _session, name, _domain, **_kwargs: _company_for_name(name),
     )
     monkeypatch.setattr(runner, "ingest_one", fake_ingest)
 
@@ -953,7 +972,7 @@ def test_bounded_by_design_aggregator_records_success_outcome(monkeypatch) -> No
 
     monkeypatch.setattr(runner, "load_source_raw_listings", lambda *_args: {})
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(
         runner,
         "ingest_one",
@@ -999,7 +1018,7 @@ def test_aggregator_deadline_commits_completed_work_and_returns_partial(monkeypa
 
     monkeypatch.setattr(runner, "load_source_raw_listings", lambda *_args: {})
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(runner, "ingest_one", fake_ingest)
     monkeypatch.setattr(runner.time, "monotonic", fake_monotonic)
 
@@ -1107,7 +1126,7 @@ def test_coverage_unknown_for_source_without_declared_total(monkeypatch, capsys)
 
     monkeypatch.setattr(runner, "load_source_raw_listings", lambda *_args: {})
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(
         runner,
         "ingest_one",
@@ -1165,7 +1184,7 @@ def test_aggregator_forwards_deadline_controls_to_unstop(monkeypatch, capsys) ->
 
     monkeypatch.setattr(runner, "load_source_raw_listings", lambda *_args: {})
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(
         runner,
         "ingest_one",
@@ -1414,7 +1433,9 @@ def test_run_tier_ats_crawls_stalest_boards_first(monkeypatch) -> None:
     crawl_order: list[str] = []
     _run_tier_ats_scaffold(monkeypatch, companies, states, crawl_order)
 
-    runner.run_tier(1, group="ats", ats_max_seconds=10_000.0)  # big budget: all run
+    # Execution order is deterministic only on the inline path; parallel
+    # submission order is covered by test_ats_parallel_ingest.py.
+    runner.run_tier(1, group="ats", ats_max_seconds=10_000.0, ats_ingest_workers=1)
 
     # never-crawled first, then oldest, then freshest.
     assert crawl_order == ["never", "old", "fresh"]
@@ -1458,7 +1479,7 @@ def test_a_failed_source_records_why_it_failed(monkeypatch) -> None:
         recorded.update(kwargs)
 
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(runner, "_record_crawl_run", fake_record)
 
     result = runner.crawl_aggregator(session, source, _ExplodingAggregator)
@@ -1516,7 +1537,7 @@ def test_no_transaction_is_held_open_across_the_aggregator_fetch(monkeypatch) ->
     source = SimpleNamespace(id=1, crawl_tier=1, adapter_key="himalayas")
 
     monkeypatch.setattr(runner, "load_board_state", lambda *_args: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_args: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_args, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(runner, "_record_crawl_run", lambda _session, **_kwargs: None)
 
     result = runner.crawl_aggregator(session, source, _SlowFetchAggregator)
@@ -1563,7 +1584,7 @@ def test_aggregator_stamps_last_seen_at_in_bulk_not_once_per_listing(monkeypatch
 
     monkeypatch.setattr(runner, "load_source_raw_listings", lambda *_a, **_k: {})
     monkeypatch.setattr(runner, "load_board_state", lambda *_a, **_k: object())
-    monkeypatch.setattr(runner, "resolve_company", lambda *_a: SimpleNamespace(id=2))
+    monkeypatch.setattr(runner, "resolve_company", lambda *_a, **_kwargs: SimpleNamespace(id=2))
     monkeypatch.setattr(runner, "ingest_one", fake_ingest)
     monkeypatch.setattr(runner, "_record_crawl_run", lambda _s, **_k: None)
 

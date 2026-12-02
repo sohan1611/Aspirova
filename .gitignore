@@ -32,3 +32,15 @@ Thumbs.db
 
 # Claude Code harness artifacts
 .claude/
+
+# Local tool caches and test scratch
+.uv-cache/
+.codex-uv-cache/
+.pytest-tmp/
+
+# Founder's private files (PDFs, reports, leftovers). Never published.
+_local/
+
+# Local founder-labelled alert evaluations (never commit reader profile samples).
+gold.csv
+alert01-gold*.csv

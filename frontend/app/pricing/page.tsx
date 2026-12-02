@@ -49,12 +49,6 @@ const FALLBACK_PLANS: PlanPublic[] = [
     features: PRO_LITE_FEATURES,
   },
   {
-    key: "pro_lite_annual",
-    price_paise: 39900,
-    billing: "annual",
-    features: PRO_LITE_FEATURES,
-  },
-  {
     key: "pro_monthly",
     price_paise: 4900,
     billing: "monthly",
@@ -90,7 +84,7 @@ export default async function PricingPage() {
       )}
       <header className="mx-auto max-w-3xl text-center">
         <p className="eyebrow">Membership</p>
-        <h1 className="mt-3 font-serif text-4xl font-semibold leading-tight tracking-tight text-foreground sm:text-5xl">
+        <h1 className="mt-3 font-serif text-4xl font-bold leading-tight tracking-tight text-foreground sm:text-5xl">
           Simple, honest pricing
         </h1>
         <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">

@@ -2,23 +2,34 @@
 
 import logging
 from datetime import datetime, timezone
-from html import escape
 from urllib.parse import urlencode
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from api.filters import saved_search_base_filters
 from core import models
+from core import email_outbox
+from core.email_budget import EmailBudget
+from core.alert_identity import (
+    NEW_LISTING_EVENTS,
+    SentAlertIndex,
+    announcement_meta,
+    collapse_duplicates,
+    listing_window,
+    load_sent_alert_index,
+    role_candidate_filter,
+    role_key,
+)
 from core.config import get_settings
-from core.email_client import send_email
+from core.email_components import greeting, grouped_cards
 from core.email_templates import email_layout, text_footer
+from core.mail_recipients import lock_recipient, recipient_filters
+from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
+from pipeline.notifications import DIGEST_REPEAT_LOOKBACK, send_email
 
 logger = logging.getLogger(__name__)
-
-
-def _company_name(opportunity: models.Opportunity) -> str:
-    return opportunity.company.name if opportunity.company else "Unknown"
 
 
 def _filter_summary(params: dict) -> str:
@@ -85,6 +96,10 @@ def _saved_search_url(params: dict) -> str:
 def _render_saved_search_alert(
     saved_search: models.SavedSearch,
     opportunities: list[models.Opportunity],
+    unsub_url: str | None = None,
+    *,
+    display_name: str | None = None,
+    now: datetime | None = None,
 ) -> tuple[str, str]:
     params = saved_search.params
     label = (
@@ -92,48 +107,32 @@ def _render_saved_search_alert(
         if saved_search.name and saved_search.name.strip()
         else _filter_summary(params)
     )
-    text_rows = [
-        f"- {opportunity.title} at {_company_name(opportunity)}: "
-        f"View & apply: {opportunity.apply_url}"
-        for opportunity in opportunities
-    ]
-    text = (
-        f"New opportunities matching '{label}' —\n\n"
-        + "\n".join(text_rows)
-        + "\n\n"
-        + text_footer()
-    )
-    html_rows = "".join(
-        (
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="border:1px solid #e7e0d4;border-collapse:separate;border-radius:8px;'
-            'border-spacing:0;margin:0 0 12px;width:100%">'
-            '<tr><td style="padding:16px">'
-            "<p style=\"color:#2b2620;font-family:Georgia,'Times New Roman',serif;font-size:17px;"
-            'font-weight:700;line-height:23px;margin:0 0 4px">'
-            f"{escape(opportunity.title, quote=True)}</p>"
-            '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-            'line-height:20px;margin:0 0 10px">'
-            f"at {escape(_company_name(opportunity), quote=True)}</p>"
-            f'<a href="{escape(opportunity.apply_url, quote=True)}" '
-            'style="color:#5e2b47;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-            'font-weight:700;text-decoration:underline">View &amp; apply &rarr;</a>'
-            "</td></tr></table>"
-        )
-        for opportunity in opportunities
+    count = len(opportunities)
+    summary = f"{count} new {'match' if count == 1 else 'matches'} for ‘{label}’"
+    body, cards_text, _ = grouped_cards(opportunities, now=now or datetime.now(timezone.utc))
+    # N-09: name the exact filters even when the search has its own name, so the
+    # reader can reproduce the match.
+    filters = _filter_summary(params)
+    search = f"‘{label}’" if filters == label else f"‘{label}’ ({filters})"
+    reason = (
+        f"You get this because your saved search {search} found listings that are new "
+        "since its last alert. Pause or edit it under Saved searches in your account."
     )
     html = email_layout(
         title="New matches for your saved search",
-        intro_html=(
-            '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:15px;'
-            'line-height:22px;margin:0 0 20px">'
-            f"New opportunities matching &lsquo;{escape(label, quote=True)}&rsquo; &mdash;</p>"
-        ),
-        body_html=html_rows,
+        kind_label="Saved search",
+        unsubscribe_url=unsub_url,
+        greeting=greeting(display_name),
+        summary=summary,
+        preheader=summary,
+        body_html=body,
         cta_label="See all matches",
         cta_url=_saved_search_url(params),
+        footer_note=reason,
     )
-    return html, text
+    return html, "\n\n".join(
+        [greeting(display_name), summary, cards_text, reason, text_footer(unsub_url)]
+    )
 
 
 def send_saved_search_alerts(
@@ -143,24 +142,34 @@ def send_saved_search_alerts(
 ) -> dict[str, int]:
     """Send each enabled saved search a one-time list of newly seen matches."""
 
+    delivery_now = now
     now = now or datetime.now(timezone.utc)
+    budget = EmailBudget.for_step(session, now)
     result = {"searches": 0, "emailed": 0, "skipped_empty": 0}
     saved_searches = session.execute(
         select(models.SavedSearch, models.User)
         .join(models.User, models.User.id == models.SavedSearch.user_id)
-        .where(models.SavedSearch.alerts_enabled.is_(True))
+        .where(models.SavedSearch.alerts_enabled.is_(True), *recipient_filters())
     ).all()
+    # At most two identity queries per reader per sender run, regardless of
+    # their number of searches. Successful sends update the in-memory index.
+    sent_indices: dict[UUID, SentAlertIndex] = {}
 
     for saved_search, user in saved_searches:
         result["searches"] += 1
         try:
-            if not user.email:
+            user = lock_recipient(session, user.id)
+            if user is None or not user.email:
                 continue
 
+            # The search may have been removed while the batch was selecting.
+            saved_search = session.get(models.SavedSearch, saved_search.id, populate_existing=True)
+            if saved_search is None or not saved_search.alerts_enabled:
+                continue
             params = saved_search.params
-            filters = saved_search_base_filters(params)
+            filters = saved_search_base_filters(params, now=now)
             new_since = saved_search.last_alerted_at or saved_search.created_at
-            filters.append(models.Opportunity.first_seen_at > new_since)
+            filters.append(listing_window(new_since, inclusive=False))
             filters.append(models.Opportunity.first_seen_at <= now)
 
             query = params.get("q")
@@ -182,34 +191,77 @@ def send_saved_search_alerts(
                 .unique()
                 .all()
             )
+            if opportunities:
+                copies = session.scalars(
+                    select(models.Opportunity)
+                    .options(joinedload(models.Opportunity.company))
+                    .where(*filters, role_candidate_filter(opportunities))
+                ).all()
+                roles = {role_key(o) for o in opportunities}
+                opportunities = [*opportunities, *(o for o in copies if role_key(o) in roles)]
+            if not opportunities:
+                result["skipped_empty"] += 1
+                continue
+            if user.id not in sent_indices:
+                sent_indices[user.id] = load_sent_alert_index(
+                    session,
+                    user.id,
+                    events=NEW_LISTING_EVENTS,
+                    since=now - DIGEST_REPEAT_LOOKBACK,
+                )
+            sent_index: SentAlertIndex = sent_indices[user.id]
+            notified = sent_index.already_notified(opportunities)
+            opportunities = collapse_duplicates([o for o in opportunities if o.id not in notified])
             if not opportunities:
                 result["skipped_empty"] += 1
                 continue
 
-            html, text = _render_saved_search_alert(saved_search, opportunities)
+            preference_key = f"saved_search:{saved_search.id}"
+            html, text = _render_saved_search_alert(
+                saved_search,
+                opportunities,
+                unsubscribe_url(user.id, preference_key),
+                display_name=user.display_name,
+                now=now,
+            )
             subject = (
                 f"{len(opportunities)} new match"
                 f"{'es' if len(opportunities) > 1 else ''} for your saved search"
             )
-            sent = send_email(user.email, subject, html, text)
-            saved_search.last_alerted_at = now
-            session.add(
-                models.Notification(
-                    user_id=user.id,
-                    type="saved_search_alert",
-                    status="sent" if sent else "failed",
-                    sent_at=now if sent else None,
-                    meta={
-                        "saved_search_id": saved_search.id,
-                        "opportunity_ids": [opportunity.id for opportunity in opportunities],
-                    },
-                )
+            meta = {
+                "saved_search_id": saved_search.id,
+                "opportunity_ids": [o.id for o in opportunities],
+                **announcement_meta(opportunities, "saved_search_alert"),
+            }
+            sent = email_outbox.send(
+                session,
+                send_email,
+                user.email,
+                subject,
+                html,
+                text,
+                kind="saved_search_alert",
+                identity=[saved_search.id, meta],
+                user_id=user.id,
+                headers=list_unsubscribe_headers(user.id, preference_key),
+                receipts=[{"meta": meta}],
+                effects={
+                    "saved_search_id": saved_search.id,
+                    "saved_search_cutoff": now.isoformat(),
+                },
+                now=delivery_now,
             )
-            session.commit()
+            if sent:
+                budget.record_sent()
+            # Queued intents also reserve identities for later searches in this batch.
+            sent_index.record_sent(meta, "saved_search_alert", now)
             if sent:
                 result["emailed"] += 1
         except Exception:
             session.rollback()
-            logger.exception("saved-search alert failed for saved search %s", saved_search.id)
+            logger.warning("email selector failure_count=1")
+        finally:
+            session.commit()
 
+    budget.log()
     return result

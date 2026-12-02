@@ -48,6 +48,8 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.adapters import NormalizedListing, RawListing
+from core.destination import DIRECT_SOURCE_SLUGS, classify_destination
+from core.listing_safety import has_manual_closure, safety_flag
 from core.summarise import summarise_description
 from core.textclean import fix_multiline_text, fix_text
 from pipeline.competition_signals import merge_competition_signals
@@ -64,9 +66,24 @@ ROLE_DISPLAY_KEYS = ("compensation", "duration_months", "part_time", "job_offer"
 def _listing_meta(
     normalized: NormalizedListing, country: str | None, existing: dict | None = None
 ) -> dict | None:
+    protected = {
+        "safety",
+        "closed_reason",
+        "duplicate_of",
+        "corrections",
+        "deadline_override",
+        "company_override",
+        "alert_reopened_after",
+        "alert_reopened_at",
+        "liveness_reopened_at",
+    }
+    incoming = {k: v for k, v in _copy_meta(normalized.meta).items() if k not in protected}
+    meta = {**_copy_meta(existing), **incoming}
     if normalized.category not in {"internship", "job"}:
-        return merge_competition_signals(normalized.meta, normalized.category) or None
-    meta = {**_copy_meta(existing), **_copy_meta(normalized.meta)}
+        # Refresh source-owned competition signals as before; retain only the
+        # founder-owned keys from prior metadata.
+        meta = {**incoming, **{k: v for k, v in _copy_meta(existing).items() if k in protected}}
+        return merge_competition_signals(meta, normalized.category) or None
     old_pay = (existing or {}).get("compensation")
     incoming_pay = meta.get("compensation")
     incoming_unstop = isinstance(incoming_pay, dict) and incoming_pay.get("source") == "unstop"
@@ -158,6 +175,8 @@ class BoardState:
     """Everything ingest_one() needs, pre-fetched once per board instead
     of re-queried per listing."""
 
+    locked_transaction: object | None = field(default=None, init=False, repr=False)
+    locked_ids: set[int] = field(default_factory=set, init=False, repr=False)
     raw_by_external_id: dict[str, models.RawListing] = field(default_factory=dict)
     opportunities_by_id: dict[int, models.Opportunity] = field(default_factory=dict)
     opportunities_by_slug: dict[str, models.Opportunity] = field(default_factory=dict)
@@ -183,6 +202,36 @@ def load_source_raw_listings(
         raw_rows = session.scalars(query.where(models.RawListing.external_id.in_(chunk))).all()
         raw_by_external_id.update({raw.external_id: raw for raw in raw_rows})
     return raw_by_external_id
+
+
+def claim_legacy_raw_listings(
+    session: Session,
+    source_id: int,
+    board_state: BoardState,
+    legacy_by_new_id: dict[str, str],
+) -> int:
+    """Rename only legacy rows linked to this board's company, in listing order."""
+    candidates = {
+        new_id: legacy_id
+        for new_id, legacy_id in legacy_by_new_id.items()
+        if new_id not in board_state.raw_by_external_id and "|" not in legacy_id
+    }
+    legacy_rows = load_source_raw_listings(session, source_id, candidates.values())
+    claimed = 0
+    for new_id, legacy_id in candidates.items():
+        row = legacy_rows.get(legacy_id)
+        if (
+            row is None
+            or row.opportunity_id is None
+            or row.opportunity_id not in board_state.opportunities_by_id
+        ):
+            continue
+        row.external_id = new_id
+        board_state.raw_by_external_id[new_id] = row
+        # Two listings may report the same old identity. The first owns it.
+        del legacy_rows[legacy_id]
+        claimed += 1
+    return claimed
 
 
 def load_board_state(
@@ -217,6 +266,45 @@ def load_board_state(
     return BoardState(
         raw_by_external_id, opportunities_by_id, opportunities_by_slug, provenance_by_key
     )
+
+
+def _lock_existing_opportunity(
+    session: Session,
+    board_state: BoardState,
+    opportunity_id: int,
+) -> models.Opportunity:
+    """Lock and refresh ONE opportunity right before a canonical write.
+
+    A founder may correct a row after the board was loaded or between batch
+    commits (TRUST-05). Re-reading the row under FOR UPDATE in the writing
+    transaction means stale ORM state can never erase that correction.
+
+    Only the row about to be written is locked. Locking every board row once
+    per transaction re-read the whole board after every 25-listing batch
+    commit: O(N^2 / 25) full rows (description, embedding), about 36 x 900
+    for databricks, which took 652 s in crawl 44703841666 (2026-11-20) and
+    pushed the ATS step past its budget. Callers skip the lock entirely when
+    an unchanged listing writes nothing canonical.
+    """
+    transaction = session.get_transaction()
+    if board_state.locked_transaction is not transaction:
+        board_state.locked_ids.clear()
+    if opportunity_id not in board_state.locked_ids:
+        row = session.scalar(
+            select(models.Opportunity)
+            .where(models.Opportunity.id == opportunity_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is not None:
+            board_state.opportunities_by_id[row.id] = row
+            board_state.opportunities_by_slug[row.slug] = row
+            board_state.locked_ids.add(row.id)
+        board_state.locked_transaction = session.get_transaction()
+    opportunity = board_state.opportunities_by_id.get(opportunity_id)
+    if opportunity is None:
+        raise ValueError(f"Linked opportunity no longer exists: {opportunity_id}")
+    return opportunity
 
 
 def _ensure_provenance(
@@ -259,6 +347,118 @@ def _ensure_provenance(
         existing_link.raw_listing_id = raw_row.id
 
 
+def _would_upgrade_direct_apply_url(opportunity: models.Opportunity, raw: RawListing) -> bool:
+    return (
+        raw.source_slug in DIRECT_SOURCE_SLUGS
+        and classify_destination(opportunity.apply_url, None).kind == "job_board"
+    )
+
+
+def _blocks_canonical_writes(opportunity: models.Opportunity) -> bool:
+    return (
+        safety_flag(opportunity) is not None
+        or opportunity.status == "withdrawn"
+        or has_manual_closure(opportunity)
+    )
+
+
+def _content_change_diff(
+    opportunity: models.Opportunity,
+    normalized: NormalizedListing,
+    country: str | None,
+    raw: RawListing,
+) -> set[str]:
+    """Canonical fields a changed raw payload would actually change, without writing.
+
+    MUST mirror the `if content_changed:` block in ingest_one's identity branch.
+    test_content_change_diff_mirrors_the_write_path pins the two together.
+
+    A raw payload can change while nothing a student sees does. On 2026-11-19
+    Greenhouse re-stamped `updated_at` on whole boards (databricks 862 jobs in
+    one hour), every listing's hash changed, and each one paid the full write:
+    lock, tag delete, re-extraction, embedding reset. That pushed the ATS step
+    past its budget (crawl 44703841666).
+    """
+    description = opportunity.description_raw
+    if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
+        description = normalized.description_raw
+    values: dict[str, object] = {}
+    if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
+        title = normalized.title
+        values.update(
+            title=title,
+            title_normalized=normalize_title(title),
+            location=normalized.location,
+            country=country,
+            is_remote=normalized.is_remote,
+            apply_url=normalized.apply_url,
+            category=normalized.category,
+            posted_at=normalized.posted_at,
+            description_raw=description,
+            skills=extract_opportunity_skills(
+                title, description or "", company_name=normalized.company_name
+            ),
+        )
+        if "deadline_override" not in (opportunity.meta or {}):
+            values.update(
+                deadline=normalized.deadline,
+                deadline_confidence=normalized.deadline_confidence,
+            )
+        meta = _listing_meta(normalized, country, opportunity.meta)
+    elif description != opportunity.description_raw:
+        title = opportunity.title
+        values.update(
+            description_raw=description,
+            skills=extract_opportunity_skills(
+                title, description or "", company_name=normalized.company_name
+            ),
+        )
+        meta = opportunity.meta
+    else:
+        return set()
+    # Exactly what _refresh_extracted_summary would store.
+    if _summary_source(opportunity.meta) == "ai":
+        values["meta"] = _meta_with_summary_source(meta, "ai")
+    else:
+        values["summary"], values["meta"] = _extracted_summary_and_meta(
+            description=description, title=title, meta=meta
+        )
+
+    def differs(field: str, current: object, value: object) -> bool:
+        if field == "skills":  # extraction order is not a change (changed_slugs agrees)
+            return sorted(current or []) != sorted(value or [])
+        return current != value
+
+    return {
+        field
+        for field, value in values.items()
+        if differs(field, getattr(opportunity, field), value)
+    }
+
+
+def _fills_posted_at(
+    opportunity: models.Opportunity, raw: RawListing, normalized: NormalizedListing
+) -> bool:
+    return (
+        opportunity.posted_at is None
+        and normalized.posted_at is not None
+        and opportunity.primary_source in (None, raw.source_slug)
+    )
+
+
+def _upgrade_direct_apply_url(
+    opportunity: models.Opportunity,
+    raw: RawListing,
+    normalized: NormalizedListing,
+    changed_slugs: set[str] | None,
+) -> None:
+    if _would_upgrade_direct_apply_url(opportunity, raw):
+        opportunity.apply_url = normalized.apply_url
+        opportunity.primary_source = raw.source_slug
+        if changed_slugs is not None:
+            changed_slugs.add(opportunity.slug)
+
+
 def ingest_one(
     session: Session,
     board_state: BoardState,
@@ -276,6 +476,7 @@ def ingest_one(
     """
 
     def mark_seen(opportunity: models.Opportunity) -> None:
+        models.refresh_destination_for_opportunity(session.connection(), opportunity)
         if seen_opportunity_ids is not None and opportunity.id is not None:
             seen_opportunity_ids.add(opportunity.id)
         else:
@@ -309,12 +510,49 @@ def ingest_one(
         # opportunity at the SAME deterministic slug (the hash suffix is
         # derived from external_id|source_url, neither of which changed),
         # raising opportunities_slug_key.
-        opportunity = board_state.opportunities_by_id.get(raw_row.opportunity_id)
-        if opportunity is None:
-            # Defensive fallback only - the bulk pre-fetch loads every
-            # opportunity for this company, so this should not happen in
-            # practice; a direct lookup keeps correctness if it ever does.
-            opportunity = session.get(models.Opportunity, raw_row.opportunity_id)
+        cached = board_state.opportunities_by_id.get(raw_row.opportunity_id)
+        if cached is None:
+            # Rare: the linked row is outside this board's company cache.
+            cached = _lock_existing_opportunity(session, board_state, raw_row.opportunity_id)
+        if _blocks_canonical_writes(cached):
+            # Blocked rows (safety, withdrawn, manual closure) are left alone
+            # and not marked seen, exactly as in the locked re-check below.
+            if not raw_row.processed:
+                raw_row.processed = True
+            _ensure_provenance(
+                session, board_state, cached, source_id, raw, raw_row, is_primary=False
+            )
+            return cached, False
+        payload_changed = raw_row.content_hash != raw.content_hash
+        diff = _content_change_diff(cached, normalized, country, raw) if payload_changed else set()
+        if diff <= {"posted_at"} and not _would_upgrade_direct_apply_url(cached, raw):
+            # Nothing a student sees changes, so no lock and no per-listing
+            # SELECT: last_seen_at is stamped in bulk through seen ids, and the
+            # raw row plus a moved or missing posted_at flush as narrow UPDATEs
+            # of only those columns (batched at the next commit), which cannot
+            # overwrite a founder correction to any other field.
+            if payload_changed:
+                raw_row.content_hash = raw.content_hash
+                raw_row.raw_payload = raw.raw_payload
+            if "posted_at" in diff or _fills_posted_at(cached, raw, normalized):
+                cached.posted_at = normalized.posted_at
+            mark_seen(cached)
+            if not raw_row.processed:
+                raw_row.processed = True
+            _ensure_provenance(
+                session, board_state, cached, source_id, raw, raw_row, is_primary=False
+            )
+            return cached, False
+        # A canonical write follows: re-read this one row under lock and
+        # re-check, so a correction made since the board loaded is kept.
+        opportunity = _lock_existing_opportunity(session, board_state, raw_row.opportunity_id)
+        if _blocks_canonical_writes(opportunity):
+            raw_row.processed = True
+            _ensure_provenance(
+                session, board_state, opportunity, source_id, raw, raw_row, is_primary=False
+            )
+            return opportunity, False
+        _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
         content_changed = raw_row.content_hash != raw.content_hash
 
         if content_changed:
@@ -336,33 +574,43 @@ def ingest_one(
             # (the upstream can re-timestamp it without a listing change).
             raw_row.content_hash = raw.content_hash
             raw_row.raw_payload = raw.raw_payload
-            if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
-                opportunity.description_raw = normalized.description_raw
-            opportunity.title = normalized.title
-            opportunity.title_normalized = normalize_title(normalized.title)
-            opportunity.location = normalized.location
-            opportunity.country = country
-            opportunity.is_remote = normalized.is_remote
-            opportunity.apply_url = normalized.apply_url
-            opportunity.category = normalized.category
-            opportunity.posted_at = normalized.posted_at
-            opportunity.deadline = normalized.deadline
-            opportunity.deadline_confidence = normalized.deadline_confidence
-            opportunity.skills = extract_opportunity_skills(
-                normalized.title,
-                opportunity.description_raw or "",
-                company_name=normalized.company_name,
-            )
-            opportunity.embedding = None
-            opportunity.embedding_model = None
-            _refresh_extracted_summary(
-                opportunity, meta=_listing_meta(normalized, country, opportunity.meta)
-            )
-            session.execute(
-                delete(models.OpportunityTag).where(
-                    models.OpportunityTag.opportunity_id == opportunity.id
+            if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
+                if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
+                    opportunity.description_raw = normalized.description_raw
+                opportunity.title = normalized.title
+                opportunity.title_normalized = normalize_title(normalized.title)
+                opportunity.location = normalized.location
+                opportunity.country = country
+                opportunity.is_remote = normalized.is_remote
+                opportunity.apply_url = normalized.apply_url
+                opportunity.category = normalized.category
+                opportunity.posted_at = normalized.posted_at
+                if "deadline_override" not in (opportunity.meta or {}):
+                    opportunity.deadline = normalized.deadline
+                    opportunity.deadline_confidence = normalized.deadline_confidence
+                opportunity.skills = extract_opportunity_skills(
+                    normalized.title,
+                    opportunity.description_raw or "",
+                    company_name=normalized.company_name,
                 )
-            )
+                opportunity.embedding = None
+                opportunity.embedding_model = None
+                _refresh_extracted_summary(
+                    opportunity, meta=_listing_meta(normalized, country, opportunity.meta)
+                )
+                session.execute(
+                    delete(models.OpportunityTag).where(
+                        models.OpportunityTag.opportunity_id == opportunity.id
+                    )
+                )
+            elif len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
+                opportunity.description_raw = normalized.description_raw
+                opportunity.skills = extract_opportunity_skills(
+                    opportunity.title,
+                    opportunity.description_raw or "",
+                    company_name=normalized.company_name,
+                )
+                _refresh_extracted_summary(opportunity, meta=opportunity.meta)
             current_user_visible_fields = {
                 "title": opportunity.title,
                 "location": opportunity.location,
@@ -381,6 +629,18 @@ def ingest_one(
                 and previous_user_visible_fields != current_user_visible_fields
             ):
                 changed_slugs.add(opportunity.slug)
+
+        # Fill a missing posting date from the primary source even when the raw
+        # payload is unchanged (an adapter learned to read the source's date), but
+        # never overwrite one: upstreams re-stamp unchanged listings. Not added to
+        # changed_slugs, so a first crawl that dates many rows cannot start a burst
+        # of page revalidations; pages pick the date up on their normal ISR cycle.
+        if (
+            opportunity.posted_at is None
+            and normalized.posted_at is not None
+            and opportunity.primary_source in (None, raw.source_slug)
+        ):
+            opportunity.posted_at = normalized.posted_at
 
         mark_seen(opportunity)
         raw_row.processed = True
@@ -414,6 +674,19 @@ def ingest_one(
     )
 
     if match is not None:
+        match = _lock_existing_opportunity(session, board_state, match.id)
+        if (
+            safety_flag(match) is not None
+            or match.status == "withdrawn"
+            or has_manual_closure(match)
+        ):
+            raw_row.opportunity_id = match.id
+            raw_row.processed = True
+            _ensure_provenance(
+                session, board_state, match, source_id, raw, raw_row, is_primary=False
+            )
+            return match, False
+        _upgrade_direct_apply_url(match, raw, normalized, changed_slugs)
         if len(normalized.description_raw or "") > len(match.description_raw or ""):
             match.description_raw = normalized.description_raw
             match.skills = extract_opportunity_skills(
@@ -428,6 +701,16 @@ def ingest_one(
         slug = _make_opportunity_slug(normalized.company_name, normalized.title, raw)
         existing_by_slug = board_state.opportunities_by_slug.get(slug)
         if existing_by_slug is not None:
+            existing_by_slug = _lock_existing_opportunity(session, board_state, existing_by_slug.id)
+        else:
+            # Company corrections can move a row out of this board's company cache.
+            existing_by_slug = session.scalar(
+                select(models.Opportunity)
+                .where(models.Opportunity.slug == slug)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        if existing_by_slug is not None:
             # Safety net for the variant where raw_listings was pruned
             # (Doc 03 sec 8 retention policy) but the opportunity it
             # originally created still exists: there's no raw_row to
@@ -435,6 +718,18 @@ def ingest_one(
             # still a reliable merge key. Soft-merge instead of a hard
             # INSERT failure.
             opportunity = existing_by_slug
+            if (
+                safety_flag(opportunity) is not None
+                or opportunity.status == "withdrawn"
+                or has_manual_closure(opportunity)
+            ):
+                raw_row.opportunity_id = opportunity.id
+                raw_row.processed = True
+                _ensure_provenance(
+                    session, board_state, opportunity, source_id, raw, raw_row, is_primary=False
+                )
+                return opportunity, False
+            _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
             if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
                 opportunity.description_raw = normalized.description_raw
                 opportunity.skills = extract_opportunity_skills(

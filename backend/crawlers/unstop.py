@@ -9,6 +9,7 @@ import httpx
 
 from core.adapters import NormalizedListing, RawListing
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY, is_eligible_experienced_only
+from core.domains import http_url
 from crawlers.common import (
     RetriedResponse,
     USER_AGENT,
@@ -353,6 +354,11 @@ class UnstopAdapter:
             title=extract_text(_as_text(opportunity.get("title"))),
             company_name=organizer or "Unstop",
             company_domain=None,
+            company_logo_url=(
+                (http_url(organization.get("logoUrl2")) or http_url(organization.get("logoUrl")))
+                if organizer
+                else None
+            ),
             location=location,
             country=role_fields["country"] if role_fields else None,
             is_remote=(
@@ -361,6 +367,7 @@ class UnstopAdapter:
             category=category,
             description_raw=extract_text(_as_text(opportunity.get("details"))),
             apply_url=apply_url,
+            posted_at=_parse_approved_date(opportunity.get("approved_date")),
             deadline=deadline,
             meta=meta,
             deadline_confidence="explicit" if deadline is not None else "unknown",
@@ -568,7 +575,13 @@ def unstop_role_fields(opportunity: dict[str, Any]) -> dict[str, Any]:
             if has_detail
             else _as_text(opportunity.get("region")).lower() == "online"
         ),
-        "meta": _role_meta(detail),
+        "meta": _role_meta(
+            detail,
+            internship=(
+                opportunity.get("subtype") == "internships"
+                or _title_says_internship(_as_text(opportunity.get("title")))
+            ),
+        ),
     }
 
 
@@ -614,19 +627,26 @@ def _role_country(opportunity: dict[str, Any]) -> str | None:
     return "IN"
 
 
-def _role_meta(detail: dict[str, Any]) -> dict[str, Any]:
+def _role_meta(detail: dict[str, Any], *, internship: bool) -> dict[str, Any]:
     meta = {
         key: detail[field]
         for key, field in (("work_mode", "type"), ("timing", "timing"))
         if detail.get(field)
     }
-    compensation = _role_compensation(detail)
+    compensation = _role_compensation(detail, internship=internship)
     if compensation is not None:
         meta["compensation"] = compensation
     return meta
 
 
-def _role_compensation(detail: dict[str, Any]) -> dict[str, Any] | None:
+# Employers type these fields by hand. A yearly figure under a lakh is a slip (₹4,000
+# "annually"), and an internship at this monthly level has been a whole-programme stipend
+# ("up to ₹75,000" for 75 days). Say it's paid rather than print a wrong amount.
+_MIN_PLAUSIBLE_YEARLY_INR = 100_000
+_MIN_IMPLAUSIBLE_INTERN_MONTHLY_INR = 60_000
+
+
+def _role_compensation(detail: dict[str, Any], *, internship: bool) -> dict[str, Any] | None:
     if detail.get("paid_unpaid") == "unpaid":
         return {"unpaid": True, "source": "unstop"}
     period = {"monthly": "month", "annually": "year"}.get(detail.get("pay_in"))
@@ -641,6 +661,10 @@ def _role_compensation(detail: dict[str, Any]) -> dict[str, Any] | None:
         or period is None
     ):
         return None
+    if (period == "year" and maximum < _MIN_PLAUSIBLE_YEARLY_INR) or (
+        internship and period == "month" and maximum >= _MIN_IMPLAUSIBLE_INTERN_MONTHLY_INR
+    ):
+        return {"paid": True, "source": "unstop"}
     return {
         "min": detail.get("min_salary") or maximum,
         "max": maximum,
@@ -687,6 +711,43 @@ def _parse_iso_datetime(value: Any) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+_APPROVED_DATE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})\s*(?:GMT|UTC)?\s*([+-]\d{2}:?\d{2})$"
+)
+
+
+def _parse_approved_date(value: Any) -> datetime | None:
+    """When the listing went live on Unstop: ``approved_date``.
+
+    The live search API sends it as "2026-11-10 17:47:40 GMT+0530" (checked
+    2026-11-10). A timestamp without an offset is ambiguous (IST or UTC), so it
+    is treated as unknown, as is a future or implausibly old date.
+    """
+    text = _as_text(value)
+    if not text:
+        return None
+    match = _APPROVED_DATE_RE.match(text)
+    if match:
+        day, clock, offset = match.groups()
+        try:
+            parsed = datetime.strptime(
+                f"{day} {clock} {offset.replace(':', '')}", "%Y-%m-%d %H:%M:%S %z"
+            )
+        except ValueError:
+            return None
+    else:
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return None
+    parsed = parsed.astimezone(UTC)
+    if parsed.year < 2000 or parsed > datetime.now(UTC) + timedelta(days=1):
+        return None
     return parsed
 
 

@@ -1,6 +1,7 @@
 """Unit tests for HimalayasAdapter using a fixture payload."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -450,3 +451,121 @@ def test_pacing_sleep_alone_does_not_beat_the_watchdog(
     adapter.fetch()
 
     assert beats == []
+
+
+@pytest.mark.parametrize(
+    "title", ["2027 US AI Engineering – New College Graduate", "Graduate Data Analyst"]
+)
+def test_fetch_keeps_graduate_roles_and_parse_classifies_them_as_jobs(
+    adapter: HimalayasAdapter, fixture_payload: dict, monkeypatch, title: str
+) -> None:
+    job = {**fixture_payload["jobs"][0], "title": title, "seniority": "Entry-level"}
+
+    def fake_get(url: str, *, params: dict) -> httpx.Response:
+        return httpx.Response(
+            200, json={"jobs": [job], "totalCount": 1}, request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(adapter._client, "get", fake_get)
+    listings = adapter.fetch()
+    assert len(listings) == 1
+    assert adapter.parse(listings[0]).category == "job"
+
+
+@pytest.mark.parametrize(
+    "logo, expected",
+    [
+        ("https://images.example/logo.png", "https://images.example/logo.png"),
+        (" http://images.example/logo.png ", "http://images.example/logo.png"),
+        (None, None),
+        ("", None),
+        ("  ", None),
+        ("ftp://images.example/logo.png", None),
+        ("data:image/png;base64,abc", None),
+        ("javascript:alert(1)", None),
+        ("/logo.png", None),
+        ("//images.example/logo.png", None),
+        ("https:///", None),
+        ("https://[broken", None),
+    ],
+)
+def test_parse_company_logo_requires_http_url(adapter, fixture_payload, logo, expected) -> None:
+    job = {**fixture_payload["jobs"][0], "companyLogo": logo}
+
+    assert adapter.parse(_raw_listing_for(job)).company_logo_url == expected
+
+
+def test_parse_missing_company_logo_is_none(adapter, fixture_payload) -> None:
+    job = {**fixture_payload["jobs"][0]}
+    job.pop("companyLogo", None)
+
+    assert adapter.parse(_raw_listing_for(job)).company_logo_url is None
+
+
+def test_parse_ignores_logo_when_company_falls_back_to_source(adapter, fixture_payload) -> None:
+    job = {
+        **fixture_payload["jobs"][0],
+        "company": None,
+        "companyName": "",
+        "company_name": "",
+        "companySlug": "",
+        "company_slug": "",
+        "companyLogo": "https://images.example/logo.png",
+    }
+    normalized = adapter.parse(_raw_listing_for(job))
+
+    assert normalized.company_name == "Himalayas"
+    assert normalized.company_logo_url is None
+
+
+LIVE_PUB_DATE = 1794327980  # a real pubDate from the live jobs API, 2026-11-10
+
+
+def test_parse_reads_the_live_api_unix_seconds_pub_date(
+    adapter: HimalayasAdapter, fixture_payload: dict
+) -> None:
+    """The live jobs API sends pubDate as Unix seconds (checked 2026-11-10).
+
+    Parsing only ISO text dropped every Himalayas posting date, so these pages
+    could never carry a truthful datePosted.
+    """
+    job = {
+        **fixture_payload["jobs"][0],
+        "id": "hm-epoch",
+        "publishedDate": None,
+        "pubDate": LIVE_PUB_DATE,
+    }
+
+    assert adapter.parse(_raw_listing_for(job)).posted_at == datetime.fromtimestamp(
+        LIVE_PUB_DATE, tz=UTC
+    )
+
+
+@pytest.mark.parametrize("value", [LIVE_PUB_DATE * 1000, str(LIVE_PUB_DATE)])
+def test_parse_reads_millisecond_and_text_epochs(
+    adapter: HimalayasAdapter, fixture_payload: dict, value: object
+) -> None:
+    job = {
+        **fixture_payload["jobs"][0],
+        "id": "hm-epoch-2",
+        "publishedDate": None,
+        "pubDate": value,
+    }
+
+    assert adapter.parse(_raw_listing_for(job)).posted_at == datetime.fromtimestamp(
+        LIVE_PUB_DATE, tz=UTC
+    )
+
+
+@pytest.mark.parametrize("value", [4102444800, 0, True, "not a date"])
+def test_parse_treats_future_implausible_or_junk_pub_dates_as_unknown(
+    adapter: HimalayasAdapter, fixture_payload: dict, value: object
+) -> None:
+    job = {
+        **fixture_payload["jobs"][0],
+        "id": "hm-epoch-3",
+        "publishedDate": None,
+        "pubDate": value,
+    }
+
+    assert adapter.parse(_raw_listing_for(job)).posted_at is None

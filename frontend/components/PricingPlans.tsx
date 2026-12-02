@@ -6,9 +6,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getAccount } from "@/lib/api";
+import { getAccount, getEmailSample, type EmailSample, type EmailSampleKind } from "@/lib/api";
 import { useCurrency } from "@/lib/country";
+import { withNewTabLinks } from "@/lib/emailPreview";
 import { FEATURE_LABELS } from "@/lib/planFeatures";
 import type { PlanPublic, PlanState } from "@/lib/types";
 import { useSession } from "@/lib/useSession";
@@ -16,9 +25,86 @@ import { cn } from "@/lib/utils";
 import SubscribeButton from "./SubscribeButton";
 import WaitlistForm from "./WaitlistForm";
 
-function featureLines(features: PlanPublic["features"]): string[] {
-  return FEATURE_LABELS.map(([key, label]) => label(features[key])).filter(
-    (line): line is string => line !== null,
+function featureLines(features: PlanPublic["features"]): { key: string; line: string }[] {
+  return FEATURE_LABELS.flatMap(([key, label]) => {
+    const line = label(features[key]);
+    return line === null ? [] : [{ key, line }];
+  });
+}
+
+function EmailSampleExample({ kind }: { kind: EmailSampleKind }) {
+  const [open, setOpen] = useState(false);
+  const [sample, setSample] = useState<EmailSample | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const requestRef = useRef(0);
+  const title = kind === "company-alert"
+    ? "Example: company alert email"
+    : "Example: weekly career report";
+
+  async function loadSample() {
+    const requestId = ++requestRef.current;
+    setState("loading");
+    setSample(null);
+    try {
+      const result = await getEmailSample(kind);
+      if (requestRef.current !== requestId) return;
+      setSample(result);
+      setState("ready");
+    } catch {
+      if (requestRef.current !== requestId) return;
+      setState("error");
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(nextOpen) => {
+      setOpen(nextOpen);
+      if (nextOpen) void loadSample();
+      else requestRef.current += 1;
+    }}>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex min-h-6 items-center text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        >
+          See an example
+        </button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
+        {/* Clear the 44px close button that sits top-right on phones. */}
+        <DialogHeader className="pr-10 sm:pr-6">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            Sample email with example data. These are not real listings.
+          </DialogDescription>
+        </DialogHeader>
+        {state === "loading" ? (
+          <div role="status" className="space-y-2">
+            <p className="text-sm text-muted-foreground">Loading example…</p>
+            <Skeleton className="h-[60dvh] w-full" />
+          </div>
+        ) : state === "error" ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-muted-foreground">
+              We couldn&apos;t load the example. Please try again.
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadSample()}>
+              Retry
+            </Button>
+          </div>
+        ) : sample ? (
+          <div className="min-h-0 space-y-2 overflow-y-auto">
+            <p className="text-sm text-muted-foreground">Subject: {sample.subject}</p>
+            <iframe
+              title={title}
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              srcDoc={withNewTabLinks(sample.html)}
+              className="h-[60dvh] w-full rounded-md border border-border bg-white"
+            />
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -161,12 +247,7 @@ export default function PricingPlans({
   const byKey = Object.fromEntries(plans.map((p) => [p.key, p]));
   const tiers: Tier[] = [
     { name: "Free", free: byKey.free },
-    // Pro Lite Annual RETIRED (founder decision 2026-07-22): under the
-    // cancel-then-resubscribe policy, a mistaken Pro Lite Annual purchase would
-    // lock the customer into the bottom tier for a FULL YEAR with no way up.
-    // No `annual` mapping means the Pro Lite card simply doesn't render on the
-    // Annual toggle (the `if (!plan) return null` below). Nobody was ever
-    // subscribed to it - verified in prod before retiring.
+    // Pro Lite remains monthly-only, including on the Annual view.
     { name: "Pro Lite", monthly: byKey.pro_lite_monthly },
     { name: "Pro", highlight: true, monthly: byKey.pro_monthly, annual: byKey.pro_annual },
   ];
@@ -220,18 +301,20 @@ export default function PricingPlans({
             (billingLoading
               ? (tier.monthly ?? tier.annual)
               : billing === "annual"
-                ? tier.annual
+                ? (tier.annual ?? tier.monthly)
                 : tier.monthly);
           if (!plan) return null;
 
           const isFree = tier.name === "Free";
           const price = isFree ? "Free" : rupees(plan.price_paise);
-          const billingSuffix = isFree ? null : billing === "annual" ? "/yr" : "/mo";
+          const billingSuffix = isFree ? null : plan.billing === "annual" ? "/yr" : "/mo";
+          const monthlyOnly = billing === "annual" && !tier.annual && Boolean(tier.monthly);
           const usdPricingPending = !isFree && currency === "USD";
           const isCurrentPlan = currentPlanKey != null && plan.key === currentPlanKey;
           const isCurrentTier =
             currentPlanKey != null &&
-            (tier.monthly?.key === currentPlanKey || tier.annual?.key === currentPlanKey);
+            (tier.monthly?.key === currentPlanKey || tier.annual?.key === currentPlanKey ||
+              (tier.name === "Pro Lite" && currentPlanKey === "pro_lite_annual"));
           const availableAfter =
             currentPlan?.cancel_at_period_end && currentPlan.current_period_end
               ? `Available after ${formatDate(currentPlan.current_period_end)}`
@@ -243,7 +326,7 @@ export default function PricingPlans({
               className={cn(
                 "relative py-8 shadow-soft transition-[transform,box-shadow,border-color] duration-300 ease-premium",
                 !isFree && "hover:-translate-y-0.5 hover:[box-shadow:var(--shadow-md)]",
-                tier.highlight && "border-heritage/40 shadow-soft-md",
+                tier.highlight && "border-primary/40 shadow-soft-md",
               )}
             >
               {isCurrentPlan ? (
@@ -277,16 +360,27 @@ export default function PricingPlans({
                     </>
                   )}
                 </div>
+                <p className="min-h-5 text-xs leading-5 text-muted-foreground">
+                  {monthlyOnly && !billingLoading ? "Monthly billing only" : "\u00a0"}
+                </p>
               </CardHeader>
               <CardContent className="flex-1">
                 <ul className="space-y-3 text-sm leading-6 text-muted-foreground">
-                  {featureLines(plan.features).map((line) => (
-                    <li key={line} className="flex items-start gap-2.5">
+                  <li className="flex items-start gap-2.5">
+                    <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
+                    <span>Unlimited saved listings and application tracking</span>
+                  </li>
+                  {featureLines(plan.features).map(({ key, line }) => (
+                    <li key={key} className="flex items-start gap-2.5">
                       <Check
                         className="mt-1 size-4 shrink-0 text-primary"
                         aria-hidden="true"
                       />
-                      {line}
+                      <span>
+                        {line}{" "}
+                        {key === "instant_alerts" && <EmailSampleExample kind="company-alert" />}
+                        {key === "weekly_report" && <EmailSampleExample kind="weekly-report" />}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -329,6 +423,7 @@ export default function PricingPlans({
                     planKey={plan.key}
                     planLabel={tier.name}
                     highlight={tier.highlight}
+                    onSubscribed={refreshPlan}
                   />
                 ) : (
                   <WaitlistForm planLabel={tier.name} highlight={tier.highlight} />

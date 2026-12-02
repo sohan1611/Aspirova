@@ -1,21 +1,37 @@
 """Authenticated account profile, plan state, and subscription management."""
 
+import base64
 import json
-from datetime import datetime
+import logging
+import time
+from collections import Counter
+from datetime import UTC, datetime
+from typing import Literal
 
 import razorpay
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.deps import get_db
 from api.payments import _razorpay_client
-from api.schemas import AccountMe, AccountUpdate, PlanState
+from api.schemas import AccountMe, AccountUpdate, DigestPreview, DigestStatus, PlanState
 from core import models
+from core.account_deletion import (
+    ActiveSubscriptionError,
+    finish_external_cleanup,
+    tombstone_account,
+)
+from core.email_client import send_email
 from core.gating import active_subscription_filters, get_features
+from core.ratelimit import check_rate_limit
+from core.redis_client import get_redis
+from pipeline.notifications import preview_daily_digest
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_RESUME_METADATA_BYTES = 8 * 1024
 MAX_RESUME_FILENAME_LENGTH = 255
@@ -66,6 +82,68 @@ def _active_subscription_query(user: models.User):
     )
 
 
+def _digest_status(db: Session, user: models.User) -> DigestStatus | None:
+    """The newest digest attempt and the last one that actually went out."""
+    newest = db.scalar(
+        select(models.Notification.status)
+        .where(
+            models.Notification.user_id == user.id,
+            models.Notification.type == "digest",
+            models.Notification.channel == "email",
+            # Budget deferrals are not delivery attempts and cannot hide a failure.
+            models.Notification.status.in_(["sent", "failed"]),
+        )
+        .order_by(models.Notification.id.desc())
+        .limit(1)
+    )
+    if newest is None:
+        return None
+    last_sent = db.execute(
+        select(models.Notification.sent_at, models.Notification.meta)
+        .where(
+            models.Notification.user_id == user.id,
+            models.Notification.type == "digest",
+            models.Notification.channel == "email",
+            models.Notification.status == "sent",
+        )
+        .order_by(models.Notification.sent_at.desc().nullslast())
+        .limit(1)
+    ).first()
+    count = 0
+    counts_by_category: Counter[str] = Counter()
+    if last_sent is not None and isinstance(last_sent.meta, dict):
+        ids = []
+        for key in ("opportunity_ids", "hackathon_ids"):
+            values = last_sent.meta.get(key)
+            if isinstance(values, list):
+                count += len(values)
+                ids.extend(values)
+        if ids:
+            categories = dict(
+                db.execute(
+                    select(models.Opportunity.id, models.Opportunity.category).where(
+                        models.Opportunity.id.in_(ids)
+                    )
+                ).all()
+            )
+            counts_by_category.update(
+                (categories[oid] or "uncategorized") if oid in categories else "removed"
+                for oid in ids
+            )
+        programme_slugs = last_sent.meta.get("programme_slugs")
+        if isinstance(programme_slugs, list) and programme_slugs:
+            counts_by_category["programme_update"] = len(programme_slugs)
+    sent_at = last_sent.sent_at if last_sent is not None else None
+    if sent_at is not None and sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=UTC)
+    return DigestStatus(
+        last_sent_at=sent_at,
+        last_sent_count=count,
+        last_attempt_failed=newest == "failed",
+        last_sent_counts_by_category=dict(counts_by_category),
+    )
+
+
 def _build_account_me(db: Session, user: models.User) -> AccountMe:
     features = get_features(db, user)
     active = db.execute(_active_subscription_query(user)).first()
@@ -106,6 +184,7 @@ def _build_account_me(db: Session, user: models.User) -> AccountMe:
             current_period_end=current_period_end,
             cancel_at_period_end=cancel_at_period_end,
         ),
+        digest_status=_digest_status(db, user),
     )
 
 
@@ -115,6 +194,225 @@ def get_account_me(
     user: models.User = Depends(get_current_user),
 ) -> AccountMe:
     return _build_account_me(db, user)
+
+
+async def enforce_account_export_limit(
+    user: models.User = Depends(get_current_user),
+) -> models.User:
+    result = await check_rate_limit(
+        get_redis(),
+        bucket="account_export",
+        identifier=str(user.id),
+        max_requests=5,
+        window_seconds=60,
+    )
+    if not result.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": str(result.retry_after_seconds)},
+        )
+    return user
+
+
+@router.get("/account/export")
+def export_account(
+    response: Response,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(enforce_account_export_limit),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    tracked = db.execute(
+        select(models.Bookmark, models.Opportunity, models.Company.name)
+        .select_from(models.Bookmark)
+        .join(models.Opportunity, models.Opportunity.id == models.Bookmark.opportunity_id)
+        .outerjoin(models.Company, models.Company.id == models.Opportunity.company_id)
+        .where(models.Bookmark.user_id == user.id)
+        .order_by(models.Bookmark.created_at, models.Bookmark.opportunity_id)
+    ).all()
+    searches = db.scalars(
+        select(models.SavedSearch)
+        .where(models.SavedSearch.user_id == user.id)
+        .order_by(models.SavedSearch.created_at, models.SavedSearch.id)
+    ).all()
+    followed = db.execute(
+        select(models.Company, models.DreamCompany.roles)
+        .join(models.DreamCompany, models.DreamCompany.company_id == models.Company.id)
+        .where(models.DreamCompany.user_id == user.id)
+        .order_by(models.Company.slug)
+    ).all()
+    watches = db.execute(
+        select(models.ProgrammeWatch, models.Programme)
+        .join(models.Programme, models.Programme.id == models.ProgrammeWatch.programme_id)
+        .where(models.ProgrammeWatch.user_id == user.id)
+        .order_by(models.ProgrammeWatch.created_at, models.ProgrammeWatch.id)
+    ).all()
+    subscription = db.execute(
+        select(models.Subscription, models.Plan.key)
+        .join(models.Plan, models.Plan.id == models.Subscription.plan_id)
+        .where(models.Subscription.user_id == user.id)
+        .order_by(models.Subscription.created_at.desc(), models.Subscription.id.desc())
+        .limit(1)
+    ).first()
+    resume = user.resume if isinstance(user.resume, dict) else None
+    return {
+        "exported_at": datetime.now(UTC),
+        "account": {
+            key: getattr(user, key)
+            for key in (
+                "email",
+                "display_name",
+                "college",
+                "graduation_year",
+                "field_profile",
+                "skills",
+                "exposure",
+                "notification_prefs",
+                "created_at",
+            )
+        },
+        "resume": (
+            {key: resume.get(key) for key in ("filename", "uploaded_at", "ats")}
+            if resume is not None
+            else None
+        ),
+        "tracked_opportunities": [
+            {
+                "slug": opportunity.slug,
+                "title": opportunity.title,
+                "company": company_name,
+                "status": bookmark.status,
+                "saved_at": bookmark.created_at,
+            }
+            for bookmark, opportunity, company_name in tracked
+        ],
+        "saved_searches": [
+            {
+                "name": search.name,
+                "params": search.params,
+                "alerts_enabled": search.alerts_enabled,
+                "created_at": search.created_at,
+            }
+            for search in searches
+        ],
+        "followed_companies": [
+            {"name": company.name, "slug": company.slug, "domains": roles}
+            for company, roles in followed
+        ],
+        "programme_watches": [
+            {
+                "programme_slug": programme.slug,
+                "programme_name": programme.name,
+                "programme_url": programme.url,
+                "created_at": watch.created_at,
+                "notified_at": watch.notified_at,
+            }
+            for watch, programme in watches
+        ],
+        "subscription": {
+            "plan_key": subscription[1] if subscription else "free",
+            "status": subscription[0].status if subscription else "free",
+            "current_period_end": subscription[0].current_period_end if subscription else None,
+        },
+    }
+
+
+class AccountDeleteRequest(BaseModel):
+    confirm: Literal["DELETE"]
+
+
+async def enforce_account_delete_limit(
+    user: models.User = Depends(get_current_user),
+) -> models.User:
+    result = await check_rate_limit(
+        get_redis(),
+        bucket="account_delete",
+        identifier=str(user.id),
+        max_requests=5,
+        window_seconds=60,
+    )
+    if not result.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": str(result.retry_after_seconds)},
+        )
+    return user
+
+
+def _require_recent_token(authorization: str | None) -> None:
+    # get_current_user has already verified THIS bearer token with Supabase.
+    # Refresh changes iat, but AMR timestamps preserve the sign-in time.
+    # Decoding these claims never substitutes for token verification.
+    try:
+        token = (authorization or "").split(" ", 1)[1]
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(claims, dict):
+            raise ValueError("Invalid claims")
+        amr = claims.get("amr")
+        timestamps = [
+            entry["timestamp"]
+            for entry in (amr if isinstance(amr, list) else [])
+            if isinstance(entry, dict)
+            and isinstance(entry.get("timestamp"), int)
+            and not isinstance(entry["timestamp"], bool)
+        ]
+        issued = max(timestamps) if timestamps else claims["iat"]
+        if isinstance(issued, bool) or not isinstance(issued, int):
+            raise ValueError("Invalid iat")
+        if not 0 <= time.time() - issued <= 600:
+            raise ValueError("Stale iat")
+    except (ValueError, KeyError, IndexError, TypeError, UnicodeError):
+        raise HTTPException(status_code=403, detail="reauth_required") from None
+
+
+@router.post("/account/delete")
+def delete_account(
+    body: AccountDeleteRequest,
+    response: Response,
+    authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(enforce_account_delete_limit),
+) -> dict[str, str]:
+    _require_recent_token(authorization)
+    response.headers["Cache-Control"] = "no-store"
+    user_id = user.id
+    try:
+        confirmation_email = tombstone_account(db, user_id)
+        db.commit()
+    except ActiveSubscriptionError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="active_subscription") from None
+    except Exception:
+        db.rollback()
+        raise
+    if confirmation_email:
+        try:
+            sent = send_email(
+                confirmation_email,
+                "Your Aspirova account has been deleted",
+                "",
+                "Your Aspirova account has been deleted. You will no longer receive "
+                "Aspirova alerts or reports. Billing records and backup copies are "
+                "retained as described in our Privacy Policy.",
+                session=db,
+                kind="account_deleted",
+                identity=str(user_id),
+                user_id=user_id,
+            )
+            if not sent:
+                logger.warning("Account deletion confirmation failed for user %s", user_id)
+        except Exception:
+            logger.warning("Account deletion confirmation failed for user %s", user_id)
+    # Once committed, even an unexpected cleanup error must not make deletion
+    # appear to have failed. The durable marker remains for the retry script.
+    try:
+        finish_external_cleanup(db, user_id)
+    except Exception:
+        db.rollback()
+        logger.warning("Account external cleanup pending for user %s", user_id)
+    return {"status": "deleted"}
 
 
 @router.patch("/account/me", response_model=AccountMe)
@@ -136,12 +434,63 @@ def update_account_me(
     if "resume" in request.model_fields_set:
         _validate_resume_metadata(request.resume)
 
-    for field in ("field_profile", "skills", "exposure", "resume"):
+    if "field_profile" in request.model_fields_set:
+        profile = request.field_profile
+        stored = user.field_profile if isinstance(user.field_profile, dict) else {}
+        if isinstance(profile, dict) and "country" not in profile and stored.get("country"):
+            # A client that does not send the country (an older tab saving
+            # interests) must not erase the one the member chose.
+            profile = {**profile, "country": stored["country"]}
+        user.field_profile = profile
+
+    for field in ("skills", "exposure", "resume"):
         if field in request.model_fields_set:
             setattr(user, field, getattr(request, field))
 
     db.commit()
     return _build_account_me(db, user)
+
+
+DIGEST_PREVIEW_PER_MINUTE = 6
+
+
+async def enforce_digest_preview_limit(
+    user: models.User = Depends(get_current_user),
+) -> models.User:
+    """A preview runs the full digest selection, so cap it per reader."""
+    result = await check_rate_limit(
+        get_redis(),
+        bucket="digest_preview",
+        identifier=str(user.id),
+        max_requests=DIGEST_PREVIEW_PER_MINUTE,
+        window_seconds=60,
+    )
+    if not result.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": str(result.retry_after_seconds)},
+        )
+    return user
+
+
+@router.get("/account/digest-preview", response_model=DigestPreview)
+def digest_preview(
+    response: Response,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(enforce_digest_preview_limit),
+) -> DigestPreview:
+    """Render the reader's next daily digest without sending or recording it."""
+    draft = preview_daily_digest(db, user)
+    # The body carries this reader's own signed unsubscribe link.
+    response.headers["Cache-Control"] = "no-store"
+    return DigestPreview(
+        subject=draft.subject,
+        html=draft.html,
+        listing_count=len(draft.opportunities),
+        hackathon_count=len(draft.hackathons),
+        window_start=draft.window_start,
+    )
 
 
 @router.post("/subscription/cancel")

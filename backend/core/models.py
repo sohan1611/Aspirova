@@ -14,6 +14,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     Float,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
@@ -22,10 +23,16 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     text,
+    event,
+    inspect,
 )
 from pgvector.sqlalchemy import Vector
-from sqlalchemy.dialects.postgresql import CITEXT, JSONB, TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, JSONB, TSVECTOR, UUID
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+from core.report_receipts import new_reference
 
 
 class Base(DeclarativeBase):
@@ -66,6 +73,11 @@ class Company(Base):
     ats_type: Mapped[str | None] = mapped_column(Text)
     ats_board_id: Mapped[str | None] = mapped_column(Text)
     logo_url: Mapped[str | None] = mapped_column(Text)
+    logo_status: Mapped[str | None] = mapped_column(Text)
+    logo_source: Mapped[str | None] = mapped_column(Text)
+    logo_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    logo_hint_url: Mapped[str | None] = mapped_column(Text)
+    logo_evidence: Mapped[dict | None] = mapped_column(JSONB)
     global_rank: Mapped[int | None] = mapped_column(Integer)
     prestige_rank: Mapped[int | None] = mapped_column(Integer)
     is_dream_eligible: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
@@ -137,6 +149,12 @@ class Opportunity(Base):
     deadline: Mapped[datetime | None] = mapped_column()
     closed_at: Mapped[datetime | None] = mapped_column()
     meta: Mapped[dict | None] = mapped_column(JSONB)
+    eligibility_facts: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    destination_facts: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # Maintained by the role-rank trigger; omitted from ORM INSERT/UPDATE values.
+    role_rank: Mapped[int | None] = mapped_column(
+        SmallInteger, nullable=True, server_default=FetchedValue(), server_onupdate=FetchedValue()
+    )
     deadline_confidence: Mapped[str] = mapped_column(Text, server_default="unknown")
     is_hidden: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     status: Mapped[str] = mapped_column(Text, server_default="active")
@@ -271,6 +289,8 @@ class Programme(Base):
     slug: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     organiser: Mapped[str] = mapped_column(Text, nullable=False)
+    company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id"))
+    company: Mapped["Company | None"] = relationship()
     category: Mapped[str] = mapped_column(Text, nullable=False)
     url: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -295,7 +315,7 @@ class Programme(Base):
             "category in ("
             "'research_internship', 'fellowship', 'government_internship', "
             "'open_source', 'international_research', 'corporate_research', "
-            "'recurring_competition', 'scholarship', 'conference'"
+            "'recurring_competition', 'scholarship', 'conference', 'early_career', 'government_exam'"
             ")",
             name="ck_programmes_category",
         ),
@@ -375,7 +395,9 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    email: Mapped[str] = mapped_column(CITEXT, unique=True, nullable=False)
+    email: Mapped[str | None] = mapped_column(CITEXT, unique=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deletion_pending: Mapped[list | None] = mapped_column(JSONB)
     invite_code: Mapped[str | None] = mapped_column(Text, unique=True)
     display_name: Mapped[str | None] = mapped_column(Text)
     college: Mapped[str | None] = mapped_column(Text)
@@ -385,7 +407,7 @@ class User(Base):
     skills: Mapped[list | None] = mapped_column(JSONB)
     exposure: Mapped[dict | None] = mapped_column(JSONB)
     resume: Mapped[dict | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    created_at: Mapped[datetime | None] = mapped_column(server_default=text("now()"))
     referred_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id")
     )
@@ -399,6 +421,9 @@ class Bookmark(Base):
     )
     opportunity_id: Mapped[int] = mapped_column(ForeignKey("opportunities.id"), primary_key=True)
     status: Mapped[str] = mapped_column(Text, server_default=text("'saved'"))
+    note: Mapped[str | None] = mapped_column(Text)
+    status_date: Mapped[date | None] = mapped_column(Date)
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
 
@@ -422,6 +447,32 @@ class SavedSearch(Base):
     )
 
     __table_args__ = (Index("ix_saved_searches_user_created_at", "user_id", "created_at"),)
+
+
+class ProgrammeWatch(Base):
+    """A user's calendar watch and the last observed window signature."""
+
+    __tablename__ = "programme_watches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    programme_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("programmes.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    notified_signature: Mapped[str | None] = mapped_column(Text)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    programme: Mapped["Programme"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "programme_id", name="uq_programme_watches_user_programme"),
+        Index("ix_programme_watches_programme_id", "programme_id"),
+    )
 
 
 class Plan(Base):
@@ -502,6 +553,9 @@ class DreamCompany(Base):
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False)
+    roles: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'")
+    )
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
     __table_args__ = (
@@ -529,7 +583,92 @@ class Notification(Base):
     read_at: Mapped[datetime | None] = mapped_column()
     meta: Mapped[dict | None] = mapped_column()
 
+    outbox_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("email_outbox.id", ondelete="CASCADE"), index=True
+    )
+
     __table_args__ = (Index("ix_notifications_user_type_sent", "user_id", "type", "sent_at"),)
+
+
+class EmailOutbox(Base):
+    """One immutable email intent. Payloads stay private in Postgres, never in logs."""
+
+    __tablename__ = "email_outbox"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), index=True
+    )
+    recipient: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    dedupe_key: Mapped[str] = mapped_column(Text, unique=True)
+    payload: Mapped[dict] = mapped_column(JSONB)
+    effects: Mapped[dict] = mapped_column(JSONB, default=dict)
+    status: Mapped[str] = mapped_column(Text, default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column()
+    lease_until: Mapped[datetime | None] = mapped_column()
+    lease_token: Mapped[str | None] = mapped_column(Text)
+    uncertain_since: Mapped[datetime | None] = mapped_column()
+    last_code: Mapped[int | None] = mapped_column(Integer)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    retryable: Mapped[bool] = mapped_column(Boolean, default=True)
+    provider_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    delivery_status: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column()
+    sent_at: Mapped[datetime | None] = mapped_column()
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued','sending','sent','failed','dead','suppressed')",
+            name="ck_email_outbox_status",
+        ),
+        Index("ix_email_outbox_due", "status", "next_attempt_at"),
+        Index("ix_email_outbox_created", "created_at"),
+    )
+
+
+class EmailAttempt(Base):
+    __tablename__ = "email_attempts"
+
+    outbox_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("email_outbox.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(index=True)
+    finished_at: Mapped[datetime | None] = mapped_column()
+    outcome: Mapped[str] = mapped_column(Text, default="sending")
+    vendor_code: Mapped[int | None] = mapped_column(Integer)
+    message: Mapped[str | None] = mapped_column(Text)
+
+
+class EmailSuppression(Base):
+    __tablename__ = "email_suppressions"
+
+    address: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column()
+
+
+class EmailBudgetDay(Base):
+    """PII-free quota reservations survive account/payload deletion."""
+
+    __tablename__ = "email_budget_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    used: Mapped[int] = mapped_column(Integer)
+
+
+class EmailWebhookEvent(Base):
+    """Minimal verified receipt; retain no webhook bodies or recipient lists."""
+
+    __tablename__ = "email_webhook_events"
+
+    event_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(Text, index=True)
+    event_type: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column()
 
 
 class AiUsage(Base):
@@ -614,6 +753,14 @@ class BugReport(Base):
     __tablename__ = "bug_reports"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    reference: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default=new_reference,
+        server_default=text(
+            "'R-' || translate(upper(substr(gen_random_uuid()::text, 1, 6)), '01', 'GH')"
+        ),
+    )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -630,5 +777,101 @@ class BugReport(Base):
         server_default=text("'open'"),
     )
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    triaged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution: Mapped[str | None] = mapped_column(Text)
+    resolution_note: Mapped[str | None] = mapped_column(Text)
+    correction: Mapped[list | None] = mapped_column(JSONB)
 
-    __table_args__ = (Index("ix_bug_reports_status_created_at", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_bug_reports_status_created_at", "status", "created_at"),
+        UniqueConstraint("reference", name="uq_bug_reports_reference"),
+    )
+
+
+@event.listens_for(Opportunity, "before_insert")
+@event.listens_for(Opportunity, "before_update")
+def _refresh_eligibility_facts(mapper, connection, target: Opportunity) -> None:
+    """One write seam for all ORM ingest paths; liveness-only writes stay cheap."""
+    state = inspect(target)
+    if state.pending or any(
+        state.attrs[name].history.has_changes()
+        for name in ("title", "description_raw", "meta", "location", "is_remote")
+    ):
+        from core.eligibility_facts import extract_eligibility_facts
+
+        target.eligibility_facts = extract_eligibility_facts(
+            target.title,
+            target.description_raw,
+            target.meta,
+            location=target.location,
+            is_remote=target.is_remote,
+        )
+
+
+@event.listens_for(Opportunity, "before_insert")
+@event.listens_for(Opportunity, "before_update")
+def _refresh_destination_facts(mapper, connection, target: Opportunity) -> None:
+    """Cover ingest and founder ORM updates, without per-row company queries."""
+    state = inspect(target)
+    if not (
+        state.pending
+        or any(
+            state.attrs[name].history.has_changes()
+            for name in ("apply_url", "company_id", "primary_source")
+        )
+    ):
+        return
+    refresh_destination_for_opportunity(connection, target)
+
+
+def refresh_destination_for_opportunity(connection: Connection, target: Opportunity) -> None:
+    """Lazy ingest refresh; metadata-only ORM writes never enter this function."""
+    from datetime import timezone
+
+    from core.destination_facts import refresh_destination_facts
+    from sqlalchemy.orm.attributes import NO_VALUE
+
+    # Prefer loaded company evidence: an ORM company edit in this same transaction
+    # must supersede the transaction cache without any listener or child-row lock.
+    evidence = None
+    session = inspect(target).session
+    if target.company_id and session is not None:
+        company = session.identity_map.get(
+            inspect(Company).identity_key_from_primary_key((target.company_id,))
+        )
+        if company is not None:
+            loaded = tuple(
+                inspect(company).attrs[name].loaded_value
+                for name in ("domain", "ats_type", "ats_board_id")
+            )
+            if all(value is not NO_VALUE for value in loaded):
+                evidence = loaded
+
+    # One lookup per company/transaction (board ingest), not one per listing.
+    transaction = connection.get_transaction()
+    cache = connection.info.get("destination_companies")
+    if cache is None or cache[0] is not transaction:
+        cache = (transaction, {})
+        connection.info["destination_companies"] = cache
+    if evidence is None and target.company_id and target.company_id not in cache[1]:
+        cache[1][target.company_id] = connection.execute(
+            Company.__table__.select()
+            .with_only_columns(Company.domain, Company.ats_type, Company.ats_board_id)
+            .where(Company.id == target.company_id)
+        ).first()
+    if evidence is None:
+        evidence = cache[1].get(target.company_id)
+    domain, ats_type, board_id = evidence if evidence is not None else (None, None, None)
+    facts = refresh_destination_facts(
+        target.apply_url,
+        target.destination_facts,
+        computed_at=datetime.now(timezone.utc).isoformat(),
+        source=target.primary_source,
+        company_id=target.company_id,
+        company_domain=domain,
+        ats_type=ats_type,
+        ats_board_id=board_id,
+    )
+    if facts != target.destination_facts:
+        target.destination_facts = facts

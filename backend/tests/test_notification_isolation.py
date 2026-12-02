@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+from core import models
+
 import pipeline.notifications as notifications_module
 import pipeline.weekly_report as weekly_report_module
 from tests import test_notifications as notification_tests
@@ -35,14 +37,20 @@ def test_daily_digest_isolates_per_user_render_failure(
     opportunities_by_user = {
         user.id: _make_opportunity(db_session, company, first_seen_at=now) for user in users
     }
+    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", lambda *_args: [])
+    monkeypatch.setattr(notifications_module, "collect_programme_watch_changes", lambda *_args: 0)
+    monkeypatch.setattr(notifications_module, "programme_watch_updates", lambda *_args: [])
     failed_opportunity = opportunities_by_user[failed_user.id]
     rollback_calls = []
 
-    monkeypatch.setattr(
-        db_session,
-        "scalars",
-        lambda *_args, **_kwargs: _ScalarResult(users),
-    )
+    original_scalars = db_session.scalars
+
+    def only_override_readers(statement, *args, **kwargs):
+        if statement.column_descriptions[0].get("entity") is models.User:
+            return _ScalarResult(users)
+        return original_scalars(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalars", only_override_readers)
     monkeypatch.setattr(
         notifications_module,
         "_already_sent_today",
@@ -93,11 +101,14 @@ def test_weekly_report_isolates_per_user_render_failure(db_session, monkeypatch)
 
     sent_emails = []
     rollback_calls = []
-    monkeypatch.setattr(
-        db_session,
-        "scalars",
-        lambda *_args, **_kwargs: _ScalarResult(users),
-    )
+    original_scalars = db_session.scalars
+
+    def only_override_readers(statement, *args, **kwargs):
+        if statement.column_descriptions[0].get("entity") is models.User:
+            return _ScalarResult(users)
+        return original_scalars(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalars", only_override_readers)
     monkeypatch.setattr(
         weekly_report_module,
         "_already_sent_this_week",
@@ -124,7 +135,7 @@ def test_weekly_report_isolates_per_user_render_failure(db_session, monkeypatch)
         lambda *_args, **_kwargs: None,
     )
 
-    def render_weekly_report(user, data):
+    def render_weekly_report(user, data, **kwargs):
         if user.id == failed_user.id:
             raise RuntimeError("weekly report render failed")
         return "<p>Weekly report</p>", "Weekly report"
@@ -134,7 +145,7 @@ def test_weekly_report_isolates_per_user_render_failure(db_session, monkeypatch)
         return True
 
     monkeypatch.setattr(weekly_report_module, "_render_weekly_report", render_weekly_report)
-    monkeypatch.setattr(weekly_report_module.email_client, "send_email", send_email)
+    monkeypatch.setattr(weekly_report_module, "send_email", send_email)
     monkeypatch.setattr(db_session, "rollback", lambda: rollback_calls.append(True))
 
     result = weekly_report_module.send_weekly_reports(

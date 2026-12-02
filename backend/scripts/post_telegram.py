@@ -8,8 +8,8 @@ Usage:
 import argparse
 import html
 import logging
-import math
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -25,10 +25,13 @@ from api.filters import competition_prize_expression, open_opportunity_filters
 from core import models
 from core.config import get_settings
 from core.db import make_engine
+from core.pay_format import format_pay
 
 logger = logging.getLogger(__name__)
 INDIA_TIME = ZoneInfo("Asia/Kolkata")
 MESSAGE_LIMIT = 4096
+MAX_PER_COMPANY = 1
+CANDIDATE_POOL = 200
 Sender = Callable[[str], int]
 
 
@@ -72,6 +75,21 @@ def _candidate_query() -> Select[tuple[models.Opportunity]]:
     )
 
 
+def _limit_per_company(rows: Sequence[models.Opportunity], limit: int) -> list[models.Opportunity]:
+    """Keep the ranked order, but don't let one company fill the post."""
+    picked: list[models.Opportunity] = []
+    counts: Counter[int] = Counter()
+    for row in rows:
+        if row.company_id is not None:
+            if counts[row.company_id] >= MAX_PER_COMPANY:
+                continue
+            counts[row.company_id] += 1
+        picked.append(row)
+        if len(picked) == limit:
+            break
+    return picked
+
+
 def select_candidates(session: Session) -> list[models.Opportunity]:
     compensation = models.Opportunity.meta["compensation"]
     unpaid = compensation["unpaid"].as_boolean().is_(True)
@@ -79,15 +97,16 @@ def select_candidates(session: Session) -> list[models.Opportunity]:
         func.jsonb_typeof(compensation) == "object",
         compensation["unpaid"].as_boolean().is_not(True),
     )
+    states_amount = and_(paid, func.jsonb_typeof(compensation["max"]) == "number")
     internships = session.scalars(
         _candidate_query()
         .where(models.Opportunity.category == "internship", not_(unpaid))
         .order_by(
-            case((paid, 0), else_=1),
+            case((states_amount, 0), (paid, 1), else_=2),
             models.Opportunity.first_seen_at.desc(),
             models.Opportunity.id.desc(),
         )
-        .limit(5)
+        .limit(CANDIDATE_POOL)
     ).all()
     competitions = session.scalars(
         _candidate_query()
@@ -100,71 +119,9 @@ def select_candidates(session: Session) -> list[models.Opportunity]:
             models.Opportunity.deadline.asc(),
             models.Opportunity.id.asc(),
         )
-        .limit(3)
+        .limit(CANDIDATE_POOL)
     ).all()
-    return [*internships, *competitions]
-
-
-def _positive_number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) and value > 0 else None
-
-
-def _indian_amount(value: float) -> str:
-    whole, _, decimal = f"{value:.2f}".rstrip("0").rstrip(".").partition(".")
-    tail = whole[-3:]
-    head = whole[:-3]
-    groups = []
-    while head:
-        groups.insert(0, head[-2:])
-        head = head[:-2]
-    amount = ",".join([*groups, tail])
-    return f"{amount}.{decimal}" if decimal else amount
-
-
-def format_pay(meta: dict | None) -> str | None:
-    pay = (meta or {}).get("compensation")
-    if not isinstance(pay, dict) or pay.get("unpaid") is True:
-        return None
-    low = _positive_number(pay.get("min"))
-    high = _positive_number(pay.get("max"))
-    currency = pay.get("currency")
-    period = pay.get("period")
-    symbols = {
-        "INR": "₹",
-        "USD": "$",
-        "CAD": "C$",
-        "AUD": "A$",
-        "SGD": "S$",
-        "GBP": "£",
-        "EUR": "€",
-    }
-    if (
-        not low
-        or not high
-        or high < low
-        or not isinstance(currency, str)
-        or currency not in symbols
-        or period not in ("month", "year", "hour")
-    ):
-        return "Paid" if pay.get("paid") is True else None
-    divisor = 1
-    suffix = f"/{period}"
-    if currency == "INR" and period == "year":
-        divisor = 10000000 if high >= 10000000 else 100000
-        suffix = " Cr/year" if divisor == 10000000 else " LPA"
-    elif currency != "INR" and period == "year" and low >= 1000:
-        divisor = 1000
-
-    def amount(value: float) -> str:
-        if currency == "INR" and divisor == 1:
-            return _indian_amount(value)
-        number = f"{value / divisor:,.2f}".rstrip("0").rstrip(".")
-        return f"{number}K" if currency != "INR" and divisor == 1000 else number
-
-    amounts = amount(low) if low == high else f"{amount(low)}–{amount(high)}"
-    return f"{symbols[currency]}{amounts}{suffix}"
+    return [*_limit_per_company(internships, 5), *_limit_per_company(competitions, 3)]
 
 
 def _prize(meta: dict | None) -> str | None:

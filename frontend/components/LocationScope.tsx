@@ -2,6 +2,7 @@
 
 import { Pencil } from "lucide-react";
 import { useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import { CountryPicker } from "@/components/CountryPicker";
 import { useFeedNavigation } from "@/components/FeedNavigation";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { storeCountryCode, useStoredCountryCode } from "@/lib/country";
 import { getCountry } from "@/lib/countries";
 import { useHydrated } from "@/lib/useHydrated";
+import { useSession } from "@/lib/useSession";
 import { cn } from "@/lib/utils";
 
 type Scope = "abroad" | "domestic" | "both";
@@ -22,6 +24,7 @@ function getScope(value: string | null): Scope {
 }
 
 export default function LocationScope() {
+  const session = useSession();
   const searchParams = useSearchParams();
   const isHydrated = useHydrated();
   const { navigate, isFeedPending: isPending } = useFeedNavigation();
@@ -84,7 +87,9 @@ export default function LocationScope() {
 
     const isInitialSelection = !countryCode;
 
-    storeCountryCode(selectedCountry.code);
+    void storeCountryCode(selectedCountry.code, session?.access_token).catch(() => {
+      toast.error("Saved on this device, but we couldn't sync your country to your account.");
+    });
 
     if (isInitialSelection) {
       // A first-time selection opens the feed in the user's country context.
@@ -142,7 +147,7 @@ export default function LocationScope() {
       <div
         role="group"
         aria-label={`Location scope for ${country.name}`}
-        className="inline-flex max-w-full items-center rounded-md border border-border bg-muted p-1"
+        className="inline-flex max-w-full flex-wrap items-center gap-2"
       >
         {scopeOptions.map((option) => {
           const isActive = option.value === activeScope;
@@ -155,10 +160,10 @@ export default function LocationScope() {
               disabled={isPending}
               onClick={() => handleScopeChange(option.value)}
               className={cn(
-                "inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-sm px-2.5 py-1.5 text-sm font-medium transition-[background-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] disabled:cursor-wait sm:px-3",
+                "inline-flex min-w-0 items-center gap-1 whitespace-nowrap min-h-11 rounded-full border px-2.5 sm:min-h-9 py-1.5 text-sm font-medium transition-[background-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] disabled:cursor-wait sm:px-3",
                 isActive
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
               )}
             >
               {option.label}

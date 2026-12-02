@@ -1209,8 +1209,17 @@ def test_role_without_job_detail_keeps_region_remote_behavior() -> None:
         ({"pay_in": "weekly"}, None),
         ({"max_salary": 0}, None),
         (
-            {"pay_in": "annually", "min_salary": 0},
-            {"min": 15000, "max": 15000, "currency": "INR", "period": "year", "source": "unstop"},
+            {"pay_in": "annually", "min_salary": 0, "max_salary": 300000},
+            {"min": 300000, "max": 300000, "currency": "INR", "period": "year", "source": "unstop"},
+        ),
+        # Real rows: ₹4,000 "annually", and exactly a lakh still counts as a salary.
+        (
+            {"pay_in": "annually", "min_salary": 4000, "max_salary": 4000},
+            {"paid": True, "source": "unstop"},
+        ),
+        (
+            {"pay_in": "annually", "min_salary": 100000, "max_salary": 100000},
+            {"min": 100000, "max": 100000, "currency": "INR", "period": "year", "source": "unstop"},
         ),
     ],
 )
@@ -1236,6 +1245,35 @@ def test_role_compensation_uses_only_disclosed_rupee_pay(
     assert ("compensation" in meta) is (expected is not None)
 
 
+@pytest.mark.parametrize(
+    ("payload", "maximum", "expected"),
+    [
+        # Real row: "stipend of up to ₹75,000" for a 75-day programme, entered as monthly.
+        ({"subtype": "internships", "title": "Intern with the Indian Army"}, 75000, None),
+        ({"subtype": "jobs", "title": "Business Development Internship"}, 60000, None),
+        ({"subtype": "internships", "title": "Data Intern"}, 59999, 59999),
+        ({"subtype": "jobs", "title": "Chartered Accountant"}, 100000, 100000),
+    ],
+)
+def test_implausible_internship_monthly_pay_shows_as_paid(
+    payload: dict, maximum: int, expected: int | None
+) -> None:
+    detail = {
+        "paid_unpaid": "paid",
+        "pay_in": "monthly",
+        "currency": "fa-rupee",
+        "max_salary": maximum,
+        "show_salary": 1,
+    }
+    compensation = unstop.unstop_role_fields({**payload, "jobDetail": detail})["meta"][
+        "compensation"
+    ]
+    if expected is None:
+        assert compensation == {"paid": True, "source": "unstop"}
+    else:
+        assert compensation["max"] == expected
+
+
 def test_competition_keeps_online_behavior_even_with_job_detail(
     adapter: UnstopAdapter,
     fixture_payload: dict,
@@ -1251,3 +1289,85 @@ def test_competition_keeps_online_behavior_even_with_job_detail(
     assert normalized.country is None
     assert "work_mode" not in normalized.meta
     assert "compensation" not in normalized.meta
+
+
+@pytest.mark.parametrize("fixture_index", [0, 1])
+def test_parse_company_logo_from_fixture(adapter, fixture_payload, fixture_index) -> None:
+    opportunity = _fixture_items(fixture_payload)[fixture_index]
+    normalized = adapter.parse(_raw_listing_for(opportunity))
+    organization = opportunity["organisation"]
+
+    assert normalized.company_logo_url == (
+        organization.get("logoUrl2") or organization.get("logoUrl") or None
+    )
+    if fixture_index == 1:
+        assert organization["logoUrl"] == ""
+        assert normalized.company_logo_url is None
+
+
+@pytest.mark.parametrize(
+    "preferred, fallback, expected",
+    [
+        (
+            "https://images.example/large.png",
+            "https://images.example/small.png",
+            "https://images.example/large.png",
+        ),
+        (None, "http://images.example/small.png", "http://images.example/small.png"),
+        ("  ", "https://images.example/small.png", "https://images.example/small.png"),
+        (
+            "ftp://images.example/large.png",
+            "https://images.example/small.png",
+            "https://images.example/small.png",
+        ),
+        ("data:image/png;base64,abc", None, None),
+        ("/logo.png", "//images.example/logo.png", None),
+        ("https:///", "javascript:alert(1)", None),
+        ("https://[broken", "", None),
+    ],
+)
+def test_parse_company_logo_requires_http_url(
+    adapter, fixture_payload, preferred, fallback, expected
+) -> None:
+    opportunity = {
+        **_fixture_items(fixture_payload)[0],
+        "organisation": {"name": "Example", "logoUrl2": preferred, "logoUrl": fallback},
+    }
+
+    assert adapter.parse(_raw_listing_for(opportunity)).company_logo_url == expected
+
+
+def test_parse_ignores_logo_when_company_falls_back_to_unstop(adapter, fixture_payload) -> None:
+    opportunity = {
+        **_fixture_items(fixture_payload)[0],
+        "organisation": {"logoUrl2": "https://images.example/logo.png"},
+    }
+    normalized = adapter.parse(_raw_listing_for(opportunity))
+
+    assert normalized.company_name == "Unstop"
+    assert normalized.company_logo_url is None
+
+
+@pytest.mark.parametrize(
+    "approved, expected",
+    [
+        # The live search API's format (checked 2026-11-10).
+        ("2026-11-10 17:47:40 GMT+0530", datetime(2026, 11, 10, 12, 17, 40, tzinfo=UTC)),
+        ("2026-11-10T17:47:40+05:30", datetime(2026, 11, 10, 12, 17, 40, tzinfo=UTC)),
+        # No offset is ambiguous (IST or UTC); future and junk values are unknown.
+        ("2026-11-10 17:47:40", None),
+        ("2100-01-01 00:00:00 GMT+0530", None),
+        ("soon", None),
+        (None, None),
+    ],
+)
+def test_parse_reads_approved_date_as_the_posting_date(
+    adapter, fixture_payload, approved, expected
+):
+    payload = {
+        **_open_fixture_item(fixture_payload, "jobs", "approved-date"),
+        "_aspirova_opportunity": "jobs",
+        "approved_date": approved,
+    }
+
+    assert adapter.parse(_raw_listing_for(payload)).posted_at == expected

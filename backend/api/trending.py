@@ -10,13 +10,14 @@ from sqlalchemy.orm import Session
 
 from api.deps import get_db
 from api.filters import (
-    exclude_closed_competitions,
+    exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
     exclude_stale_opportunities,
     experience_filters,
 )
 from api.middleware import client_ip
+from api.landing import famous_company_filter, landing_rows
 from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import OpportunityListItem, TrendingResponse
 from core import models
@@ -128,6 +129,7 @@ def record_opportunity_action(
 @router.get("/trending", response_model=TrendingResponse)
 def get_trending(
     limit: int = Query(TRENDING_DEFAULT_LIMIT),
+    prefer_logos: bool = Query(False),
     db: Session = Depends(get_db),
 ) -> TrendingResponse:
     bounded_limit = max(1, min(limit, TRENDING_MAX_LIMIT))
@@ -148,13 +150,25 @@ def get_trending(
             exclude_stale_opportunities(),
             exclude_experienced_only_opportunities(),
             exclude_school_only_opportunities(),
-            exclude_closed_competitions(),
+            exclude_closed_now(),
             roles_filter,
             *experience_filters("early"),
             models.OpportunityViewCount.views >= TRENDING_MIN_VIEWS,
         )
-        .order_by(models.OpportunityViewCount.views.desc(), models.Opportunity.id.desc())
-        .limit(bounded_limit)
     )
-    rows = db.execute(query).unique().scalars().all()
-    return TrendingResponse(items=[OpportunityListItem.from_model(row) for row in rows])
+    if prefer_logos:
+        query = query.where(models.Opportunity.company.has(models.Company.logo_url.is_not(None)))
+    ordering = [models.OpportunityViewCount.views.desc(), models.Opportunity.id.desc()]
+    query = query.order_by(*ordering)
+    if prefer_logos:
+        rows = landing_rows(
+            db,
+            query,
+            models.Opportunity.company.has(famous_company_filter()),
+            bounded_limit,
+            listing_order=ordering,
+        )
+        opportunities = [row.Opportunity for row in rows]
+    else:
+        opportunities = db.execute(query.limit(bounded_limit)).unique().scalars().all()
+    return TrendingResponse(items=[OpportunityListItem.from_model(row) for row in opportunities])

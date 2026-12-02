@@ -1,24 +1,56 @@
 """Shared optional filters for opportunity query endpoints."""
 
+import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from sys import float_info
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, false, func, literal, not_, or_, text
+from sqlalchemy import Float, and_, case, cast, false, func, literal, not_, or_, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 
-from core import models
+from core import models, role_level
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY
+from core.eligibility_facts import regions_for_country
+from core.freshness import STALE_AFTER_DAYS as STALE_AFTER_DAYS
+from core.freshness import age_stale_expression, is_age_stale, stale_expression
 from core.organisers import ORGANISER_TYPE_LABELS, organiser_type_expression
+from core.role_level import (
+    CLEARLY_SENIOR_TITLE_PATTERN,
+    EXPLICIT_TITLE_RULES,
+    NOT_SENIOR_TITLE_PATTERN,
+    RoleLevelOverride,
+)
+from core.pay_format import (
+    INR_PER_UNIT,
+    MAX_PLAUSIBLE_HOURLY_INR,
+    MAX_PLAUSIBLE_MONTHLY_INR,
+    MAX_PLAUSIBLE_RANGE_RATIO,
+    PERIOD_TO_MONTH,
+)
+from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
 
 SOURCE_GROUPS = {
-    "direct": ["greenhouse", "lever", "ashby", "smartrecruiters", "amazon"],
+    # Official bodies publish their own notices, just as employers do via ATS.
+    "direct": [
+        "greenhouse",
+        "lever",
+        "ashby",
+        "smartrecruiters",
+        "amazon",
+        "meity_careers",
+        "nic_dii",
+        "drdo",
+        "nec_internships",
+        "isro",
+    ],
     "unstop": ["unstop"],
     "remoteok": ["remoteok"],
     "devpost": ["devpost"],
 }
 
-# Founder ruling: "10 months" means 305 days for stale-listing promotion.
-STALE_AFTER_DAYS = 305
 COMP_TYPE_LABELS = {
     "online_coding_challenge": "Online coding challenge",
     "general_competition": "General competition",
@@ -41,6 +73,31 @@ SENIOR_TITLE_PATTERN = (
     r"fellow|executive|counsel)([^a-z]|$)"
 )
 
+# Reuse the category classifier's intern tokens, replacing Python's word
+# boundaries with boundaries shared by Python re and PostgreSQL ~*.
+EARLY_CAREER_TITLE_PATTERNS = (
+    NEW_GRAD_TITLE_PATTERN,
+    r"(^|[^a-z])"
+    + _INTERNSHIP_PATTERN.pattern.removeprefix(r"\b").removesuffix(r"\b")
+    + r"([^a-z]|$)",
+    r"(^|[^a-z])entry[ -]+level([^a-z]|$)",
+)
+
+
+def is_early_career_title(title: str) -> bool:
+    """Explicit student/graduate titles override broad senior-title matches."""
+    return not re.search(SENIOR_TITLE_PATTERN, title, re.IGNORECASE) or any(
+        re.search(pattern, title, re.IGNORECASE) for pattern in EARLY_CAREER_TITLE_PATTERNS
+    )
+
+
+# NOT_SENIOR_TITLE_PATTERN is shared with core.role_level. A matching title is kept even when
+# it also matches the senior pattern. Checked against
+# 1,216 live titles: "Member of Technical Staff - New Grad" and "Senior Engineer ... (Master's
+# New Graduate | 0-2 Years Experience)" are real entry-level roles. Staff Accountant and
+# Staff Writer are entry-level titles too. A wrongly kept role costs one noisy card; a wrongly
+# dropped one is an alert the student never gets, so this errs towards keeping.
+
 # False (default) -> exclude only rows whose eligibility is School Students and nothing
 #                    else. A competition open to school students AND undergraduates is
 #                    still relevant to Aspirova's audience.
@@ -48,45 +105,153 @@ SENIOR_TITLE_PATTERN = (
 SCHOOL_AUDIENCE_STRICT = False
 
 
-def student_rank_expression():
+def preferred_country_rank(country: str):
+    """Prefer local roles, then remote roles without a country, then elsewhere."""
     return case(
-        (models.Opportunity.category == "internship", 0),
+        (models.Opportunity.country == country.upper(), 0),
         (
             and_(
-                models.Opportunity.category == "job",
-                func.coalesce(models.Opportunity.title_normalized, "").op("~*")(
-                    SENIOR_TITLE_PATTERN
+                models.Opportunity.is_remote.is_(True),
+                func.btrim(func.coalesce(models.Opportunity.country, "")) == "",
+            ),
+            1,
+        ),
+        else_=2,
+    )
+
+
+_EXPLICIT_STUDENT_TITLE_PATTERN = "|".join(f"(?:{pattern})" for pattern, _ in EXPLICIT_TITLE_RULES)
+_INTERN_OR_APPRENTICE_TITLE_PATTERN = "|".join(
+    f"(?:{pattern})"
+    for pattern, level in EXPLICIT_TITLE_RULES
+    if level in {"internship", "apprenticeship"}
+)
+_ROLE_LEVEL_RANKS = {"internship": 0, "apprenticeship": 0, "experienced": 2}
+
+
+def role_rank_fallback_expression(opportunity=models.Opportunity):
+    """Round-one rank-only CASE, without query-time overrides.
+
+    CASE guards keep the intern/apprentice regex behind an early-title hit and
+    the exception replacement behind a senior-title hit. Graduate and unknown
+    both rank one, so no junior/associate classification is needed here.
+    """
+    title = func.coalesce(opportunity.title, "")
+    return case(
+        *[
+            (
+                title.op("~*")(_EXPLICIT_STUDENT_TITLE_PATTERN),
+                case((title.op("~*")(_INTERN_OR_APPRENTICE_TITLE_PATTERN), 0), else_=1),
+            ),
+            (opportunity.category == "internship", 0),
+            (
+                opportunity.meta[ELIGIBLE_EXPERIENCED_ONLY_META_KEY]
+                == cast(literal("true"), JSONB),
+                2,
+            ),
+            (
+                title.op("~*")(CLEARLY_SENIOR_TITLE_PATTERN),
+                case(
+                    (
+                        func.regexp_replace(title, NOT_SENIOR_TITLE_PATTERN, " ", "gi").op("~*")(
+                            CLEARLY_SENIOR_TITLE_PATTERN
+                        ),
+                        2,
+                    ),
+                    else_=1,
                 ),
             ),
-            2,
-        ),
+        ],
         else_=1,
     )
 
 
-def exclude_stale_opportunities(now: datetime | None = None):
-    """Exclude old promoted listings unless a future deadline keeps them current.
+def student_rank_expression(
+    opportunity=models.Opportunity,
+    *,
+    overrides: Mapping[str, RoleLevelOverride] | None = None,
+):
+    """Overrides first, then the stored rank; regexes only for legacy NULL rows."""
+    overrides = role_level.ROLE_LEVEL_OVERRIDES if overrides is None else overrides
+    rank = func.coalesce(opportunity.role_rank, role_rank_fallback_expression(opportunity))
+    clauses = []
+    for value in (0, 1, 2):
+        slugs = [
+            slug
+            for slug, row in overrides.items()
+            if _ROLE_LEVEL_RANKS.get(row["level"], 1) == value
+        ]
+        if slugs:
+            clauses.append((opportunity.slug.in_(slugs), value))
+    return case(*clauses, else_=rank) if clauses else rank
 
-    A listing with no ``posted_at`` falls back to ``first_seen_at`` (never
-    null) so a missing source date can't bypass the age check entirely.
-    """
-    current = now or func.now()
-    stale_cutoff = (
-        now - timedelta(days=STALE_AFTER_DAYS)
-        if now
-        else current - text(f"interval '{STALE_AFTER_DAYS} days'")
+
+def effective_posted_at():
+    return func.coalesce(models.Opportunity.posted_at, models.Opportunity.first_seen_at)
+
+
+def pay_rank_expression():
+    """SQL mirror of monthly_inr_equivalent with type-guarded JSON casts."""
+    compensation = models.Opportunity.meta["compensation"]
+    amounts = [
+        case(
+            (
+                func.jsonb_typeof(compensation[key]) == "number",
+                compensation[key].as_numeric(None, None),
+            ),
+            else_=None,
+        )
+        for key in ("max", "min")
+    ]
+    amount = func.coalesce(
+        *(
+            case(
+                (and_(value > 0, value <= Decimal(float_info.max)), cast(value, Float)),
+                else_=None,
+            )
+            for value in amounts
+        )
     )
-    effective_posted_at = func.coalesce(
-        models.Opportunity.posted_at, models.Opportunity.first_seen_at
-    )
-    stale = and_(
-        effective_posted_at < stale_cutoff,
-        or_(
-            models.Opportunity.deadline.is_(None),
-            models.Opportunity.deadline <= current,
+    unpaid = case(
+        (
+            func.jsonb_typeof(compensation["unpaid"]) == "boolean",
+            compensation["unpaid"].as_boolean(),
         ),
+        else_=False,
     )
-    return stale.is_not(True)
+    fx = case(INR_PER_UNIT, value=compensation["currency"].as_string(), else_=None)
+    period = compensation["period"].as_string()
+    factor = case(PERIOD_TO_MONTH, value=period, else_=None)
+    monthly = amount * factor * fx
+    return case(
+        (unpaid.is_(True), None),
+        (
+            and_(
+                compensation["source"].as_string() == "text",
+                amounts[1] > 0,
+                amounts[1] <= Decimal(float_info.max),
+                amounts[0] <= Decimal(float_info.max),
+                amounts[0] > amounts[1] * Decimal(str(MAX_PLAUSIBLE_RANGE_RATIO)),
+            ),
+            None,
+        ),
+        # Bound finite but enormous numbers before any float multiplication.
+        (
+            amount
+            > MAX_PLAUSIBLE_MONTHLY_INR
+            / min(PERIOD_TO_MONTH.values())
+            / min(INR_PER_UNIT.values()),
+            None,
+        ),
+        (and_(period == "hour", amount * fx > MAX_PLAUSIBLE_HOURLY_INR), None),
+        (monthly <= MAX_PLAUSIBLE_MONTHLY_INR, monthly),
+        else_=None,
+    )
+
+
+def exclude_stale_opportunities(now: datetime | None = None):
+    """Retain Binding posting-age exclusion and add source verification aging."""
+    return ~stale_expression(now)
 
 
 def exclude_experienced_only_opportunities():
@@ -118,19 +283,8 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def is_stale_opportunity(opportunity: models.Opportunity, now: datetime | None = None) -> bool:
-    """Return the Python equivalent of exclude_stale_opportunities for detail metadata."""
-    effective_posted_at = opportunity.posted_at or opportunity.first_seen_at
-    if effective_posted_at is None:
-        return False
-
-    current = _as_utc(now or datetime.now(UTC))
-    effective_posted_at = _as_utc(effective_posted_at)
-    if effective_posted_at >= current - timedelta(days=STALE_AFTER_DAYS):
-        return False
-
-    if opportunity.deadline is None:
-        return True
-    return _as_utc(opportunity.deadline) <= current
+    """Legacy detail age flag; `freshness` additionally covers verification aging."""
+    return is_age_stale(opportunity, _as_utc(now or datetime.now(UTC)))
 
 
 def exclude_closed_competitions():
@@ -147,30 +301,46 @@ def exclude_closed_competitions():
     return or_(expired_deadline, detected_closed).is_not(True)
 
 
-def open_opportunity_filters() -> list:
+def deadline_passed():
+    return and_(
+        models.Opportunity.deadline.is_not(None),
+        models.Opportunity.deadline <= func.now(),
+    )
+
+
+def listing_closed():
+    return or_(models.Opportunity.closed_at.is_not(None), deadline_passed())
+
+
+def exclude_closed_now():
+    """Keep only listings without a closure signal, regardless of category."""
+    return not_(listing_closed())
+
+
+def open_opportunity_filters(*, require_recent_verification: bool = True) -> list:
     """Return the shared definition of an open, student-facing listing."""
     return [
         models.Opportunity.status == "active",
-        exclude_stale_opportunities(),
+        exclude_stale_opportunities() if require_recent_verification else ~age_stale_expression(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
-        exclude_closed_competitions(),
-        models.Opportunity.closed_at.is_(None),
+        exclude_closed_now(),
         models.Opportunity.is_hidden.is_not(True),
-        or_(
-            models.Opportunity.deadline.is_(None),
-            models.Opportunity.deadline > func.now(),
-        ),
     ]
 
 
 def experience_filters(experience: str | None) -> list:
-    if experience == "early":
+    if experience == "new_grad":
         return [
-            not_(
-                func.coalesce(models.Opportunity.title_normalized, "").op("~*")(
-                    SENIOR_TITLE_PATTERN
-                )
+            models.Opportunity.category == "job",
+            func.coalesce(models.Opportunity.title_normalized, "").op("~*")(NEW_GRAD_TITLE_PATTERN),
+        ]
+    if experience == "early":
+        title = func.coalesce(models.Opportunity.title_normalized, "")
+        return [
+            or_(
+                not_(title.op("~*")(SENIOR_TITLE_PATTERN)),
+                *[title.op("~*")(pattern) for pattern in EARLY_CAREER_TITLE_PATTERNS],
             )
         ]
     return []
@@ -305,10 +475,7 @@ def _mode_values(values: list[str] | None) -> list[str]:
 
 
 def competition_open_expression():
-    return and_(
-        models.Opportunity.closed_at.is_(None),
-        or_(models.Opportunity.deadline.is_(None), models.Opportunity.deadline >= func.now()),
-    )
+    return exclude_closed_now()
 
 
 def competition_prize_expression():
@@ -352,7 +519,7 @@ def competition_filters(
             filters.append(
                 and_(
                     models.Opportunity.deadline.is_not(None),
-                    models.Opportunity.deadline >= func.now(),
+                    not_(deadline_passed()),
                     models.Opportunity.deadline
                     <= func.now() + text(f"interval '{deadline_within} days'"),
                 )
@@ -396,7 +563,12 @@ def competition_filters(
 ROLE_TERMS = {
     "software": (
         "software | developer | developers | programmer | programming | coding | backend | "
-        "frontend | fullstack | android | ios | sde | devops | web | cloud"
+        "frontend | fullstack | android | ios | sde | devops | web | cloud | "
+        "swe | sdet | qa | sre | site <-> reliability | full <-> stack | front <-> end | "
+        "back <-> end | react | kernel | database | infrastructure | cybersecurity | "
+        "security <-> engineer | information <-> security | network <-> engineer | "
+        "solutions <-> engineer | systems <-> engineer | support <-> engineer | "
+        "technical <-> staff | it <-> support | it <-> administrator | systems <-> administrator"
     ),
     "data": "data | analytics | analyst | analysts | scientist | ml | ai | machine <-> learning",
     "design": "design | designer | designers | designing | ux | ui | graphic",
@@ -407,7 +579,51 @@ ROLE_TERMS = {
     "product": "product",
     "operations": "operations | ops | logistics | supply <-> chain",
     "content": "content | copywriter | copywriting | writer | writing | editorial | editor",
+    "engineering": (
+        "mechanical | electrical | electronics | civil | manufacturing | hardware | embedded | "
+        "automotive | aerospace | chemical | industrial | instrumentation | robotics | vlsi | "
+        "firmware | mechatronics | engineer <-> trainee | graduate <-> engineer | "
+        "engineering <-> intern | engineering <-> internship | process <-> engineer | "
+        "quality <-> engineer | project <-> engineer"
+    ),
+    "research": "research | researcher | researchers",
 }
+
+ROLE_QUERY_PATTERN = "^(" + "|".join(ROLE_TERMS) + ")$"
+
+
+def role_match_expression(role: str):
+    terms = ROLE_TERMS.get(role)
+    if not terms:
+        return false()
+    return and_(
+        models.Opportunity.search_tsv.op("@@")(func.to_tsquery("english", terms)),
+        func.to_tsvector("simple", models.Opportunity.title).op("@@")(
+            func.to_tsquery("simple", terms)
+        ),
+    )
+
+
+def exclude_clearly_senior_jobs():
+    return and_(
+        func.coalesce(models.Opportunity.category, "") == "job",
+        models.Opportunity.title.op("~*")(CLEARLY_SENIOR_TITLE_PATTERN),
+        not_(models.Opportunity.title.op("~*")(NOT_SENIOR_TITLE_PATTERN)),
+    ).is_not(True)
+
+
+def followed_company_match():
+    """Match followed-company domains and apply the clearly senior job rule."""
+    return and_(
+        exclude_clearly_senior_jobs(),
+        or_(
+            func.cardinality(models.DreamCompany.roles) == 0,
+            *[
+                and_(models.DreamCompany.roles.any(role), role_match_expression(role))
+                for role in ROLE_TERMS
+            ],
+        ),
+    )
 
 
 def role_signal_filters(
@@ -476,23 +692,9 @@ def role_signal_filters(
     if posted_within is not None:
         if posted_within not in (1, 3, 7, 30):
             raise HTTPException(status_code=422, detail="posted_within must be 1, 3, 7 or 30")
-        filters.append(
-            func.coalesce(models.Opportunity.posted_at, models.Opportunity.first_seen_at)
-            >= func.now() - timedelta(days=posted_within)
-        )
+        filters.append(effective_posted_at() >= func.now() - timedelta(days=posted_within))
     if role is not None:
-        terms = ROLE_TERMS.get(role)
-        if terms:
-            filters.append(
-                models.Opportunity.search_tsv.op("@@")(func.to_tsquery("english", terms))
-            )
-            filters.append(
-                func.to_tsvector("simple", models.Opportunity.title).op("@@")(
-                    func.to_tsquery("simple", terms)
-                )
-            )
-        else:
-            filters.append(false())
+        filters.append(role_match_expression(role))
     return filters
 
 
@@ -501,54 +703,92 @@ def location_scope_filters(
     country: str | None,
     include_remote_abroad: bool = False,
 ) -> list:
-    """Return country-scope filters with an opt-in for foreign remote roles.
+    """Unknown remote restrictions stay visible, never labelled worldwide.
 
-    When enabled for a domestic scope, ``include_remote_abroad`` admits remote
-    roles tied to another country. Those roles usually mean remote within that
-    country and may require local work authorization, so the option is opt-in.
+    Abroad retains the old physical-country rule, except remote rows explicitly
+    covering the reader's country (including regions) are domestic-eligible.
+    Unknown regions can therefore still appear in both scopes.
     """
     country_upper = country.strip().upper() if country else ""
-    if (
-        scope not in {"domestic", "abroad"}
-        or len(country_upper) != 2
-        or not country_upper.isalpha()
-    ):
+    if scope not in {"domestic", "abroad"} or not re.fullmatch(r"[A-Z]{2}", country_upper):
         return []
-
-    if scope == "domestic" and include_remote_abroad:
-        return [
-            or_(
-                models.Opportunity.country == country_upper,
-                models.Opportunity.is_remote.is_(True),
-            )
-        ]
-
+    opportunity = models.Opportunity
+    value = opportunity.eligibility_facts["remote_regions"]["value"]
+    stated = (func.jsonb_typeof(value) == "array").is_(True)
+    covers = value.has_any(postgresql.array(regions_for_country(country_upper))).is_(True)
+    remote_allowed = and_(opportunity.is_remote.is_(True), or_(not_(stated), covers))
     if scope == "domestic":
         return [
             or_(
-                models.Opportunity.country == country_upper,
-                and_(
-                    models.Opportunity.is_remote.is_(True),
-                    models.Opportunity.country.is_(None),
+                opportunity.country == country_upper,
+                (
+                    remote_allowed
+                    if include_remote_abroad
+                    else and_(opportunity.country.is_(None), remote_allowed)
                 ),
             )
         ]
-
     return [
-        or_(
-            and_(
-                models.Opportunity.country.is_not(None),
-                models.Opportunity.country != country_upper,
+        and_(
+            or_(
+                and_(opportunity.country.is_not(None), opportunity.country != country_upper),
+                and_(opportunity.is_remote.is_(True), opportunity.country.is_(None)),
             ),
-            and_(
-                models.Opportunity.is_remote.is_(True),
-                models.Opportunity.country.is_(None),
-            ),
+            not_(and_(opportunity.is_remote.is_(True), stated, covers)),
         )
     ]
 
 
-def saved_search_base_filters(params: dict) -> list:
+def visa_filters(visa: str | None = None, country: str | None = None) -> list:
+    """Opt-in only: discard stated conflicts, retain every unknown dimension."""
+    if visa is None:
+        return []
+    if visa != "needs":
+        raise HTTPException(422, "Invalid visa filter")
+    facts = models.Opportunity.eligibility_facts
+    filters = [facts["visa_sponsorship"]["value"].as_boolean().is_not(False)]
+    if country:
+        # Any already-required foreign authorization is a conflict. An empty
+        # array explicitly means country unclear, so is retained like unknown.
+        authorization = facts["work_authorization"]["value"]
+        stated = (func.jsonb_typeof(authorization) == "array").is_(True)
+        foreign = authorization.contained_by([country.strip().upper()]).is_(False)
+        filters.append(not_(and_(stated, foreign)))
+    return filters
+
+
+def eligibility_filters(
+    grad_year: int | None = None,
+    stage: list[str] | None = None,
+    eligibility_stated: bool = False,
+) -> list:
+    """Missing facts are retained unless the reader explicitly requires evidence."""
+    from core.eligibility_facts import STAGES
+
+    if grad_year is not None and not 2015 <= grad_year <= 2035:
+        raise HTTPException(422, "grad_year must be between 2015 and 2035")
+    # Accept repeated query parameters and comma-separated stage values.
+    stages = sorted(
+        {part.strip() for value in (stage or []) for part in value.split(",") if part.strip()}
+    )
+    if any(value not in STAGES for value in stages):
+        raise HTTPException(422, "Invalid stage")
+    facts = models.Opportunity.eligibility_facts
+    filters = []
+    for key, requested in (
+        ("grad_years", [grad_year] if grad_year is not None else []),
+        ("stages", stages),
+    ):
+        if not requested:
+            continue
+        value = facts[key]["value"]
+        stated = (func.jsonb_typeof(value) == "array").is_(True)
+        matches = or_(*[value.contains([item]) for item in requested]).is_(True)
+        filters.append(and_(stated, matches) if eligibility_stated else or_(not_(stated), matches))
+    return filters
+
+
+def saved_search_base_filters(params: dict, *, now: datetime | None = None) -> list:
     """Build the feed/search filters represented by stored saved-search params.
 
     Saved searches persist only the shared, non-pagination filters. Full-text
@@ -565,13 +805,17 @@ def saved_search_base_filters(params: dict) -> list:
 
     base_filters = [
         models.Opportunity.status == "active",
-        exclude_stale_opportunities(),
+        exclude_stale_opportunities(now),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
-        exclude_closed_competitions(),
+        exclude_closed_competitions() if params.get("status") == "closed" else exclude_closed_now(),
         *opportunity_filters(category, remote, None, params.get("location"), None),
         *experience_filters(experience),
+        *eligibility_filters(
+            params.get("grad_year"), params.get("stage"), params.get("eligibility_stated", False)
+        ),
         *location_scope_filters(scope, country, False),
+        *visa_filters(params.get("visa"), country),
     ]
     base_filters.extend(
         role_signal_filters(

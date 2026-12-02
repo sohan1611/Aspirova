@@ -106,5 +106,7 @@ export async function POST(request: Request) {
   return Response.json({
     revalidated: uniqueSlugs.size,
     paths: uniquePaths.size,
+    // Legacy response field counts opportunity entries marked for revalidation.
+    purged: uniqueSlugs.size,
   });
 }

@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import FeedCountryPreference from "@/components/FeedCountryPreference";
 import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { hasSavedSearchParams, savedSearchParamsFromQuery } from "@/lib/savedSearchParams";
 import FeedGrid from "@/components/FeedGrid";
+import SearchBestMatches from "@/components/SearchBestMatches";
+import ListingResultsState, { listingEmptyDescription } from "@/components/ListingResultsState";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import {
   OpportunityListingActiveFilterChips,
@@ -29,7 +32,7 @@ import {
 } from "@/lib/opportunityListingQuery";
 
 interface OpportunityLandingResultsProps {
-  initialData: FeedResultData;
+  initialData: FeedResultData | null;
   basePath: OpportunityListingPath;
   baseQuery: FeedParams;
   initialPage: number;
@@ -72,19 +75,19 @@ export default function OpportunityLandingResults({
   // Results are held outside React, keyed by the query string - see
   // lib/listingResults.ts for why component state could not hold them on these
   // statically prerendered, useSearchParams-reading routes.
-  const settled = useListingResults(
+  const { settled, retry } = useListingResults(
     basePath,
     queryKey,
     !request.canReusePrerendered || preference !== null,
     () => loadOpportunityListingData({ ...request, prefer_country: preference ?? undefined }),
+    initialData,
+    request.q,
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.
-  const isLoading = !request.canReusePrerendered && !settled;
-  // On a failed fetch (`settled.data === null`) keep the prerendered listings
-  // rather than blanking the grid; the empty state would otherwise claim nothing
-  // matched when the real problem was a dead request.
+  const isLoading = !settled ? !request.canReusePrerendered : settled.status === "loading";
   const data = settled?.data ?? initialData;
+  if (!data) return <ListingFailure retry={retry} pending={settled?.status === "loading"} />;
   const totalPages = Math.max(1, Math.ceil(data.total / request.limit));
 
   return (
@@ -93,7 +96,7 @@ export default function OpportunityLandingResults({
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
           <p className="eyebrow">Open opportunities</p>
           <p className="tnum text-sm text-muted-foreground">
-            {opportunityCountLabel(data.total, data.open_total)}
+            {!isLoading && !settled?.error ? (opportunityCountLabel(data.total, data.open_total)) : (data.items.length ? "Previously loaded opportunities" : settled?.status === "failed" ? "Results unavailable" : "Loading opportunities")}
             {preferenceApplies && (
               <FeedCountryPreference countryCode={countryCode} preferredCountry={preference} />
             )}
@@ -121,17 +124,36 @@ export default function OpportunityLandingResults({
 
       <OpportunityListingRoleChips basePath={basePath} />
 
-      <FeedGrid
-        items={isLoading ? [] : data.items}
-        cols={3}
-        skeletonCount={data.items.length || Math.min(request.limit, 9)}
-        emptyHref={basePath}
-        emptyActionLabel="Clear filters"
-        emptyTitle="Nothing open here - yet."
-        emptyDescription="Aspirova is always discovering more from public sources. Try a broader search or clear your filters."
-      />
+      {request.q?.trim() && <SearchBestMatches scope={basePath} queryKey={queryKey} q={request.q} loading={isLoading || Boolean(settled?.error)} />}
 
-      {totalPages > 1 && (
+      {data.loadedAt && !settled?.error && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
+      <ListingResultsState
+        loadedAt={settled?.loadedAt ?? data.loadedAt}
+        loading={isLoading}
+        error={settled?.error ?? null}
+        retry={retry}
+        retrying={settled?.retrying ?? false}
+        hasItems={data.items.length > 0}
+        skeletonCount={data.items.length || Math.min(request.limit, 9)}
+        cols={3}
+      >
+        <FeedGrid
+          emptyQuery={query.toString()}
+          emptyFacets={facetsData?.facets}
+          items={data.items}
+          cols={3}
+          skeletonCount={data.items.length || Math.min(request.limit, 9)}
+          emptyHref={basePath}
+          emptyActionLabel="Clear filters"
+          emptyTitle="Nothing open here - yet."
+          emptyDescription={listingEmptyDescription(
+            query,
+            "Aspirova is always discovering more from public sources. Try a broader search or clear your filters.",
+          )}
+        />
+      </ListingResultsState>
+
+      {!isLoading && !settled?.error && totalPages > 1 && (
         <nav
           className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4"
           aria-label="Opportunities pagination"

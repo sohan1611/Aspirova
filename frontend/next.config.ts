@@ -1,5 +1,7 @@
 import path from "path";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
 const nextConfig: NextConfig = {
   // An unrelated package-lock.json elsewhere on this machine was confusing
@@ -8,12 +10,41 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.join(__dirname),
   },
+  // Dynamic pages otherwise stream metadata into <body> for some user agents,
+  // and the CDN serves the first cached variant to everyone. Keep title,
+  // canonical and Open Graph tags in <head> for every user agent.
+  htmlLimitedBots: /.*/,
   // Page 1 of a paginated segment is the base path, and these rules are what
   // actually enforce that. The `redirect()` call in each page/[n] component does
   // NOT fire for these routes once they are ISR-prerendered - verified in
   // production, where /jobs/page/1 rendered the not-found page with a 200 while
   // /companies/:slug/page/1 correctly returned 308 purely because of the rule
   // below. Adding a landing page means adding its rule here too.
+  // SEC-03. Only directives that cannot break a page are enforced. A full
+  // script-src policy would need per-request nonces, which turns every
+  // ISR-cached page dynamic, so it is deliberately absent.
+  // `form-action` is left out because Razorpay's checkout may post from this
+  // origin.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+          },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(), browsing-topics=()",
+          },
+        ],
+      },
+    ];
+  },
   async redirects() {
     return [
       {
@@ -45,4 +76,9 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default function config(phase: string): NextConfig {
+  if (phase === PHASE_DEVELOPMENT_SERVER) {
+    void initOpenNextCloudflareForDev();
+  }
+  return nextConfig;
+}

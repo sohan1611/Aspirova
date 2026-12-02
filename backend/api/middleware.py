@@ -44,6 +44,7 @@ _ROUTE_QUERY_PARAM_CACHE: dict[tuple[str, str], set[str] | None] = {}
 
 # path prefix -> (bucket name, settings attribute holding the per-minute limit)
 _IP_RATE_LIMITED_ROUTES: tuple[tuple[str, str, str], ...] = (
+    ("/digest/sample", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/feed", "feed_search", "rate_limit_ip_feed_search_per_minute"),
     ("/for-you", "feed_search", "rate_limit_ip_feed_search_per_minute"),
     ("/search", "feed_search", "rate_limit_ip_feed_search_per_minute"),
@@ -51,6 +52,7 @@ _IP_RATE_LIMITED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("/opportunity/", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/programme/", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/programmes", "opportunity", "rate_limit_ip_opportunity_per_minute"),
+    ("/calendar", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/company/", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/companies", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/facets", "opportunity", "rate_limit_ip_opportunity_per_minute"),
@@ -69,6 +71,8 @@ _IP_RATE_LIMITED_ROUTES: tuple[tuple[str, str, str], ...] = (
 )
 
 _CACHEABLE_PREFIXES = (
+    "/digest/sample",
+    "/calendar",
     "/feed",
     "/for-you",
     "/search",
@@ -86,6 +90,7 @@ _CACHEABLE_PREFIXES = (
 )
 
 _LONG_CACHE_PREFIXES = (
+    "/digest/sample",
     "/sitemap-opportunities",
     "/sitemap-companies",
     "/companies",
@@ -120,6 +125,9 @@ def _match_rate_limit(path: str) -> tuple[str, str] | None:
 
 
 def _is_cacheable(path: str) -> bool:
+    # Watch subroutes are private; coverage is public and uses /calendar's TTL.
+    if path.startswith("/calendar/") and path != "/calendar/coverage":
+        return False
     return any(path == prefix or path.startswith(prefix) for prefix in _CACHEABLE_PREFIXES)
 
 
@@ -232,15 +240,16 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
     TTL-only for now - see core/cache.py for why version-bump invalidation
     is deferred.
 
-    Reads L1 (in-process) before L2 (Upstash) and writes both, so the cache
-    keeps serving when Upstash is out of quota or unreachable - the failure
-    mode that silently sent every public request to Postgres on 2026-08-18."""
+    Reads and writes L1 (in-process), with L2 (Upstash) only when enabled,
+    so the cache keeps serving when Upstash is out of quota or unreachable -
+    the failure mode that sent every public request to Postgres on 2026-08-18."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if request.method != "GET" or not _is_cacheable(request.url.path):
             return await call_next(request)
 
-        redis = get_redis()
+        settings = get_settings()
+        redis = get_redis() if settings.read_cache_l2_enabled else None
         allowed_params = _allowed_cache_query_params(request)
         key = build_cache_key(
             request.url.path,
@@ -251,7 +260,15 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
         # from an L2 hit with the same TTL the route would have written.
         ttl_seconds = _cache_ttl_seconds(request.url.path)
 
-        cached = await cache_get(redis, key, l1_ttl_seconds=ttl_seconds)
+        # Founder corrections must replace the cached detail before ISR fetches
+        # it. Other routes keep their normal TTL even if this header is present.
+        refresh_detail = (
+            request.headers.get("X-Aspirova-Refresh") == "1"
+            and request.url.path.startswith("/opportunity/")
+            and len(request.url.path.split("/")) == 3
+            and bool(request.url.path.rsplit("/", 1)[1])
+        )
+        cached = None if refresh_detail else await cache_get(redis, key, l1_ttl_seconds=ttl_seconds)
         if cached is not None:
             return Response(
                 content=cached,

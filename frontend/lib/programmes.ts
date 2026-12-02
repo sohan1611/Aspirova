@@ -2,6 +2,7 @@ import { formatDate } from "@/lib/date";
 import type { ProgrammeEditionItem } from "@/lib/types";
 
 export const PROGRAMME_CATEGORY_LABELS: Record<string, string> = {
+  government_exam: "Government exams & recruitment",
   research_internship: "Research internship",
   fellowship: "Fellowship",
   government_internship: "Government internship",
@@ -11,6 +12,7 @@ export const PROGRAMME_CATEGORY_LABELS: Record<string, string> = {
   recurring_competition: "Recurring competition",
   scholarship: "Scholarship",
   conference: "Conference",
+  early_career: "Early-career hiring",
 };
 
 export const PROGRAMME_CATEGORIES = Object.entries(PROGRAMME_CATEGORY_LABELS).map(
@@ -40,6 +42,7 @@ export function programmePath(slug: string): string {
 export function getProgrammeStatusDisplay(
   edition: ProgrammeEditionItem | null | undefined,
   typicalWindow: string | null | undefined,
+  now: Date = new Date(),
 ): ProgrammeStatusDisplay {
   const windowText = cleanText(typicalWindow);
   if (!edition) {
@@ -51,7 +54,7 @@ export function getProgrammeStatusDisplay(
       return { text: "Open now", tone: "primary" };
     case "announced":
       return {
-        text: edition.opens_at ? `Opens ${formatDate(edition.opens_at)}` : "Announced",
+        text: edition.opens_at ? `${new Date(edition.opens_at).getTime() < now.getTime() ? "Opened" : "Opens"} ${formatDate(edition.opens_at)}` : "Announced",
         tone: "neutral",
       };
     case "closed":

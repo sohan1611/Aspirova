@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { ListingSnapshotNotice, ListingUnavailable } from "@/components/ListingFeedback";
 import CompetitionsResults from "@/components/CompetitionsResults";
 import FeedGrid from "@/components/FeedGrid";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
-import { withBuildFallback } from "@/lib/buildFallback";
 import {
   COMPETITIONS_LIMIT,
   defaultCompetitionsRequest,
   loadCompetitions,
   opportunityCountLabel,
 } from "@/lib/competitionsQuery";
+import { withBuildFallback } from "@/lib/buildFallback";
 import type { FeedResultData } from "@/lib/feedQuery";
 
 const DESCRIPTION =
@@ -38,10 +39,11 @@ export const metadata: Metadata = {
 // the HTML crawlers see. Neither FeedGrid nor the navigation provider calls
 // useSearchParams, so this renders on the server. CompetitionsFilterBar does, so
 // it is deliberately absent here and arrives on hydration.
-function DefaultCompetitions({ data }: { data: FeedResultData }) {
+function DefaultCompetitions({ data }: { data: FeedResultData | null }) {
+  if (!data) return <ListingUnavailable />;
   return (
     <FeedNavigationProvider>
-      <div className="mb-5 mt-10 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+      <div className="mb-5 mt-6 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4 sm:mt-8">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
           <p className="eyebrow">Open arena</p>
           <p className="tnum text-sm text-muted-foreground">
@@ -50,9 +52,11 @@ function DefaultCompetitions({ data }: { data: FeedResultData }) {
         </div>
       </div>
 
+      {data.loadedAt && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
       <FeedGrid
         items={data.items}
         cols={3}
+        competitionSkeleton
         skeletonCount={data.items.length || Math.min(COMPETITIONS_LIMIT, 9)}
         emptyHref="/competitions"
         emptyActionLabel="Clear filters"
@@ -65,16 +69,13 @@ function DefaultCompetitions({ data }: { data: FeedResultData }) {
 
 export default async function CompetitionsPage() {
   const request = defaultCompetitionsRequest();
-  const data = await withBuildFallback(
-    () => loadCompetitions(request, PAGE_REVALIDATE),
-    () => ({ items: [], total: 0 }),
-  );
+  const { data } = await withBuildFallback(() => loadCompetitions(request, PAGE_REVALIDATE), result => result.items.length);
 
   return (
-    <main className="mx-auto w-full max-w-[1680px] px-4 py-10 sm:px-6 sm:py-14 lg:px-10 xl:px-12">
+    <main className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 sm:py-10 lg:px-10 xl:px-12">
       <header className="max-w-3xl">
-        <p className="eyebrow">THE ARENA</p>
-        <h1 className="mt-3 font-serif text-4xl font-semibold leading-tight tracking-tight text-foreground sm:text-5xl">
+        <p className="eyebrow font-serif">THE ARENA</p>
+        <h1 className="mt-3 font-serif text-[1.875rem] font-bold leading-tight tracking-tight text-foreground sm:text-[2.25rem]">
           Competitions &amp; hackathons
         </h1>
         <p className="mt-4 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">

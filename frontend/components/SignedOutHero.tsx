@@ -1,48 +1,49 @@
-"use client";
-
 import Link from "next/link";
-import HeaderAuth from "@/components/HeaderAuth";
-import { Button } from "@/components/ui/button";
-import { useSession } from "@/lib/useSession";
+import SignedOutHeroVisibility from "@/components/SignedOutHeroVisibility";
+import HomePreviews from "@/components/HomePreviews";
+import { HOME_CATEGORIES } from "@/lib/home";
+import type { CalendarItem } from "@/lib/hiringCalendar";
+import type { OpportunityListItem } from "@/lib/types";
 
-export default function SignedOutHero() {
-  const session = useSession();
-
-  if (session) {
-    return null;
-  }
-
+export default function SignedOutHero({ closing = null, calendar = null, asOf, loading = false }: {
+  closing?: OpportunityListItem[] | null;
+  calendar?: CalendarItem[] | null;
+  asOf: number;
+  loading?: boolean;
+}) {
   return (
-    <section
-      aria-labelledby="signed-out-hero-title"
-      className="auth-collapse-while-pending border-b border-border py-10 sm:py-14"
-    >
-      <div className="max-w-4xl">
-        <p className="eyebrow text-heritage">Est. 2026 · The Opportunity Almanac</p>
-        <h1
-          id="signed-out-hero-title"
-          className="mt-4 max-w-3xl text-3xl font-semibold leading-tight text-foreground sm:text-4xl"
-        >
-          Every opportunity. One place.
-        </h1>
-        <p className="mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground">
-          An almanac of internships, jobs, fellowships and research programmes, indexed daily from
-          across the web — so you never miss the one that mattered.
-        </p>
-
-        <p className="mt-6 max-w-3xl border-l border-border pl-4 text-sm leading-relaxed text-muted-foreground">
-          We index opportunities from company career pages — including Greenhouse, Lever, Ashby
-          and SmartRecruiters — plus curated competitions, hackathons and research fellowships,
-          always linking you to the original source.
-        </p>
-
-        <div className="mt-7 flex flex-wrap items-center gap-2">
-          <HeaderAuth triggerLabel="Create a free account" />
-          <Button variant="ghost" size="sm" asChild>
-            <Link href="#feed-search">Browse below ↓</Link>
-          </Button>
+    <SignedOutHeroVisibility>
+      <section aria-labelledby="signed-out-hero-title" className="auth-collapse-while-pending border-b border-border py-5 sm:py-8">
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr] lg:gap-10">
+          <div className="min-w-0">
+            <p className="eyebrow text-primary">The Opportunity Almanac</p>
+            <h1 id="signed-out-hero-title" tabIndex={-1} className="mt-2 font-serif text-3xl font-bold leading-tight sm:text-4xl">
+              Every opportunity. One place.
+            </h1>
+            <p className="mt-3 max-w-xl text-sm leading-5 text-muted-foreground">
+              Openings from company career pages and public listing sites. Apply always takes you to the original listing.
+            </p>
+            <form role="search" action="/#feed-search" method="get" className="mt-4">
+              <label htmlFor="hero-search" className="text-sm font-medium">Find your next opportunity</label>
+              <div className="mt-2 flex gap-2">
+                <input id="hero-search" name="q" type="search" aria-label="Search opportunities" placeholder="Role, company or skill" maxLength={200}
+                  className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                <button type="submit" className="min-h-11 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">Search</button>
+              </div>
+            </form>
+            <nav aria-label="Browse opportunity categories" className="mt-3 grid grid-cols-3 gap-2">
+              {HOME_CATEGORIES.map(([href, label]) => (
+                <Link key={href} href={href} className="inline-flex min-h-11 items-center justify-center rounded-md border border-border px-2 text-xs font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{label}</Link>
+              ))}
+            </nav>
+            <p className="mt-3 text-xs leading-5 text-muted-foreground">
+              No “verified employer” claim: we show where a link goes and how fresh it is. Check requirements at the source. Browse without signing up.
+            </p>
+            <a href="#feed-search" className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Browse below ↓</a>
+          </div>
+          <HomePreviews closing={closing} calendar={calendar} asOf={asOf} loading={loading} />
         </div>
-      </div>
-    </section>
+      </section>
+    </SignedOutHeroVisibility>
   );
 }

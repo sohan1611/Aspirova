@@ -6,18 +6,20 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
 import { addBookmark, getBookmarks, removeBookmark, updateBookmarkStatus } from "@/lib/api";
 import type { BookmarkStage } from "@/lib/types";
 import { useSession } from "@/lib/useSession";
+import { isAppliedStage } from "@/lib/actionCenter";
 
 interface BookmarksContextValue {
   ready: boolean;
   signedIn: boolean;
   statusesReady: boolean;
-  savedCount: number;
+  savedCount: number | null;
   isSaved: (slug: string) => boolean;
   toggle: (slug: string) => Promise<void>;
   status: (slug: string) => BookmarkStage | undefined;
@@ -36,8 +38,11 @@ interface BookmarkState {
 }
 
 export function BookmarksProvider({ children }: { children: React.ReactNode }) {
+  const pendingSlugs = useRef(new Set<string>());
   const session = useSession();
   const accessToken = session?.access_token ?? null;
+  const currentAccessToken = useRef(accessToken);
+  const toggleVersions = useRef(new Map<string, number>());
   const [bookmarkState, setBookmarkState] = useState<BookmarkState>({
     accessToken: null,
     savedSlugs: EMPTY_SAVED_SLUGS,
@@ -46,6 +51,7 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
+    currentAccessToken.current = accessToken;
     if (!accessToken) return;
 
     let cancelled = false;
@@ -89,7 +95,10 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
         toast("Sign in to save opportunities");
         return;
       }
-      if (!ready) return;
+      if (!ready || pendingSlugs.current.has(slug)) return;
+      pendingSlugs.current.add(slug);
+      const version = (toggleVersions.current.get(slug) ?? 0) + 1;
+      toggleVersions.current.set(slug, version);
 
       const wasSaved = savedSlugs.has(slug);
       const previousStatus = bookmarkState.statuses.get(slug);
@@ -105,8 +114,56 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
       });
 
       try {
-        if (wasSaved) await removeBookmark(slug, accessToken);
-        else await addBookmark(slug, accessToken);
+        if (wasSaved) {
+          await removeBookmark(slug, accessToken);
+          if (currentAccessToken.current === accessToken) {
+            toast("Removed from saved opportunities", {
+              action: {
+                label: "Undo",
+                onClick: async () => {
+                  if (
+                    currentAccessToken.current !== accessToken ||
+                    toggleVersions.current.get(slug) !== version ||
+                    pendingSlugs.current.has(slug)
+                  ) return;
+                  pendingSlugs.current.add(slug);
+                  toggleVersions.current.set(slug, version + 1);
+                  const restoreState = (stage?: BookmarkStage) => {
+                    setBookmarkState((current) => {
+                      if (current.accessToken !== accessToken) return current;
+                      const savedSlugs = new Set(current.savedSlugs);
+                      const statuses = new Map(current.statuses);
+                      if (stage) {
+                        savedSlugs.add(slug);
+                        statuses.set(slug, stage);
+                      } else {
+                        savedSlugs.delete(slug);
+                        statuses.delete(slug);
+                      }
+                      return { ...current, savedSlugs, statuses };
+                    });
+                  };
+                  restoreState(previousStatus ?? "saved");
+                  let saved = false;
+                  try {
+                    await addBookmark(slug, accessToken);
+                    saved = true;
+                    if (previousStatus && previousStatus !== "saved") {
+                      await updateBookmarkStatus(slug, previousStatus, accessToken);
+                    }
+                  } catch {
+                    restoreState(saved ? "saved" : undefined);
+                    toast.error(saved
+                      ? "Saved again, but couldn't restore the application stage"
+                      : "Couldn't restore this saved opportunity");
+                  } finally {
+                    pendingSlugs.current.delete(slug);
+                  }
+                },
+              },
+            });
+          }
+        } else await addBookmark(slug, accessToken);
       } catch {
         setBookmarkState((current) => {
           if (current.accessToken !== accessToken) return current;
@@ -119,6 +176,8 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
           return { ...current, accessToken, savedSlugs: reverted, statuses };
         });
         toast.error("Couldn't update your saved list");
+      } finally {
+        pendingSlugs.current.delete(slug);
       }
     },
     [accessToken, bookmarkState.statuses, ready, savedSlugs],
@@ -147,7 +206,7 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
     const items = await getBookmarks(accessToken);
     const existing = items.find((item) => item.slug === slug);
     const currentStatus = existing?.bookmark_status;
-    if (!currentStatus || !["applied", "interviewing", "offer"].includes(currentStatus)) {
+    if (!isAppliedStage(currentStatus)) {
       await addBookmark(slug, accessToken);
       setBookmarkState((current) => {
         if (current.accessToken !== accessToken) return current;
@@ -167,7 +226,7 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
         accessToken,
         savedSlugs: new Set(current.savedSlugs).add(slug),
         statuses: new Map(current.statuses).set(slug,
-          currentStatus && ["applied", "interviewing", "offer"].includes(currentStatus)
+          currentStatus && isAppliedStage(currentStatus)
             ? currentStatus : "applied"),
       };
     });
@@ -178,14 +237,15 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
       ready,
       signedIn,
       statusesReady: ready && bookmarkState.statusesLoaded,
-      savedCount: ready ? savedSlugs.size : 0,
+      savedCount: ready && bookmarkState.statusesLoaded
+        ? [...savedSlugs].filter(slug => bookmarkState.statuses.get(slug) !== "archived").length : null,
       isSaved,
       toggle,
       status,
       markApplied,
       syncStatus,
     }),
-    [bookmarkState.statusesLoaded, isSaved, markApplied, ready, savedSlugs, signedIn, status, syncStatus, toggle],
+    [bookmarkState.statuses, bookmarkState.statusesLoaded, isSaved, markApplied, ready, savedSlugs, signedIn, status, syncStatus, toggle],
   );
 
   return (

@@ -1,9 +1,8 @@
+import { withBuildFallback } from "@/lib/buildFallback";
 import type { Metadata } from "next";
 import { type FeedParams, getFeed } from "@/lib/api";
-import { withBuildFallback } from "@/lib/buildFallback";
 import type { OpportunityListingPath } from "@/lib/opportunityListingQuery";
 import { buildPagePath } from "@/lib/pagination";
-import type { FeedResponse } from "@/lib/types";
 
 export const LANDING_LIMIT = 20;
 
@@ -24,10 +23,10 @@ export interface LandingConfig {
 export const JOBS_LANDING: LandingConfig = {
   title: "Jobs",
   description:
-    "Student-friendly jobs auto-discovered from public company career pages, " +
+    "Student-friendly jobs auto-discovered from public career pages and job boards, " +
     "with each listing linking back to the original source.",
   intro:
-    "Jobs, auto-discovered from public company career pages; " +
+    "Jobs, auto-discovered from public career pages and job boards; " +
     "Aspirova links out to the original source.",
   basePath: "/jobs",
   query: { category: "job" },
@@ -36,10 +35,10 @@ export const JOBS_LANDING: LandingConfig = {
 export const INTERNSHIPS_LANDING: LandingConfig = {
   title: "Internships",
   description:
-    "Student internships auto-discovered from public company career pages, " +
+    "Student internships auto-discovered from public career pages and job boards, " +
     "with each listing linking back to the original source.",
   intro:
-    "Student internships, auto-discovered from public company career pages; " +
+    "Student internships, auto-discovered from public career pages and job boards; " +
     "Aspirova links out to the original source.",
   basePath: "/internships",
   query: { category: "internship" },
@@ -48,10 +47,10 @@ export const INTERNSHIPS_LANDING: LandingConfig = {
 export const REMOTE_LANDING: LandingConfig = {
   title: "Remote opportunities",
   description:
-    "Remote opportunities auto-discovered from public company career pages, " +
+    "Remote opportunities auto-discovered from public career pages and job boards, " +
     "with each listing linking back to the original source.",
   intro:
-    "Remote opportunities, auto-discovered from public company career pages; " +
+    "Remote opportunities, auto-discovered from public career pages and job boards; " +
     "Aspirova links out to the original source.",
   basePath: "/remote",
   query: { remote: true },
@@ -100,11 +99,11 @@ export function parsePageSegment(value: string): number {
 export async function loadLandingPage(
   config: LandingConfig,
   page: number,
-): Promise<FeedResponse> {
-  return withBuildFallback(
+) {
+  return (await withBuildFallback(
     () => getFeed({ ...config.query, page, limit: LANDING_LIMIT }, LANDING_REVALIDATE),
-    () => ({ items: [], total: 0, page, limit: LANDING_LIMIT }),
-  );
+    data => data.items.length,
+  )).data;
 }
 
 // Out-of-range pages return HTTP 200 while rendering the not-found page. That is
@@ -123,7 +122,7 @@ export async function landingPageMetadata(
 ): Promise<Metadata> {
   const data = await loadLandingPage(config, page);
 
-  if (page > totalPagesFor(data.total)) {
+  if (data && page > totalPagesFor(data.total)) {
     return {
       title: "Page not found",
       robots: { index: false, follow: false },

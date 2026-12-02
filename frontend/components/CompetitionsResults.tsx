@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useSearchParams } from "next/navigation";
 import {
   CompetitionsActiveFilterChips,
@@ -10,6 +11,7 @@ import CompetitionsFilterBar from "@/components/CompetitionsFilterBar";
 import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { hasSavedSearchParams, savedSearchParamsFromQuery } from "@/lib/savedSearchParams";
 import FeedGrid from "@/components/FeedGrid";
+import ListingResultsState, { listingEmptyDescription } from "@/components/ListingResultsState";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,7 +27,7 @@ import { useListingResults } from "@/lib/listingResults";
 interface CompetitionsResultsProps {
   // The statically prerendered default view, reused whenever the visitor's query
   // string describes that same view - which is the point of this component.
-  initialData: FeedResultData;
+  initialData: FeedResultData | null;
 }
 
 function pageHref(searchParams: URLSearchParams, page: number): string {
@@ -47,28 +49,27 @@ export default function CompetitionsResults({ initialData }: CompetitionsResults
   // Results are held outside React, keyed by the query string - see
   // lib/listingResults.ts for why component state could not hold them on this
   // statically prerendered, useSearchParams-reading route.
-  const settled = useListingResults(
+  const { settled, retry } = useListingResults(
     "/competitions",
     queryKey,
     !request.canReusePrerendered,
     () => loadCompetitions(request),
+    initialData,
   );
 
-  const isLoading = !request.canReusePrerendered && !settled;
-  // On a failed fetch (`settled.data === null`) keep the prerendered listings
-  // rather than blanking the grid; the empty state would otherwise claim nothing
-  // matched when the real problem was a dead request.
+  const isLoading = !settled ? !request.canReusePrerendered : settled.status === "loading";
   const data = settled?.data ?? initialData;
 
+  if (!data) return <ListingFailure retry={retry} pending={settled?.status === "loading"} />;
   const totalPages = competitionsTotalPages(data.total);
 
   return (
     <FeedNavigationProvider>
-      <div className="mb-5 mt-10 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+      <div className="mb-5 mt-6 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4 sm:mt-8">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
           <p className="eyebrow">Open arena</p>
           <p className="tnum text-sm text-muted-foreground">
-            {opportunityCountLabel(data.total, data.open_total)}
+            {!isLoading && !settled?.error ? (opportunityCountLabel(data.total, data.open_total)) : (data.items.length ? "Previously loaded opportunities" : settled?.status === "failed" ? "Results unavailable" : "Loading opportunities")}
           </p>
         </div>
 
@@ -80,17 +81,36 @@ export default function CompetitionsResults({ initialData }: CompetitionsResults
 
       <CompetitionsActiveFilterChips facets={facets} />
 
-      <FeedGrid
-        items={isLoading ? [] : data.items}
-        cols={3}
+      {data.loadedAt && !settled?.error && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
+      <ListingResultsState
+        loadedAt={settled?.loadedAt ?? data.loadedAt}
+        loading={isLoading}
+        error={settled?.error ?? null}
+        retry={retry}
+        retrying={settled?.retrying ?? false}
+        hasItems={data.items.length > 0}
         skeletonCount={data.items.length || Math.min(COMPETITIONS_LIMIT, 9)}
-        emptyHref="/competitions"
-        emptyActionLabel="Clear filters"
-        emptyTitle="The next challenge is still being discovered."
-        emptyDescription="Check back soon as Aspirova indexes more competitions and hackathons."
-      />
+        cols={3}
+        competition
+      >
+        <FeedGrid
+          emptyQuery={query.toString()}
+          emptyFacets={facets}
+          items={data.items}
+          cols={3}
+          competitionSkeleton
+          skeletonCount={data.items.length || Math.min(COMPETITIONS_LIMIT, 9)}
+          emptyHref="/competitions"
+          emptyActionLabel="Clear filters"
+          emptyTitle="The next challenge is still being discovered."
+          emptyDescription={listingEmptyDescription(
+            query,
+            "Check back soon as Aspirova indexes more competitions and hackathons. Try a broader search or clear your filters.",
+          )}
+        />
+      </ListingResultsState>
 
-      {totalPages > 1 && (
+      {!isLoading && !settled?.error && totalPages > 1 && (
         <nav
           className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4"
           aria-label="Competitions pagination"

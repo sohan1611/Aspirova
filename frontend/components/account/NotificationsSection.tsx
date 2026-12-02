@@ -1,19 +1,32 @@
 "use client";
 
+import { AlarmClock, AlertCircle, Building2, CalendarRange, Eye, Lock, Mail, Newspaper, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { ConfirmDialog, EmptyState, Meter, SectionHeader, SettingsCard, StatusPill } from "@/components/account/primitives";
 import { Button } from "@/components/ui/button";
-import { getDreamCompanies, removeDreamCompany, updateAccount } from "@/lib/api";
-import type { AccountMe, DreamCompanyItem } from "@/lib/types";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import CompanyFavicon from "@/components/CompanyFavicon";
+import CompanyPicker from "@/components/CompanyPicker";
+import { ListingFailure } from "@/components/ListingFeedback";
+import { loadedList, failedList, type ListState } from "@/lib/listState";
+import DomainPicker from "@/components/DomainPicker";
+import { companyAlertLimitMessage, DigestPreviewRateLimitError, FollowLimitError, getDigestPreview, getDreamCompanies, removeDreamCompany, saveCompanyAlerts, updateAccount } from "@/lib/api";
+import { companyAlertSavedMessage, formatDomains } from "@/lib/roleSignalQuery";
+import { withNewTabLinks } from "@/lib/emailPreview";
+import { categoryCounts } from "@/lib/digest";
+import type { AccountMe, CompanyListItem, DigestPreview, DigestStatus, DreamCompanyItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { isNotificationEnabled, isNotificationLocked } from "@/lib/notificationPrefs";
 
 const NOTIFICATIONS = [
   {
@@ -23,15 +36,22 @@ const NOTIFICATIONS = [
   },
   {
     key: "instant_alerts",
-    label: "Instant alerts for followed companies",
+    label: "Alerts for followed companies",
     description: "Hear as soon as a company you follow publishes a relevant opportunity.",
   },
   {
     key: "daily_digest",
     label: "Daily digest",
-    description: "A concise daily roundup of new opportunities selected for you.",
+    description: "A concise daily roundup of new opportunities selected for you, plus updates to programmes you watch. In-app watch updates stay on when email is off.",
+  },
+  {
+    key: "closing_soon",
+    label: "Saved listings",
+    description: "Deadline reminders, early closures and safety warnings for listings you saved. Safety warnings also appear in-app when email is off.",
   },
 ] as const;
+
+const NOTIFICATION_ICONS = { weekly_report: CalendarRange, instant_alerts: Building2, daily_digest: Newspaper, closing_soon: AlarmClock };
 
 export default function NotificationsSection({
   account,
@@ -42,38 +62,6 @@ export default function NotificationsSection({
   accessToken: string;
   onAccountChange: (account: AccountMe) => void;
 }) {
-  const [followed, setFollowed] = useState<{
-    token: string | null; items: DreamCompanyItem[]; error: boolean;
-  }>({ token: null, items: [], error: false });
-  const [followRetry, setFollowRetry] = useState(0);
-  const [removingSlug, setRemovingSlug] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    getDreamCompanies(accessToken).then((items) => {
-      if (!cancelled) setFollowed({ token: accessToken, items, error: false });
-    }).catch(() => {
-      if (!cancelled) setFollowed({ token: accessToken, items: [], error: true });
-    });
-    return () => { cancelled = true; };
-  }, [accessToken, followRetry]);
-
-  async function handleUnfollow(slug: string) {
-    if (removingSlug) return;
-    setRemovingSlug(slug);
-    try {
-      await removeDreamCompany(slug, accessToken);
-      setFollowed((current) => current.token !== accessToken ? current : {
-        ...current, items: current.items.filter((item) => item.company.slug !== slug),
-      });
-      toast.success("Company unfollowed");
-    } catch {
-      toast.error("Couldn't unfollow this company. Please try again.");
-    } finally {
-      setRemovingSlug(null);
-    }
-  }
-
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   // Older/stale account payloads can omit these nested JSON objects. Keep the
   // settings UI usable while the next account refresh restores the full shape.
@@ -108,86 +96,358 @@ export default function NotificationsSection({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="font-serif text-2xl">Notifications</CardTitle>
-        <CardDescription>Choose which emails you receive.</CardDescription>
-      </CardHeader>
-      <CardContent className="divide-y divide-border">
-        {NOTIFICATIONS.map((notification) => {
-          const enabled = notificationPrefs[notification.key] !== false;
-          const includedWithPlan = planFeatures[notification.key] === true;
+    <section aria-labelledby="account-notifications-heading" className="grid gap-6">
+      <SectionHeader id="account-notifications-heading" eyebrow="Alerts" title="Notifications" description="Choose which emails you get, and which companies we watch for you." />
+      <SettingsCard icon={Mail} title="Email notifications" description="Every email has a one-click unsubscribe.">
+        <div className="divide-y divide-border">
+          {NOTIFICATIONS.map((notification) => {
+            const locked = isNotificationLocked(notification.key, account);
+            const enabled = isNotificationEnabled(notification.key, account);
+            const Icon = NOTIFICATION_ICONS[notification.key];
 
-          return (
-            <div
-              key={notification.key}
-              className="flex items-start justify-between gap-5 py-5 first:pt-0 last:pb-0"
-            >
-              <div className="min-w-0">
-                <p
-                  id={`${notification.key}-label`}
-                  className="font-medium text-foreground"
-                >
-                  {notification.label}
-                </p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {notification.description}
-                </p>
-                {!includedWithPlan && (
-                  <p className="mt-1.5 text-xs font-medium text-primary">
-                    Included with a paid plan
+            return (
+              <div key={notification.key} className="flex items-start gap-3 py-5 first:pt-0 last:pb-0 sm:gap-4">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <Icon className="size-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p id={`${notification.key}-label`} className="text-sm font-medium text-foreground">{notification.label}</p>
+                    {locked && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                        <StatusPill tone="primary">Paid plans</StatusPill>
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {notification.key === "instant_alerts"
+                      ? planFeatures.instant_alerts === true
+                        ? "Email as soon as we find a matching role at a company you follow."
+                        : "One email a day when a company you follow posts a matching role. Paid plans get it as soon as we find the role."
+                      : notification.description}
                   </p>
-                )}
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={enabled}
-                aria-labelledby={`${notification.key}-label`}
-                disabled={pendingKey !== null}
-                onClick={() => void handleToggle(notification.key)}
-                className={cn(
-                  "relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent transition-colors duration-200 ease-premium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-60",
-                  enabled ? "bg-primary" : "bg-muted-foreground/35",
-                )}
-              >
-                <span
-                  className={cn(
-                    "pointer-events-none block size-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-premium",
-                    enabled ? "translate-x-5" : "translate-x-0.5",
+                  {notification.key === "daily_digest" && !locked && (
+                    <DigestDetails accessToken={accessToken} status={account.digest_status ?? null} enabled={enabled} />
                   )}
+                  {locked && (
+                    <p className="mt-1.5 text-xs font-medium text-primary">
+                      Included with a paid plan ·{" "}
+                      <Link href="/pricing" className="inline-flex min-h-11 items-center underline underline-offset-4 sm:min-h-0">See plans</Link>
+                    </p>
+                  )}
+                </div>
+                <Switch
+                  className="mt-1"
+                  checked={enabled}
+                  onCheckedChange={() => { if (!locked) void handleToggle(notification.key); }}
+                  disabled={locked || pendingKey !== null}
+                  aria-labelledby={`${notification.key}-label`}
+                  aria-busy={pendingKey === notification.key || undefined}
                 />
-              </button>
-            </div>
-          );
-        })}
-        <div className="py-5">
-          <p className="font-medium text-foreground">Followed companies</p>
-          <p className="mt-1 text-sm text-muted-foreground">New roles from companies you follow can appear in your emails.</p>
-          {followed.token !== accessToken ? (
-            <p className="mt-3 text-sm text-muted-foreground">Loading followed companies…</p>
-          ) : followed.error ? (
-            <div className="mt-3 space-y-2">
-              <p role="alert" className="text-sm text-destructive">Couldn&apos;t load followed companies.</p>
-              <Button variant="outline" size="sm" onClick={() => setFollowRetry((value) => value + 1)}>Retry</Button>
-            </div>
-          ) : followed.items.length === 0 ? (
-            <p className="mt-3 text-sm text-muted-foreground">You aren&apos;t following any companies yet.</p>
-          ) : (
-            <ul className="mt-3 divide-y divide-border">
-              {followed.items.map(({ company }) => (
-                <li key={company.slug} className="flex items-center justify-between gap-3 py-3">
-                  <Link href={`/companies/${encodeURIComponent(company.slug)}`} className="text-sm underline underline-offset-4">{company.name}</Link>
-                  <Button type="button" variant="outline" size="sm" disabled={removingSlug !== null}
-                    onClick={() => void handleUnfollow(company.slug)}>
-                    {removingSlug === company.slug ? "Removing…" : "Remove"}
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
+              </div>
+            );
+          })}
         </div>
-      </CardContent>
-    </Card>
+      </SettingsCard>
+      <CompanyAlerts key={accessToken} accessToken={accessToken} alertsEnabled={notificationPrefs.instant_alerts !== false} limit={typeof planFeatures.dream_companies_limit === "number" ? planFeatures.dream_companies_limit : null} />
+    </section>
+  );
+}
+
+
+const DIGEST_TIME_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function digestStatusText(status: DigestStatus | null, enabled: boolean): string {
+  const lastSent = status?.last_sent_at ? new Date(status.last_sent_at) : null;
+  const breakdown = categoryCounts(status?.last_sent_counts_by_category ?? {});
+  const delivered = lastSent && !Number.isNaN(lastSent.getTime())
+    ? `Last sent ${DIGEST_TIME_FORMATTER.format(lastSent)} with ${plural(status?.last_sent_count ?? 0, "listing")}${breakdown ? ` (${breakdown})` : ""}.`
+    : null;
+  if (status?.last_attempt_failed) {
+    return `The latest digest could not be sent. ${enabled ? "It will be tried again at the next daily run. " : ""}${delivered ?? ""}`.trim();
+  }
+  if (delivered) return delivered;
+  return enabled ? "No digest has been sent to you yet." : "You are not receiving the daily digest.";
+}
+
+function DigestDetails({
+  accessToken,
+  status,
+  enabled,
+}: {
+  accessToken: string;
+  status: DigestStatus | null;
+  enabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState<DigestPreview | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error" | "limited">("idle");
+
+  async function showPreview() {
+    setOpen(true);
+    setState("loading");
+    try {
+      setPreview(await getDigestPreview(accessToken));
+      setState("idle");
+    } catch (error) {
+      setState(error instanceof DigestPreviewRateLimitError ? "limited" : "error");
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-1.5">
+      <p
+        className={cn("inline-flex items-start gap-1.5 text-xs", status?.last_attempt_failed ? "text-destructive-text" : status?.last_sent_at ? "text-success dark:text-foreground" : "text-muted-foreground")}
+        data-testid="digest-status"
+      >
+        <span aria-hidden="true" className={cn("mt-1 size-1.5 shrink-0 rounded-full", status?.last_attempt_failed ? "bg-destructive" : status?.last_sent_at ? "bg-success" : "bg-muted-foreground")} />
+        {digestStatusText(status, enabled)}
+      </p>
+      <div>
+        <Button type="button" variant="link" size="xs" className="-ml-1.5" onClick={() => void showPreview()}>
+          <Eye aria-hidden="true" />Preview your next digest
+        </Button>
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Your next digest</DialogTitle>
+            <DialogDescription>
+              What the email would contain if it went out now. Nothing is sent.
+            </DialogDescription>
+          </DialogHeader>
+          {state === "loading" ? (
+            <div role="status" className="space-y-4 py-6">
+              <span className="sr-only">Loading digest preview…</span>
+              <Skeleton className="mx-auto size-12 rounded-2xl" />
+              <Skeleton className="mx-auto h-5 w-1/2" />
+              <Skeleton className="h-[40dvh] w-full rounded-xl" />
+            </div>
+          ) : state === "limited" ? (
+            <EmptyState compact icon={AlarmClock} title="Too many previews in a minute." description="Try again shortly." />
+          ) : state === "error" ? (
+            <EmptyState compact tone="destructive" icon={AlertCircle} title="We couldn't load the preview." description="Try again in a minute." />
+          ) : preview?.html ? (
+            <iframe
+              title="Preview of your next daily digest"
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              srcDoc={withNewTabLinks(preview.html)}
+              className="h-[60dvh] w-full rounded-md border border-border bg-white"
+            />
+          ) : (
+            <EmptyState compact icon={Mail} title="Nothing new since your last digest yet." description="New listings appear here after the next crawl." />
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function CompanyAlerts({ accessToken, limit, alertsEnabled }: { accessToken: string; limit: number | null; alertsEnabled: boolean }) {
+  const domainsId = useId();
+  const editDomainsId = useId();
+  const [items, setItems] = useState<DreamCompanyItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [listingState, setListingState] = useState<ListState<DreamCompanyItem[]> | null>(null);
+  const error = listingState?.status === "failed";
+  const [retry, setRetry] = useState(0);
+  const [pickerVersion, setPickerVersion] = useState(0);
+  const [chosen, setChosen] = useState<CompanyListItem[]>([]);
+  const [roles, setRoles] = useState<string[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editRoles, setEditRoles] = useState<string[]>([]);
+  const [pending, setPending] = useState<string | null>(null);
+  const [limitMessage, setLimitMessage] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<DreamCompanyItem["company"] | null>(null);
+  const remaining = limit === null ? null : Math.max(0, limit - items.length);
+  const busy = pending !== null || loading || error;
+
+  useEffect(() => {
+    let cancelled = false;
+    getDreamCompanies(accessToken).then((companies) => {
+      if (!cancelled) { setItems(companies); setLoading(false); setListingState(loadedList(companies, companies.length)); }
+    }).catch(() => {
+      if (!cancelled) { setLoading(false); setListingState(previous => failedList(previous)); }
+    });
+    return () => { cancelled = true; };
+  }, [accessToken, retry]);
+
+  function refresh() {
+    setLoading(true);
+    setRetry((value) => value + 1);
+  }
+
+  function showError(error: unknown) {
+    if (error instanceof FollowLimitError) setLimitMessage(companyAlertLimitMessage(error));
+    else toast.error("Couldn't save company alerts. Please try again.");
+  }
+
+  async function create() {
+    if (busy || chosen.length === 0 || (remaining !== null && chosen.length > remaining)) return;
+    setPending("create");
+    setLimitMessage(null);
+    try {
+      await saveCompanyAlerts(chosen.map((company) => company.slug), roles, accessToken);
+      toast.success(companyAlertSavedMessage(roles, chosen.length === 1 ? chosen[0].name : `${chosen.length} companies`));
+      setChosen([]);
+      setPickerVersion((value) => value + 1);
+      setRoles([]);
+      refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function saveDomains(slug: string, name: string) {
+    if (busy) return;
+    setPending(`save:${slug}`);
+    setLimitMessage(null);
+    try {
+      await saveCompanyAlerts([slug], editRoles, accessToken);
+      setItems((current) => current.map((item) => item.company.slug === slug ? { ...item, roles: [...editRoles] } : item));
+      setEditing(null);
+      toast.success(companyAlertSavedMessage(editRoles, name));
+    } catch (error) {
+      showError(error);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function remove(slug: string) {
+    if (busy) return;
+    setPending(`remove:${slug}`);
+    setLimitMessage(null);
+    try {
+      await removeDreamCompany(slug, accessToken);
+      setItems((current) => current.filter((item) => item.company.slug !== slug));
+      if (editing === slug) setEditing(null);
+      toast.success("Company unfollowed");
+    } catch {
+      toast.error("Couldn't unfollow this company. Please try again.");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <SettingsCard
+      icon={Building2}
+      title="Company alerts"
+      description="Pick companies and domains. We email you the full details when one of them posts a matching role, skipping clearly senior ones like Senior, Staff and Director."
+      action={limit !== null && !loading && !error ? (
+        <div className="grid min-w-32 gap-2 text-xs text-muted-foreground">
+          <p className="tnum">{items.length} of {limit} companies</p>
+          <Meter value={Math.min(items.length, limit)} max={limit} label="Followed companies" valueText={`${items.length} of ${limit} companies`} tone={items.length >= limit ? "warning" : "primary"} />
+          {items.length >= limit && <Link href="/pricing" className="inline-flex min-h-11 items-center font-medium text-primary underline underline-offset-4 sm:min-h-0">See plans</Link>}
+        </div>
+      ) : undefined}
+    >
+      {!alertsEnabled && (
+        <div className="mb-4 flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 p-4 text-sm">
+          <TriangleAlert className="mt-0.5 size-5 shrink-0 text-warning-foreground dark:text-warning" aria-hidden="true" />
+          <p>Alerts are turned off above, so these won&apos;t email you until you turn them back on.</p>
+        </div>
+      )}
+      {limit !== null && !loading && !error && items.length > limit && (
+        <p className="mb-4 text-sm text-muted-foreground">Your plan includes alerts for {limit} {limit === 1 ? "company" : "companies"}. We use the ones you followed first.</p>
+      )}
+      <div className="min-w-0 rounded-xl border border-border bg-muted/30 p-4 sm:p-5">
+        <p className="eyebrow mb-4">New alert</p>
+        <form className="min-w-0 space-y-4" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+          <CompanyPicker key={pickerVersion} value={chosen} onChange={setChosen} followingSlugs={items.map((item) => item.company.slug)} maxSelectable={remaining} disabled={busy} />
+          <p id={domainsId} className="text-sm font-medium">Domains</p>
+          <DomainPicker aria-labelledby={domainsId} value={roles} onChange={setRoles} disabled={busy} />
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" disabled={busy || chosen.length === 0 || (remaining !== null && chosen.length > remaining)}>
+              <Plus aria-hidden="true" />
+              {pending === "create" ? "Creating…" : chosen.length > 1 ? `Create ${chosen.length} alerts` : "Create alert"}
+            </Button>
+            {chosen.length === 0 && <p className="text-xs text-muted-foreground">Pick at least one company to create an alert.</p>}
+          </div>
+        </form>
+      </div>
+      {limitMessage && <p role="alert" className="mt-3 text-sm text-muted-foreground">{limitMessage}{" "}<Link href="/pricing" className="inline-flex min-h-11 items-center underline underline-offset-4 sm:min-h-0">See plans</Link></p>}
+      {error && <ListingFailure retry={refresh} loadedAt={items.length ? listingState?.loadedAt : null} pending={loading} />}
+      {loading && items.length === 0 ? (
+        <div role="status" className="mt-4 divide-y divide-border">
+          <span className="sr-only">Loading followed companies…</span>
+          {[0, 1].map((index) => (
+            <div key={index} aria-hidden="true" className="flex items-center gap-3 py-4">
+              <Skeleton className="size-8 shrink-0 rounded-full" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/5" />
+                <Skeleton className="h-3 w-3/5" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : error && items.length === 0 ? null : items.length === 0 ? (
+
+        <EmptyState compact icon={Building2} title="No companies yet" description="Search above to follow your first company." />
+      ) : (
+        <ul className="mt-4 divide-y divide-border">
+          {items.map(({ company, roles: savedRoles }) => (
+            <li key={company.slug} className="min-w-0 space-y-3 py-4 last:pb-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <CompanyFavicon company={company} size={32} />
+                <div className="min-w-0 flex-1 basis-32">
+                  <Link href={`/companies/${encodeURIComponent(company.slug)}`} className="inline-flex min-h-11 items-center break-words text-sm font-medium hover:underline sm:min-h-0 [overflow-wrap:anywhere]">{company.name}</Link>
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                    {savedRoles.length === 0 ? <span>{formatDomains(savedRoles)}</span> : savedRoles.map((role) => (
+                      <span key={role} className="rounded-full border border-border bg-muted/50 px-2 py-0.5">{formatDomains([role])}</span>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => {
+                    setEditing(company.slug); setEditRoles([...savedRoles]); setLimitMessage(null);
+                  }}><Pencil aria-hidden="true" />Edit domains</Button>
+                  <Button type="button" variant="destructive-ghost" size="icon-sm" aria-label={`Unfollow ${company.name}`} disabled={busy} onClick={() => setRemoveTarget(company)}>
+                    <X aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+              {editing === company.slug && (
+                <div className="animate-rise space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+                  <p id={editDomainsId} className="text-sm font-medium">Domains</p>
+                  <DomainPicker aria-labelledby={editDomainsId} value={editRoles} onChange={setEditRoles} disabled={busy} />
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" disabled={busy} onClick={() => void saveDomains(company.slug, company.name)}>{pending === `save:${company.slug}` ? "Saving…" : "Save"}</Button>
+                    <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ConfirmDialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => { if (!open) setRemoveTarget(null); }}
+        title={`Unfollow ${removeTarget?.name ?? ""}?`}
+        description={`You'll stop getting alerts when ${removeTarget?.name ?? ""} posts a matching role. You can follow it again anytime.`}
+        confirmLabel="Unfollow"
+        pendingLabel="Removing…"
+        pending={pending === `remove:${removeTarget?.slug}`}
+        onConfirm={async () => {
+          if (!removeTarget) return;
+          await remove(removeTarget.slug);
+          setRemoveTarget(null);
+        }}
+      />
+    </SettingsCard>
   );
 }

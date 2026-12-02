@@ -1,7 +1,9 @@
+import { ELIGIBILITY_FILTER_KEYS, parseEligibilityParams } from "@/lib/eligibility";
 import { type FeedParams, getFeed, searchOpportunities } from "@/lib/api";
 import { parseRoleSignalParams, ROLE_FILTER_KEYS } from "@/lib/roleSignalQuery";
 import { buildPagePath } from "@/lib/pagination";
-import type { FacetOption } from "@/lib/types";
+import { parseSortParams, type UiSort } from "@/lib/sortParams";
+import type { CountedFilterOption as FacetOption } from "@/components/CountedFilterControls";
 
 export const OPPORTUNITY_LISTING_LIMIT = 20;
 export const INDIA_COUNTRY_CODE = "IN";
@@ -12,7 +14,7 @@ export type OpportunityListingPath =
   | "/remote"
   | "/scholarships"
   | "/competitions";
-export type OpportunityListingSort = "student" | "recent" | "deadline";
+export type OpportunityListingSort = "student" | "recent" | "deadline" | "pay";
 export type OpportunityListingLocation = "all" | "india" | "abroad" | "remote";
 
 export interface OpportunityListingRequest {
@@ -20,6 +22,9 @@ export interface OpportunityListingRequest {
   page: number;
   limit: number;
   sort: OpportunityListingSort;
+  uiSort: UiSort;
+  forStudents: boolean;
+  students?: boolean;
   filters: FeedParams;
   prefer_country?: string;
   canReusePrerendered: boolean;
@@ -55,10 +60,12 @@ export const OPPORTUNITY_SOURCE_OPTIONS = [
 
 export const OPPORTUNITY_EXPERIENCE_OPTIONS = [
   { value: "early", label: "Early career" },
+  { value: "new_grad", label: "New grad roles" },
 ] as const;
 
 const FILTER_PARAM_KEYS = [
   ...ROLE_FILTER_KEYS,
+  ...ELIGIBILITY_FILTER_KEYS,
   "q",
   "scope",
   "country",
@@ -86,17 +93,6 @@ export function parseRepeatedParam(sp: URLSearchParams, key: string): string[] {
 
 function parsePage(value: string | null, fallback: number): number {
   return Math.max(1, Number(value ?? String(fallback)) || fallback);
-}
-
-function parseSort(
-  value: string | null,
-  defaultSort: OpportunityListingSort,
-): OpportunityListingSort {
-  if (value === "student" || value === "recent" || value === "deadline") {
-    return value;
-  }
-
-  return defaultSort;
 }
 
 function parseScope(value: string | null): FeedParams["scope"] | undefined {
@@ -127,7 +123,7 @@ function parseSource(value: string | null): FeedParams["source"] | undefined {
 }
 
 function parseExperience(value: string | null): FeedParams["experience"] | undefined {
-  return value === "early" ? "early" : undefined;
+  return value === "early" || value === "new_grad" ? value : undefined;
 }
 
 function hasRawValue(sp: URLSearchParams, key: string): boolean {
@@ -149,7 +145,7 @@ function hasActiveFilterParam(sp: URLSearchParams, baseQuery: FeedParams): boole
     hasRawValue(sp, "company") ||
     hasRawValue(sp, "source") ||
     hasRawValue(sp, "experience") ||
-    ROLE_FILTER_KEYS.some((key) => hasRawValue(sp, key))
+    [...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS].some((key) => hasRawValue(sp, key))
   );
 }
 
@@ -196,6 +192,8 @@ export function clearOpportunityListingFilters(params: URLSearchParams) {
     params.delete(key);
   }
   params.delete("remote_abroad");
+  params.delete("sort");
+  params.delete("students");
 }
 
 export function opportunityListingHref(
@@ -211,9 +209,12 @@ export function parseOpportunityListingRequest(
   options: OpportunityListingParseOptions,
 ): OpportunityListingRequest {
   const q = normalizeSearch(sp.get("q"));
-  const sort = parseSort(sp.get("sort"), options.defaultSort);
+  const sortState = parseSortParams(sp);
+  const { sort, forStudents } = sortState;
   const hasActiveFilters = hasActiveFilterParam(sp, options.baseQuery);
-  const hasActiveClientParams = Boolean(q || hasActiveFilters || sort !== options.defaultSort);
+  const hasActiveClientParams = Boolean(
+    q || hasActiveFilters || sort !== options.defaultSort || !forStudents,
+  );
   const page = parsePage(
     sp.get("page"),
     hasActiveClientParams ? 1 : options.initialPage,
@@ -225,7 +226,7 @@ export function parseOpportunityListingRequest(
   const source = parseSource(sp.get("source"));
   const experience = parseExperience(sp.get("experience"));
 
-  const filters: FeedParams = { ...options.baseQuery, ...parseRoleSignalParams(sp) };
+  const filters: FeedParams = { ...options.baseQuery, ...parseRoleSignalParams(sp), ...parseEligibilityParams(sp) };
   if (scope) filters.scope = scope;
   if (country) filters.country = country;
   if (remote !== undefined) filters.remote = remote;
@@ -237,18 +238,20 @@ export function parseOpportunityListingRequest(
     !q &&
     !hasActiveFilters &&
     sort === options.defaultSort &&
+    forStudents &&
     page === options.initialPage;
   const usesServerPagination =
     !q &&
     !hasActiveFilters &&
     sort === options.defaultSort &&
+    forStudents &&
     !sp.has("page");
 
   return {
     q,
     page,
     limit: options.limit,
-    sort,
+    ...sortState,
     filters,
     canReusePrerendered,
     usesServerPagination,
@@ -262,7 +265,7 @@ export function loadOpportunityListingData(
   if (request.q) {
     return searchOpportunities(
       request.q,
-      { ...request.filters, sort: request.sort },
+      { ...request.filters, sort: request.sort, students: request.students },
       request.page,
       request.limit,
     );
@@ -273,6 +276,7 @@ export function loadOpportunityListingData(
       ...request.filters,
       prefer_country: request.prefer_country ?? request.filters.prefer_country,
       sort: request.sort,
+      students: request.students,
       page: request.page,
       limit: request.limit,
     },
@@ -334,17 +338,13 @@ export function defaultOpportunityListingLocationOptions(
   return locationDefinitions(baseQuery).map((option) => ({
     value: option.value,
     label: option.label,
-    count: 0,
+    count: undefined,
   }));
 }
 
 async function totalFor(baseQuery: FeedParams, filters: FeedParams): Promise<number> {
-  try {
-    const data = await getFeed({ ...baseQuery, ...filters, page: 1, limit: 1 });
-    return data.total;
-  } catch {
-    return 0;
-  }
+  const data = await getFeed({ ...baseQuery, ...filters, page: 1, limit: 1 });
+  return data.total;
 }
 
 export async function loadOpportunityListingControlCounts(

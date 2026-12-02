@@ -35,6 +35,8 @@ def company(db_session: Session, monkeypatch) -> models.Company:
     company = models.Company(slug=f"telegram-company-{suffix}", name="Example & Company")
     db_session.add(company)
     db_session.flush()
+    # These tests rank rows of a single company; the per-company limit has its own test.
+    monkeypatch.setattr(telegram, "MAX_PER_COMPANY", 100)
     original_query = telegram._candidate_query
     monkeypatch.setattr(
         telegram,
@@ -53,7 +55,8 @@ def _opportunity(
     age: int = 1,
     **overrides,
 ) -> models.Opportunity:
-    seen_at = datetime.now(timezone.utc) - timedelta(days=age)
+    verified_at = datetime.now(timezone.utc)
+    seen_at = verified_at - timedelta(days=age)
     values = {
         "slug": f"telegram-{uuid.uuid4().hex}",
         "company_id": company.id,
@@ -65,7 +68,8 @@ def _opportunity(
         "apply_url": "https://example.com/apply",
         "first_seen_at": seen_at,
         "posted_at": seen_at,
-        "last_seen_at": seen_at,
+        # Posting and discovery age can differ from the latest crawl confirmation.
+        "last_seen_at": verified_at,
     }
     values.update(overrides)
     opportunity = models.Opportunity(**values)
@@ -92,6 +96,29 @@ def test_internships_paid_first_then_newest(db_session: Session, company):
         older_paid.id,
         unknown.id,
     ]
+
+
+def test_internships_stating_an_amount_come_before_paid_without_one(db_session: Session, company):
+    newer_paid = _opportunity(db_session, company, age=1, meta={"compensation": {"paid": True}})
+    older_amount = _opportunity(
+        db_session,
+        company,
+        age=3,
+        meta={"compensation": {"min": 10000, "max": 10000, "currency": "INR", "period": "month"}},
+    )
+    assert [row.id for row in telegram.select_candidates(db_session)] == [
+        older_amount.id,
+        newer_paid.id,
+    ]
+
+
+def test_limit_per_company_keeps_ranking_and_skips_repeats():
+    # Real sample: 3 of 5 internships came from one company, with identical pay and deadline.
+    rows = [
+        SimpleNamespace(id=index, company_id=company_id)
+        for index, company_id in enumerate([1, 1, 2, None, None, 1, 3, 4])
+    ]
+    assert [row.id for row in telegram._limit_per_company(rows, 5)] == [0, 2, 3, 4, 6]
 
 
 def test_competitions_prize_then_deadline_nulls_last(db_session: Session, company):
@@ -158,6 +185,18 @@ def test_excludes_ineligible_and_old_listings(db_session: Session, company):
         remote.id,
         blank_remote.id,
     }
+
+
+def test_excludes_verification_stale_listings(db_session: Session, company):
+    _opportunity(
+        db_session,
+        company,
+        age=8,
+        primary_source="greenhouse",
+        last_seen_at=datetime.now(timezone.utc) - timedelta(days=8),
+    )
+    fresh = _opportunity(db_session, company, age=8, primary_source="greenhouse")
+    assert [row.id for row in telegram.select_candidates(db_session)] == [fresh.id]
 
 
 def test_category_limits(db_session: Session, company):

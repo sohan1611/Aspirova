@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,9 +28,15 @@ class Settings(BaseSettings):
     indexing_daily_budget: int = 190
     telegram_bot_token: str = ""
     telegram_channel_id: str = ""
+    # Early closures catalogue-wide within 24 hours either side of a listing's closure.
+    saved_closure_notice_breaker: int = 1500
     # Where the API itself is reachable. Needed for one-click unsubscribe, whose
     # URL Gmail POSTs to directly - that endpoint is on the API, not the site.
     api_base_url: str = "https://aspirova-api.onrender.com"
+    # Founder scripts load these from backend/.env; Actions supplies the same
+    # values through its existing environment secrets.
+    revalidate_url: str = ""
+    revalidate_secret: str = ""
     # Signs unsubscribe tokens. GitHub Actions and Render must use the same
     # value; DATABASE_URL is only a warned compatibility fallback because URL
     # differences and database migrations invalidate every outstanding link.
@@ -68,6 +75,7 @@ class Settings(BaseSettings):
     rate_limit_user_bookmark_write_per_minute: int = 30
     rate_limit_user_dream_company_write_per_minute: int = 30
     rate_limit_user_saved_search_write_per_minute: int = 20
+    rate_limit_user_programme_watch_write_per_minute: int = 30
     rate_limit_user_copilot_per_day: int = 20
     rate_limit_ip_waitlist_per_minute: int = 5
     rate_limit_ip_report_per_minute: int = 5
@@ -78,6 +86,12 @@ class Settings(BaseSettings):
     long_cache_ttl_seconds: int = 21600
     stats_cache_ttl_seconds: int = 900
     copilot_cache_ttl_seconds: int = 3600
+
+    # L2 (Upstash) for the public read cache is off by default: the service
+    # runs one instance and L1 has the same visibility. Turn it on with
+    # READ_CACHE_L2_ENABLED=true only for a multi-instance deployment, and
+    # re-check Upstash's monthly quota first.
+    read_cache_l2_enabled: bool = False
 
     # In-process (L1) read cache. Render runs ONE instance with no
     # autoscaling, so a process-local entry is as visible as a shared Redis
@@ -98,6 +112,12 @@ class Settings(BaseSettings):
     backup_s3_access_key_id: str = ""
     backup_s3_secret_access_key: str = ""
     backup_s3_bucket: str = ""
+    # Independent logo bucket and public base URL.
+    logo_s3_endpoint_url: str = ""
+    logo_s3_access_key_id: str = ""
+    logo_s3_secret_access_key: str = ""
+    logo_s3_bucket: str = ""
+    logo_public_base_url: str = ""
     # Supabase session-pooler URL used only by the nightly Auth backup.
     supabase_db_url: str = ""
 
@@ -117,6 +137,13 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     resend_from_email: str = ""
     resend_from_name: str = "Aspirova"
+    # Free-plan application cap; leave headroom for external Auth SMTP.
+    email_daily_budget: int = Field(default=85, ge=0)
+    email_digest_reserve: int = Field(default=10, ge=0)
+    email_max_attempts: int = Field(default=6, ge=1)
+    email_lease_seconds: int = Field(default=300, ge=60)
+    resend_webhook_secret: str = ""
+    delivery_admin_token: str = ""
 
     # Pricing-page waitlist (Doc handoffs/PHASE-2.5-HANDOFF.md sec 3.7) -
     # the honest Razorpay dummy: no checkout, just a founder notification

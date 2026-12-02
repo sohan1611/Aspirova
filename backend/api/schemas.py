@@ -2,12 +2,19 @@
 responses - the canonical opportunity page links to the real source, never
 mirrors it (Doc 01 sec 7 R1, Doc 04 sec 10)."""
 
-from datetime import datetime
+import re
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
+from api.filters import ROLE_TERMS
 from core import models
+from core.freshness import is_stale as freshness_is_stale, last_verified, cadence, freshness_reason
+from core.destination import DestinationKind, classify_destination
+from core.listing_safety import safety_flag
+from core.listing_corrections import public_corrections, public_listing_meta
+from core.role_level import RoleLevel, RoleLevelSource, classify_role_level
 
 
 class CompanySummary(BaseModel):
@@ -36,6 +43,19 @@ class SitemapCompany(BaseModel):
     slug: str
 
 
+class ListingSafety(BaseModel):
+    kind: Literal["scam", "recalled"]
+    note: str
+    source_url: str | None = None
+    flagged_at: datetime
+
+
+class RoleLevelSchema(BaseModel):
+    level: RoleLevel
+    evidence: str | bool | None
+    source: RoleLevelSource
+
+
 class OpportunityListItem(BaseModel):
     slug: str
     title: str
@@ -53,6 +73,15 @@ class OpportunityListItem(BaseModel):
     is_hidden: bool
     summary: str | None = None
     meta: dict | None = None
+    safety: ListingSafety | None = None
+    status: str = "active"
+    eligibility: dict | None = None
+    destination_facts: dict | None = None
+    last_verified_at: datetime | None = None
+    freshness: Literal["fresh", "stale"] | None = None
+    freshness_reason: Literal["age", "verification"] | None = None
+    stale_after_hours: int | None = None
+    role_level: RoleLevelSchema
 
     @field_validator("location")
     @classmethod
@@ -90,7 +119,18 @@ class OpportunityListItem(BaseModel):
             last_seen_at=o.last_seen_at,
             is_hidden=o.is_hidden,
             summary=o.summary,
-            meta=o.meta,
+            meta=public_listing_meta(o.meta),
+            safety=safety_flag(o),
+            status=o.status or "active",
+            eligibility=o.eligibility_facts,
+            destination_facts=o.destination_facts,
+            last_verified_at=last_verified(o),
+            freshness="stale" if freshness_is_stale(o) else "fresh",
+            freshness_reason=freshness_reason(o),
+            stale_after_hours=cadence(o.primary_source).stale_hours,
+            role_level=RoleLevelSchema.model_validate(
+                classify_role_level(o.title, o.category, o.meta, o.slug)
+            ),
         )
 
 
@@ -121,6 +161,7 @@ class ProgrammeListItem(BaseModel):
     slug: str
     name: str
     organiser: str
+    company: CompanySummary | None = None
     category: str
     country: str | None
     url: str
@@ -142,6 +183,7 @@ class ProgrammeListItem(BaseModel):
             slug=programme.slug,
             name=programme.name,
             organiser=programme.organiser,
+            company=CompanySummary.model_validate(programme.company) if programme.company else None,
             category=programme.category,
             country=programme.country,
             url=programme.url,
@@ -176,13 +218,41 @@ class ProgrammeDetail(ProgrammeListItem):
         )
 
 
+class ApplyDestinationSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    kind: DestinationKind
+    host: str | None
+    label: str | None
+
+
 class SavedOpportunityItem(OpportunityListItem):
     bookmark_status: str
+    note: str | None
+    status_date: date | None
+    status_changed_at: datetime | None
+    apply_url: str
+    destination: ApplyDestinationSchema
 
     @classmethod
-    def from_models(cls, opportunity: "models.Opportunity", status: str) -> "SavedOpportunityItem":
+    def from_models(
+        cls, opportunity: "models.Opportunity", bookmark: "models.Bookmark"
+    ) -> "SavedOpportunityItem":
         base = OpportunityListItem.from_model(opportunity)
-        return cls(**base.model_dump(), bookmark_status=status)
+        return cls(
+            **base.model_dump(),
+            bookmark_status=bookmark.status,
+            note=bookmark.note,
+            status_date=bookmark.status_date,
+            status_changed_at=bookmark.status_changed_at,
+            apply_url=opportunity.apply_url,
+            destination=ApplyDestinationSchema.model_validate(
+                classify_destination(
+                    opportunity.apply_url,
+                    opportunity.company.domain if opportunity.company else None,
+                )
+            ),
+        )
 
 
 class NotificationItem(BaseModel):
@@ -191,6 +261,7 @@ class NotificationItem(BaseModel):
     title: str
     body: str
     opportunity_slug: str | None
+    programme_slug: str | None = None
     opportunity_title: str | None
     company_name: str | None
     created_at: datetime
@@ -203,7 +274,40 @@ class NotificationsResponse(BaseModel):
 
 
 class BookmarkStatusUpdate(BaseModel):
-    status: Literal["saved", "applied", "interviewing", "offer", "archived"]
+    model_config = ConfigDict(extra="forbid")
+
+    status: (
+        Literal[
+            "saved",
+            "planned",
+            "applied",
+            "assessment",
+            "interviewing",
+            "offer",
+            "rejected",
+            "archived",
+        ]
+        | None
+    ) = None
+    note: str | None = Field(default=None, max_length=1000)
+    status_date: date | None = None
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _status_not_null(cls, value: object) -> object:
+        # Omission leaves the current stage alone; an explicit null is not a stage.
+        if value is None:
+            raise ValueError("status cannot be null")
+        return value
+
+    @field_validator("status_date", mode="before")
+    @classmethod
+    def _calendar_date(cls, value: object) -> date | None:
+        if value is None or (isinstance(value, date) and not isinstance(value, datetime)):
+            return value
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("status_date must be a calendar date (YYYY-MM-DD)")
+        return date.fromisoformat(value)
 
 
 class SavedSearchParams(BaseModel):
@@ -217,6 +321,13 @@ class SavedSearchParams(BaseModel):
     country: str | None = None
     source: str | None = None
     experience: str | None = None
+    grad_year: int | None = Field(default=None, ge=2015, le=2035)
+    stage: (
+        list[Literal["school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"]]
+        | None
+    ) = None
+    eligibility_stated: bool | None = None
+    visa: Literal["needs"] | None = None
     location: list[Annotated[str, Field(max_length=80)]] | None = Field(default=None, max_length=5)
     role: str | None = None
     paid: bool | None = None
@@ -252,8 +363,12 @@ class SavedSearchItem(BaseModel):
         return params.model_dump(exclude_none=True)
 
 
-class SavedSearchAlertsUpdate(BaseModel):
-    alerts_enabled: bool
+class SavedSearchUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=80)
+    params: SavedSearchParams | None = None
+    alerts_enabled: bool | None = None
 
 
 class ResumeUploadRequest(BaseModel):
@@ -318,7 +433,15 @@ class ReopenEstimateSchema(BaseModel):
     note: str
 
 
+class ListingCorrection(BaseModel):
+    at: datetime
+    field: str
+    summary: str
+
+
 class OpportunityDetail(OpportunityListItem):
+    corrections: list[ListingCorrection] = []
+    destination: ApplyDestinationSchema
     description_raw: str
     apply_url: str
     skills: list[str] = []
@@ -351,23 +474,53 @@ class OpportunityDetail(OpportunityListItem):
             posted_at=o.posted_at,
             last_seen_at=o.last_seen_at,
             is_hidden=o.is_hidden,
-            meta=o.meta,
+            meta=public_listing_meta(o.meta),
+            safety=safety_flag(o),
+            status=o.status or "active",
+            eligibility=o.eligibility_facts,
+            destination_facts=o.destination_facts,
+            last_verified_at=last_verified(o),
+            freshness="stale" if freshness_is_stale(o) else "fresh",
+            freshness_reason=freshness_reason(o),
+            stale_after_hours=cadence(o.primary_source).stale_hours,
+            role_level=RoleLevelSchema.model_validate(
+                classify_role_level(o.title, o.category, o.meta, o.slug)
+            ),
             description_raw=o.description_raw or "",
             summary=o.summary,
             apply_url=o.apply_url,
+            destination=ApplyDestinationSchema.model_validate(
+                classify_destination(o.apply_url, o.company.domain if o.company else None)
+            ),
             skills=list(o.skills or []),
             reopen_estimate=reopen_estimate,
             is_stale=is_stale,
             first_seen_at=o.first_seen_at,
+            corrections=public_corrections(o.meta),
         )
 
 
 class DreamCompanyItem(BaseModel):
     company: CompanySummary
+    roles: list[str]
 
     @classmethod
-    def from_company(cls, company: "models.Company") -> "DreamCompanyItem":
-        return cls(company=CompanySummary.model_validate(company))
+    def from_models(
+        cls, company: "models.Company", follow: "models.DreamCompany"
+    ) -> "DreamCompanyItem":
+        return cls(company=CompanySummary.model_validate(company), roles=list(follow.roles or []))
+
+
+class DreamCompaniesUpdate(BaseModel):
+    company_slugs: list[str] = Field(min_length=1, max_length=20)
+    roles: list[str] = Field(max_length=12)
+
+    @field_validator("roles")
+    @classmethod
+    def validate_roles(cls, values: list[str]) -> list[str]:
+        if any(value not in ROLE_TERMS for value in values):
+            raise ValueError("roles must be keys of ROLE_TERMS")
+        return sorted(set(values))
 
 
 class FeedResponse(BaseModel):
@@ -458,6 +611,25 @@ class PlanState(BaseModel):
     cancel_at_period_end: bool = False
 
 
+class DigestStatus(BaseModel):
+    """The reader's latest daily digest outcome (spec N-05)."""
+
+    last_sent_at: datetime | None
+    last_sent_count: int
+    last_attempt_failed: bool
+    last_sent_counts_by_category: dict[str, int] = Field(default_factory=dict)
+
+
+class DigestPreview(BaseModel):
+    """What the reader's next digest would contain if it went out now."""
+
+    subject: str | None
+    html: str | None
+    listing_count: int
+    hackathon_count: int
+    window_start: datetime
+
+
 class AccountMe(BaseModel):
     email: str | None
     display_name: str | None
@@ -471,6 +643,7 @@ class AccountMe(BaseModel):
     exposure: dict | None
     resume: dict | None = None
     plan: PlanState
+    digest_status: DigestStatus | None = None
 
 
 class AccountUpdate(BaseModel):
@@ -530,11 +703,19 @@ class AccountUpdate(BaseModel):
         elif stream is not None:
             stream = None
 
-        return {
+        profile: dict[str, object] = {
             "stream": stream,
             "divisions": cls._normalize_field_profile_keys(value.get("divisions")),
             "interests": cls._normalize_field_profile_keys(value.get("interests")),
         }
+        # The browsing country (spec A-09), kept only when the client sent the
+        # key: update_account_me carries the stored country forward when it is
+        # absent, so an older client saving interests cannot erase it.
+        if "country" in value:
+            country = value.get("country")
+            country = country.strip().upper() if isinstance(country, str) else ""
+            profile["country"] = country if re.fullmatch(r"[A-Z]{2}", country) else None
+        return profile
 
     @staticmethod
     def _normalize_field_profile_keys(value: object) -> list[str]:
@@ -631,3 +812,17 @@ class BugReportRequest(BaseModel):
 
 class BugReportResponse(BaseModel):
     ok: bool = True
+    reference: str
+
+
+class ReportStatusResponse(BaseModel):
+    reference: str
+    category: str
+    status: str
+    created_at: datetime
+    triaged_at: datetime | None
+    resolved_at: datetime | None
+    resolution: str | None
+    resolution_note: str | None
+    listing_slug: str | None
+    listing_title: str | None

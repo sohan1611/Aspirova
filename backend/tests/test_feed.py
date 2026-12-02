@@ -1,15 +1,131 @@
 import uuid
+import inspect
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
-from api import middleware
+from api import feed, middleware, trending
 from api.deps import get_db
-from api.filters import STALE_AFTER_DAYS
+from api.filters import ROLE_TERMS, STALE_AFTER_DAYS, role_match_expression
 from api.main import app
 from core import models
+from tests.landing_reference import legacy_landing_feed_rows
+
+
+@pytest.fixture
+def landing_parity_rows(db_session, monkeypatch):
+    """Ties, skewed companies/sources, legacy ranks and real visibility filters."""
+    suffix = uuid.uuid4().hex
+    now = datetime.now(UTC)
+    companies = [
+        models.Company(
+            slug=f"parity-co-{suffix}-{i}",
+            name=f"Parity {i}",
+            logo_url=f"https://example.org/{i}.png" if i % 5 < 3 else None,
+            prestige_rank=i if i % 3 == 0 else None,
+            global_rank=i if i % 7 == 0 else None,
+        )
+        for i in range(20)
+    ]
+    rows = []
+    for i in range(240):
+        row = models.Opportunity(
+            slug=f"parity-{suffix}-{i}",
+            title=["Software Intern", "Senior Engineer", "Graduate Analyst", "Staff Accountant"][
+                i % 4
+            ],
+            category="internship" if i % 4 == 0 else "job",
+            company=companies[0 if i % 3 == 0 else i % 20] if i % 17 else None,
+            primary_source=["greenhouse", "lever", "unstop", None][i % 4],
+            country=["IN", "US", None][i % 3],
+            is_remote=i % 2 == 0,
+            apply_url=f"https://example.org/{i}",
+            status="closed" if i % 19 == 0 else "active",
+            first_seen_at=now - timedelta(days=400 if i % 23 == 0 else 2),
+            last_seen_at=now - timedelta(hours=i % 7),
+            closed_at=now - timedelta(days=1) if i % 29 == 0 else None,
+            deadline=now - timedelta(days=1) if i % 31 == 0 else None,
+            is_hidden=i % 37 == 0,
+            meta={
+                "eligible_experienced_only": i % 41 == 0,
+                "eligibility": ["School Students"] if i % 43 == 0 else ["Undergraduate"],
+            },
+            eligibility_facts=(
+                None
+                if i % 3 == 0
+                else {
+                    "grad_years": {"value": [2026 + i % 3]},
+                    "stages": {"value": ["undergraduate" if i % 2 else "postgraduate"]},
+                    "remote_regions": {"value": ["IN", "APAC"] if i % 2 else ["US"]},
+                    "visa_sponsorship": {"value": i % 2 == 0},
+                }
+            ),
+        )
+        rows.append(row)
+    db_session.add_all(rows)
+    db_session.flush()
+    db_session.execute(
+        update(models.Opportunity)
+        .where(models.Opportunity.id.in_([row.id for row in rows[::3]]))
+        .values(role_rank=None)
+    )
+    original = feed.exclude_stale_opportunities
+    monkeypatch.setattr(
+        feed,
+        "exclude_stale_opportunities",
+        lambda: and_(original(), models.Opportunity.id.in_([row.id for row in rows])),
+    )
+    return rows
+
+
+@pytest.mark.parametrize("limit", [1, 5, 24, 100])
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"prefer_country": "IN"},
+        {"students": True},
+        {"students": False},
+        {"kind": "roles"},
+        {"scope": "domestic", "country": "IN", "remote_abroad": True},
+        {"remote": True},
+        {"grad_year": 2027, "stage": ["undergraduate"]},
+        {"grad_year": 2027, "stage": ["undergraduate"], "eligibility_stated": True},
+        {"visa": "needs", "country": "IN"},
+    ],
+)
+def test_landing_old_new_query_parity(db_session, monkeypatch, landing_parity_rows, params, limit):
+    defaults = {
+        key: parameter.default.default
+        for key, parameter in inspect.signature(feed.get_feed).parameters.items()
+        if key != "db"
+    }
+    kwargs = {**defaults, "prefer_logos": True, "limit": limit, **params, "db": db_session}
+    actual = feed.get_feed(**kwargs)
+    monkeypatch.setattr(feed, "landing_feed_rows", legacy_landing_feed_rows)
+    expected = feed.get_feed(**kwargs)
+    ids = {row.slug: row.id for row in landing_parity_rows}
+    assert [ids[item.slug] for item in actual.items] == [ids[item.slug] for item in expected.items]
+    assert actual.model_dump() == expected.model_dump()  # all fields and exact counts
+
+
+@pytest.mark.parametrize("pool", ["scarce", "all_famous", "no_famous", "no_logos"])
+def test_landing_old_new_quota_edge_parity(db_session, monkeypatch, landing_parity_rows, pool):
+    companies = {row.company.id: row.company for row in landing_parity_rows if row.company}
+    for index, company in enumerate(companies.values()):
+        if pool in {"scarce", "no_logos"} and (pool == "no_logos" or index > 1):
+            company.logo_url = None
+        if pool in {"all_famous", "no_famous"}:
+            company.prestige_rank = 1 if pool == "all_famous" else None
+            company.global_rank = None
+    db_session.flush()
+    test_landing_old_new_query_parity(
+        db_session, monkeypatch, landing_parity_rows, {"prefer_country": "IN"}, 24
+    )
 
 
 @pytest.fixture
@@ -33,6 +149,302 @@ def client(db_session: Session, monkeypatch):
         yield TestClient(app)
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture
+def logo_feed_rows(db_session: Session, monkeypatch):
+    suffix = uuid.uuid4().hex
+    now = datetime.now(UTC)
+    rows = []
+    names = [
+        "blank",
+        "favicon",
+        "other-first",
+        "other-second",
+        "prestige",
+        "other-third",
+        "forbes",
+        "other-fourth",
+        "both",
+        "independent",
+        "famous-last",
+    ]
+    for index, name in enumerate(names):
+        company = None
+        if name != "independent":
+            company = models.Company(
+                slug=f"logo-feed-company-{name}-{suffix}",
+                name=name,
+                domain=f"{suffix}.example" if name == "favicon" else None,
+                logo_url=(
+                    f"https://example.com/{name}.png" if name not in {"blank", "favicon"} else None
+                ),
+                prestige_rank=(
+                    index if name in {"blank", "prestige", "both", "famous-last"} else None
+                ),
+                global_rank=1 if name in {"favicon", "forbes", "both"} else None,
+            )
+        row = models.Opportunity(
+            slug=f"logo-feed-{name}-{suffix}",
+            title="Software Intern",
+            company=company,
+            category="internship",
+            location=suffix,
+            country="IN",
+            primary_source="greenhouse",
+            apply_url=f"https://example.com/{suffix}/{name}",
+            status="active",
+            first_seen_at=now,
+            last_seen_at=now - timedelta(minutes=index),
+            deadline=now + timedelta(days=index + 1),
+        )
+        db_session.add(row)
+        rows.append(row)
+    db_session.flush()
+    # Keep this endpoint request unfiltered while isolating its candidate set.
+    monkeypatch.setattr(
+        feed,
+        "exclude_stale_opportunities",
+        lambda: models.Opportunity.id.in_([row.id for row in rows]),
+    )
+    return rows
+
+
+@pytest.mark.parametrize(
+    "limit,expected",
+    [
+        (1, [4]),
+        (3, [4, 2, 6]),
+        (5, [4, 2, 6, 3, 8]),
+        (6, [4, 2, 6, 3, 8, 5]),
+        (100, [4, 2, 6, 3, 8, 5, 10, 7]),
+    ],
+)
+def test_feed_logo_preference_excludes_logoless_and_interleaves_famous(
+    client, logo_feed_rows, limit, expected
+):
+    params = {"kind": "roles", "limit": 100}
+    original = client.get("/feed", params=params)
+    preferred = client.get("/feed", params={**params, "prefer_logos": "true", "limit": limit})
+    assert original.status_code == preferred.status_code == 200
+    original_body, preferred_body = original.json(), preferred.json()
+    original_items = original_body["items"]
+    assert [item["slug"] for item in original_items] == [row.slug for row in logo_feed_rows]
+    assert [item["slug"] for item in preferred_body["items"]] == [
+        logo_feed_rows[index].slug for index in expected
+    ]
+    assert all(item["company"]["logo_url"] is not None for item in preferred_body["items"])
+    assert original_body["total"] == original_body["open_total"] == 11
+    assert preferred_body["total"] == preferred_body["open_total"] == 8
+
+
+@pytest.mark.parametrize("has_famous", [False, True])
+def test_feed_logo_preference_uses_all_available_famous(
+    client, db_session, logo_feed_rows, has_famous
+):
+    for index in ([6, 8, 10] if has_famous else [4, 6, 8, 10]):
+        logo_feed_rows[index].company.prestige_rank = None
+        logo_feed_rows[index].company.global_rank = None
+    db_session.flush()
+    response = client.get("/feed", params={"prefer_logos": "true", "limit": 8})
+    assert response.status_code == 200
+    expected = [4, 2, 3, 5, 6, 7, 8, 10] if has_famous else [2, 3, 4, 5, 6, 7, 8, 10]
+    assert [item["slug"] for item in response.json()["items"]] == [
+        logo_feed_rows[index].slug for index in expected
+    ]
+
+
+def test_feed_keeps_more_famous_already_in_natural_page(client, db_session, logo_feed_rows):
+    for index in [2, 3]:
+        logo_feed_rows[index].company.global_rank = 100
+    db_session.flush()
+    response = client.get("/feed", params={"prefer_logos": "true", "limit": 6})
+    assert response.status_code == 200
+    assert [item["slug"] for item in response.json()["items"]] == [
+        logo_feed_rows[index].slug for index in [2, 5, 3, 7, 4, 6]
+    ]
+
+
+def test_feed_famous_selection_preserves_source_diversity_order(client, db_session, logo_feed_rows):
+    logo_feed_rows[4].primary_source = "lever"
+    logo_feed_rows[4].last_seen_at = datetime.now(UTC) - timedelta(days=1)
+    db_session.flush()
+    response = client.get("/feed", params={"prefer_logos": "true", "limit": 6})
+    assert response.status_code == 200
+    assert [item["slug"] for item in response.json()["items"]] == [
+        logo_feed_rows[index].slug for index in [4, 2, 6, 3, 8, 5]
+    ]
+
+
+def test_feed_logo_preference_returns_fewer_when_only_one_logo(client, db_session, logo_feed_rows):
+    for index, row in enumerate(logo_feed_rows):
+        if row.company is not None and index != 4:
+            row.company.logo_url = None
+    db_session.flush()
+    response = client.get("/feed", params={"prefer_logos": "true", "limit": 6})
+    assert response.status_code == 200
+    assert [item["slug"] for item in response.json()["items"]] == [logo_feed_rows[4].slug]
+    assert response.json()["total"] == response.json()["open_total"] == 1
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"page": 2, "limit": 2},
+        {"sort": "recent"},
+        {"sort": "deadline"},
+        {"category": "internship"},
+        {"remote": "false"},
+        {"country": "IN"},
+        {"part_time": "false"},
+    ],
+)
+def test_feed_logo_preference_ignores_other_views(client, logo_feed_rows, params):
+    original = client.get("/feed", params=params)
+    preferred = client.get("/feed", params={**params, "prefer_logos": "true"})
+    assert original.status_code == preferred.status_code == 200
+    assert original.json() == preferred.json()
+
+
+@pytest.fixture
+def diverse_landing_rows(db_session, monkeypatch):
+    suffix = uuid.uuid4().hex
+    now = datetime.now(UTC)
+    companies = {}
+    opportunities = []
+    for company_index, (name, count, famous) in enumerate(
+        [
+            ("leader", 20, True),
+            ("famous-b", 3, True),
+            ("famous-c", 3, True),
+            ("famous-d", 3, True),
+            ("other-a", 20, False),
+            ("other-b", 3, False),
+            ("other-c", 3, False),
+        ]
+    ):
+        company = models.Company(
+            slug=f"diverse-{name}-{suffix}",
+            name=name,
+            logo_url=f"https://example.com/{suffix}/{name}.png",
+            global_rank=company_index + 1 if famous else None,
+        )
+        companies[name] = company
+        for index in range(count):
+            seen_at = now - timedelta(minutes=len(opportunities))
+            row = models.Opportunity(
+                slug=f"diverse-{name}-{index}-{suffix}",
+                title="Software Intern",
+                company=company,
+                category="internship",
+                primary_source="greenhouse",
+                apply_url=f"https://example.com/{suffix}/{name}/{index}",
+                status="active",
+                first_seen_at=now,
+                last_seen_at=seen_at,
+            )
+            db_session.add(row)
+            opportunities.append(row)
+    db_session.flush()
+    db_session.add_all(
+        models.OpportunityViewCount(opportunity_id=row.id, views=10_000 - index)
+        for index, row in enumerate(opportunities)
+    )
+    db_session.flush()
+    for module in [feed, trending]:
+        monkeypatch.setattr(
+            module,
+            "exclude_stale_opportunities",
+            lambda: models.Opportunity.id.in_([row.id for row in opportunities]),
+        )
+    return companies
+
+
+@pytest.mark.parametrize("path", ["/feed", "/trending"])
+@pytest.mark.parametrize("limit", [2, 5, 8, 12])
+@pytest.mark.parametrize("all_famous", [False, True])
+def test_landing_caps_dominant_company_and_spaces_items_before_famous_quota(
+    client, db_session, diverse_landing_rows, path, limit, all_famous
+):
+    companies = diverse_landing_rows
+    if all_famous:
+        for company in companies.values():
+            company.prestige_rank = 1
+        db_session.flush()
+    params = {"prefer_logos": "true", "limit": limit}
+    response = client.get(path, params=params)
+    assert response.status_code == 200
+    items = response.json()["items"]
+    company_slugs = [item["company"]["slug"] for item in items]
+    counts = Counter(company_slugs)
+    famous = {
+        company.slug
+        for company in companies.values()
+        if company.prestige_rank is not None or company.global_rank is not None
+    }
+    assert len(items) == limit
+    assert counts[companies["leader"].slug] <= 2
+    assert max(counts.values()) <= 2
+    assert all(left != right for left, right in zip(company_slugs, company_slugs[1:]))
+    assert sum(slug in famous for slug in company_slugs) >= (limit + 1) // 2
+    assert all(item["company"]["logo_url"] is not None for item in items)
+    assert client.get(path, params=params).json() == response.json()
+
+
+@pytest.mark.parametrize("path", ["/feed", "/trending"])
+@pytest.mark.parametrize("other_name,expected_other", [("other-a", 4), ("other-b", 3)])
+def test_landing_relaxes_company_cap_only_to_fill_short_candidates(
+    client, db_session, diverse_landing_rows, path, other_name, expected_other
+):
+    companies = diverse_landing_rows
+    for name, company in companies.items():
+        if name not in {"leader", other_name}:
+            company.logo_url = None
+    db_session.flush()
+    response = client.get(path, params={"prefer_logos": "true", "limit": 8})
+    assert response.status_code == 200
+    company_slugs = [item["company"]["slug"] for item in response.json()["items"]]
+    counts = Counter(company_slugs)
+    assert len(company_slugs) == 8
+    assert counts[companies[other_name].slug] == expected_other
+    assert counts[companies["leader"].slug] == 8 - expected_other
+    repeats = sum(left == right for left, right in zip(company_slugs, company_slugs[1:]))
+    assert repeats == max(0, 2 * max(counts.values()) - len(company_slugs) - 1)
+
+
+@pytest.mark.parametrize("path", ["/feed", "/trending"])
+def test_landing_applies_company_cap_before_reserving_famous(
+    client, db_session, diverse_landing_rows, path
+):
+    companies = diverse_landing_rows
+    for name, company in companies.items():
+        if name != "leader":
+            company.global_rank = None
+    db_session.flush()
+    response = client.get(path, params={"prefer_logos": "true", "limit": 8})
+    assert response.status_code == 200
+    counts = Counter(item["company"]["slug"] for item in response.json()["items"])
+    assert sum(counts.values()) == 8
+    assert counts[companies["leader"].slug] == 2
+    assert max(counts.values()) <= 2
+
+
+@pytest.mark.parametrize("path", ["/feed", "/trending"])
+def test_company_cap_is_opt_in(client, diverse_landing_rows, path):
+    response = client.get(path, params={"limit": 8})
+    assert response.status_code == 200
+    assert [item["company"]["slug"] for item in response.json()["items"]] == [
+        diverse_landing_rows["leader"].slug
+    ] * 8
+
+
+def test_company_spacing_looks_ahead_to_avoid_a_duplicate_tail():
+    from types import SimpleNamespace
+
+    from api.landing import _separate_companies
+
+    rows = [SimpleNamespace(Opportunity=SimpleNamespace(company_id=value)) for value in "ABACC"]
+    assert [row.Opportunity.company_id for row in _separate_companies(rows)] == list("ABCAC")
 
 
 def test_promoted_surfaces_exclude_stale_rows_but_detail_remains_reachable(
@@ -138,7 +550,7 @@ def test_promoted_surfaces_exclude_stale_rows_but_detail_remains_reachable(
 
 
 @pytest.mark.parametrize("sort", ["student", "recent", "deadline"])
-def test_feed_total_includes_closed_rows_but_open_total_does_not(
+def test_feed_totals_exclude_closed_rows_immediately(
     client: TestClient, db_session: Session, sort: str
 ) -> None:
     suffix = uuid.uuid4().hex
@@ -168,26 +580,25 @@ def test_feed_total_includes_closed_rows_but_open_total_does_not(
     db_session.flush()
 
     slugs = []
-    for page in range(1, 5):
+    for page in range(1, 3):
         response = client.get(
             "/feed",
             params={"location": location_token, "sort": sort, "limit": 1, "page": page},
         )
         assert response.status_code == 200
         body = response.json()
-        assert body["total"] == 4
+        assert body["total"] == 2
         assert body["open_total"] == 2
         assert body["page"] == page
         assert body["limit"] == 1
         assert len(body["items"]) == 1
         slugs.append(body["items"][0]["slug"])
 
-    assert set(slugs[:2]) == {listing.slug for listing in listings[:2]}
-    assert set(slugs[2:]) == {listing.slug for listing in listings[2:]}
+    assert set(slugs) == {listing.slug for listing in listings[:2]}
 
     empty = client.get(
         "/feed",
-        params={"location": location_token, "sort": sort, "limit": 1, "page": 5},
+        params={"location": location_token, "sort": sort, "limit": 1, "page": 3},
     )
     assert empty.status_code == 200
     assert empty.json()["items"] == []
@@ -227,6 +638,9 @@ def test_prefer_country_reorders_without_filtering_or_promoting_closed_rows(
             status="active",
             first_seen_at=now,
             last_seen_at=now - timedelta(minutes=index),
+            # "recent" orders by posting time (S-07) and "student" by last_seen_at;
+            # give both the same order so the buckets are what this test compares.
+            posted_at=now - timedelta(minutes=index),
             deadline=now + timedelta(days=index + 1),
             closed_at=now - timedelta(days=1) if closed else None,
         )
@@ -238,12 +652,12 @@ def test_prefer_country_reorders_without_filtering_or_promoting_closed_rows(
     preferred_response = client.get("/feed", params={**params, "prefer_country": "in"})
     assert global_response.status_code == preferred_response.status_code == 200
     global_body, preferred_body = global_response.json(), preferred_response.json()
-    assert global_body["total"] == preferred_body["total"] == 6
+    assert global_body["total"] == preferred_body["total"] == 5
     assert global_body["open_total"] == preferred_body["open_total"] == 5
     global_slugs = [item["slug"] for item in global_body["items"]]
     preferred_slugs = [item["slug"] for item in preferred_body["items"]]
     assert set(global_slugs) == set(preferred_slugs)
-    assert preferred_slugs[-1] == rows["closed-local"].slug
+    assert rows["closed-local"].slug not in preferred_slugs
     if sort == "deadline":
         assert preferred_slugs == global_slugs
     else:
@@ -256,7 +670,6 @@ def test_prefer_country_reorders_without_filtering_or_promoting_closed_rows(
                 "global-blank",
                 "foreign-remote",
                 "foreign-office",
-                "closed-local",
             ]
         ]
 
@@ -418,6 +831,8 @@ def test_absent_pay_filter_includes_unknown_pay_and_false_only_flags_do_not_filt
         ("product", "Product Intern"),
         ("operations", "Operations Intern"),
         ("content", "Content Writer"),
+        ("engineering", "Mechanical Engineering Intern"),
+        ("research", "Research Intern"),
     ],
 )
 def test_feed_role_uses_full_text_index(client, db_session, role, title):
@@ -459,6 +874,86 @@ def test_feed_role_uses_full_text_index(client, db_session, role, title):
 )
 def test_feed_rejects_invalid_role_filters(client, params):
     assert client.get("/feed", params=params).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/feed", "/search"])
+@pytest.mark.parametrize("role", ["engineering", "research"])
+def test_read_routes_accept_new_domains_and_reject_unknown_roles(client, path, role):
+    params = {"role": role, "location": uuid.uuid4().hex}
+    if path == "/search":
+        params["q"] = "research"
+    assert client.get(path, params=params).status_code == 200
+    assert client.get(path, params={**params, "role": "unknown"}).status_code == 422
+
+
+@pytest.mark.parametrize("role", ROLE_TERMS)
+def test_role_queries_parse_under_both_text_search_configs(db_session, role):
+    for term in ROLE_TERMS[role].split("|"):
+        for config in ("english", "simple"):
+            assert db_session.scalar(select(func.to_tsquery(config, term.strip()))) is not None
+
+
+@pytest.mark.parametrize(
+    "role,title,matches",
+    [
+        ("software", "Security Engineer, New Grad", True),
+        ("software", "Site Reliability Engineer", True),
+        ("software", "Database Engineer Intern", True),
+        ("software", "Kernel Engineer - New Grad", True),
+        ("software", "Forward Deployed Infrastructure Engineer", True),
+        ("software", "Intern Network Engineer", True),
+        ("software", "Solutions Engineer intern", True),
+        ("software", "Technical Support Engineer", True),
+        ("software", "Member of Technical Staff", True),
+        ("software", "IT Support Trainee", True),
+        ("software", "React Native Internship", True),
+        ("software", "SWE Intern", True),
+        ("software", "SDET Intern", True),
+        ("software", "QA Intern", True),
+        ("software", "SRE Intern", True),
+        ("software", "Full Stack Intern", True),
+        ("software", "Front End Intern", True),
+        ("software", "Back End Intern", True),
+        ("software", "Cybersecurity Intern", True),
+        ("software", "Information Security Intern", True),
+        ("software", "Systems Engineer Intern", True),
+        ("software", "IT Administrator", True),
+        ("software", "Systems Administrator", True),
+        ("engineering", "Graduate Engineer Trainee", True),
+        ("engineering", "Engineering Intern (Summer 2027)", True),
+        ("engineering", "Engineering Internship", True),
+        ("engineering", "Intern - Process Engineer", True),
+        ("engineering", "Supplier Quality Engineer", True),
+        ("engineering", "Project Engineer Intern", True),
+        ("software", "Mechanical Engineer", False),
+        ("software", "Security Guard", False),
+        ("software", "Network Marketing Associate", False),
+        ("software", "Customer Support Representative", False),
+        ("software", "Business Development Associate", False),
+        ("software", "Support Intern", False),
+        ("software", "Administrator Intern", False),
+        ("software", "Graduate Engineer Trainee", False),
+        ("software", "Engineering Intern (Summer 2027)", False),
+    ],
+)
+def test_domain_matching_real_titles(db_session, role, title, matches):
+    suffix = uuid.uuid4().hex
+    # A software company name must never qualify a non-software title by itself.
+    company = models.Company(slug=f"domain-real-{suffix}", name="Software Developers")
+    opportunity = models.Opportunity(
+        slug=f"domain-real-{suffix}",
+        company=company,
+        title=title,
+        apply_url="https://example.com/apply",
+    )
+    db_session.add(opportunity)
+    db_session.flush()
+    matched_id = db_session.scalar(
+        select(models.Opportunity.id).where(
+            models.Opportunity.id == opportunity.id, role_match_expression(role)
+        )
+    )
+    assert (matched_id == opportunity.id) is matches
 
 
 def test_search_applies_shared_role_filters(client, role_listings):

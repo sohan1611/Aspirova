@@ -2,10 +2,14 @@ import { CalendarDays, ExternalLink, Globe2 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import CompanyFavicon from "@/components/CompanyFavicon";
+import ProgrammeEligibility from "@/components/ProgrammeEligibility";
+import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getProgramme } from "@/lib/api";
 import { formatDate } from "@/lib/date";
+import { safeExternalUrl } from "@/lib/safeUrl";
 import {
   formatProgrammeCategory,
   getProgrammeStatusDisplay,
@@ -82,6 +86,7 @@ function EditionRow({
 }) {
   const status = getProgrammeStatusDisplay(edition, null);
   const range = dateRangeLabel(edition);
+  const editionSourceUrl = safeExternalUrl(edition.source_url);
 
   return (
     <li className="rounded-xl border border-border bg-card p-5 shadow-soft">
@@ -103,9 +108,9 @@ function EditionRow({
           {range}
         </p>
       )}
-      {edition.source_url && (
+      {editionSourceUrl && (
         <a
-          href={edition.source_url}
+          href={editionSourceUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="mt-3 inline-flex max-w-full items-center gap-1.5 break-all text-sm font-medium text-primary underline-offset-4 transition-colors hover:text-primary/80 hover:underline"
@@ -157,7 +162,8 @@ export default async function ProgrammePage({ params }: PageProps) {
     programme.typical_window,
   );
   const isOpen = programme.current_edition?.status === "open";
-  const currentSourceUrl = programme.current_edition?.source_url?.trim() || null;
+  const currentSourceUrl = safeExternalUrl(programme.current_edition?.source_url);
+  const officialUrl = safeExternalUrl(programme.url) ?? undefined;
   const showEditionSource =
     currentSourceUrl !== null && currentSourceUrl !== programme.url;
   const programmeJsonLd = buildProgrammeJsonLd(programme);
@@ -181,7 +187,13 @@ export default async function ProgrammePage({ params }: PageProps) {
           <h1 className="mt-3 break-words font-serif text-4xl font-semibold leading-tight tracking-tight text-foreground sm:text-5xl">
             {programme.name}
           </h1>
-          <p className="mt-3 break-words text-sm font-medium text-muted-foreground sm:text-base">
+          <p className="mt-3 flex items-center gap-3 break-words text-sm font-medium text-muted-foreground sm:text-base">
+            <CompanyFavicon company={programme.company ?? {
+              slug: programme.slug,
+              name: programme.organiser,
+              domain: null,
+              logo_url: null,
+            }} size={40} />
             {programme.organiser}
           </p>
 
@@ -213,7 +225,7 @@ export default async function ProgrammePage({ params }: PageProps) {
             <div className="flex flex-wrap gap-3">
               <Button size="lg" variant={isOpen ? "default" : "outline"} asChild>
                 <a
-                  href={programme.url}
+                  href={officialUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -225,7 +237,7 @@ export default async function ProgrammePage({ params }: PageProps) {
               {showEditionSource && (
                 <Button size="lg" variant="outline" asChild>
                   <a
-                    href={currentSourceUrl ?? programme.url}
+                    href={currentSourceUrl ?? officialUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
@@ -240,6 +252,7 @@ export default async function ProgrammePage({ params }: PageProps) {
               Dates and eligibility must be verified on the official page for every
               annual edition.
             </p>
+            <div className="mt-4"><ProgrammePageWatch slug={programme.slug} name={programme.name} /></div>
           </div>
         </section>
 
@@ -250,14 +263,12 @@ export default async function ProgrammePage({ params }: PageProps) {
               {programme.description ?? "No programme description is available yet."}
             </div>
 
-            {programme.eligibility && (
-              <section className="mt-10 border-t border-border pt-8">
+            <section className="mt-10 border-t border-border pt-8">
                 <p className="eyebrow">Eligibility</p>
                 <div className="mt-4 whitespace-pre-wrap text-base leading-8 text-foreground">
-                  {programme.eligibility}
+                  <ProgrammeEligibility value={programme.eligibility} officialUrl={programme.url} />
                 </div>
-              </section>
-            )}
+            </section>
           </article>
 
           <aside className="space-y-6">
@@ -270,7 +281,7 @@ export default async function ProgrammePage({ params }: PageProps) {
             <section className="rounded-xl border border-border bg-card p-5 shadow-soft">
               <p className="eyebrow">Official home</p>
               <a
-                href={programme.url}
+                href={officialUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="mt-3 inline-flex max-w-full items-center gap-1.5 break-all text-sm font-medium text-primary underline-offset-4 transition-colors hover:text-primary/80 hover:underline"

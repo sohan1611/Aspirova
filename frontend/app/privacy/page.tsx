@@ -37,7 +37,7 @@ export default function PrivacyPage() {
     <main className="mx-auto w-full max-w-4xl px-6 py-16 sm:px-8 sm:py-20">
       <header className="border-b border-border pb-10">
         <p className="eyebrow">Aspirova legal</p>
-        <h1 className="mt-3 font-serif text-4xl font-semibold leading-tight tracking-tight text-foreground sm:text-5xl">
+        <h1 className="mt-3 font-serif text-4xl font-bold leading-tight tracking-tight text-foreground sm:text-5xl">
           Privacy Policy
         </h1>
         <p className="mt-5 max-w-2xl text-lg leading-8 text-muted-foreground">
@@ -47,7 +47,7 @@ export default function PrivacyPage() {
       </header>
 
       <article className="mt-12 max-w-none">
-        <h2 className="scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           What we collect
         </h2>
 
@@ -57,7 +57,9 @@ export default function PrivacyPage() {
         <p className="mt-3 text-base leading-7 text-muted-foreground">
           When you create an account, Supabase authentication handles your
           email address and display name, whether you sign in with email or a
-          social sign-in method. You can also choose to add your college and graduation year in{" "}
+          social sign-in method. If you sign in with Google or GitHub and the provider
+          shares your name, we use it as your starting display name, and you can
+          change it in your account. You can also choose to add your college and graduation year in{" "}
           <Link
             className="font-medium text-foreground underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
             href="/account"
@@ -103,7 +105,7 @@ export default function PrivacyPage() {
         <p className="mt-3 text-base leading-7 text-muted-foreground">
           If you used an earlier version of resume matching, we may also hold a
           mathematical embedding of your resume, which is a list of numbers
-          rather than its text. Email us to have it removed. If AI matching is
+          rather than its text. Account deletion also removes this embedding. If AI matching is
           turned on in future, your resume text would be sent to our embedding
           provider to create that embedding, and we&apos;d update this policy first.
         </p>
@@ -132,7 +134,7 @@ export default function PrivacyPage() {
           subscription period.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Why we use this information
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -146,7 +148,7 @@ export default function PrivacyPage() {
           <li>Investigate and fix bugs that you report.</li>
         </ul>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Who processes information
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -186,7 +188,7 @@ export default function PrivacyPage() {
           </li>
         </ul>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           What we do not do
         </h2>
         <ul className="mt-4 list-disc space-y-2 pl-5 text-base leading-7 text-muted-foreground marker:text-primary">
@@ -196,18 +198,21 @@ export default function PrivacyPage() {
           <li>We never show your resume to companies or other users.</li>
         </ul>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           How long we keep information
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
           We keep account information while your account exists. Raw crawl
-          data is kept on a rolling retention basis. Encrypted backup copies
-          are retained in our backup systems. When you remove your resume, we
+          data is kept on a rolling retention basis. Encrypted database and Auth
+          backups keep 7 daily copies and the 4 newest weekly copies. DigitalOcean
+          also keeps 7 daily droplet backups. These rotate as backups run; a stopped
+          backup schedule can delay expiry. The final migration archive from
+          November 2, 2026 has no automatic expiry. When you remove your resume, we
           delete the stored PDF straight away. Related account records can remain
           in encrypted backups until those backups expire.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Your choices and rights
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -218,11 +223,28 @@ export default function PrivacyPage() {
           >
             your account
           </Link>{" "}
-          and turn off emails in your notification preferences. To request
-          access to or deletion of your information, email <ContactEmail />.
+          and turn off emails in your notification preferences. Under Account → Security,
+          choose Delete account and type DELETE to permanently delete your profile,
+          saved and tracked listings, saved searches, followed companies, watched
+          programmes, notifications, resume file and embedding, referral links, and
+          bug reports tied to your account. Cancel any renewing paid subscription under
+          Subscription first so it will not renew; deletion can proceed once it is
+          scheduled to cancel. We may ask you to sign in again. We attempt one deletion
+          confirmation email using your captured address after deletion is recorded.
+          We stop submitting alerts and reports. Email already handed to a delivery
+          provider may still arrive.
+        </p>
+        <p className="mt-4 text-base leading-7 text-muted-foreground">
+          Account access is disabled when deletion is recorded. We retry any failed
+          removal of the resume file or sign-in identity. We retain a record containing
+          your account ID and deletion time to prevent access, along with billing
+          records required for tax and accounting. Backup copies follow the retention
+          schedule and archive exception above. You can download a copy of your
+          account data from Account → Security before deleting it. For other privacy
+          requests, email <ContactEmail />.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Cookies and local storage
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -231,7 +253,7 @@ export default function PrivacyPage() {
           third-party tracking for advertising.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Children
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -239,7 +261,7 @@ export default function PrivacyPage() {
           under 13.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Changes to this policy
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
@@ -247,7 +269,7 @@ export default function PrivacyPage() {
           The latest version will always be posted here with its updated date.
         </p>
 
-        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">
           Contact
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">

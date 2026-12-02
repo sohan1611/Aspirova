@@ -56,7 +56,8 @@ becomes the first real run against the new server.
 Supabase until 3e. At this hour that should be close to nothing.
 
 ```bash
-for w in crawl-tier1 notifications-digest notifications-hackathon weekly-report backup enrich; do gh workflow disable "$w.yml"; done
+# Hackathons merged into the daily email on 2026-11-08 for Resend's 100/day free limit.
+for w in crawl-tier1 notifications-digest weekly-report backup enrich; do gh workflow disable "$w.yml"; done
 gh run list --status in_progress   # must be empty
 ```
 
@@ -116,7 +117,7 @@ should be clean.
 **3g. Unfreeze.**
 
 ```bash
-for w in crawl-tier1 notifications-digest notifications-hackathon weekly-report backup enrich; do gh workflow enable "$w.yml"; done
+for w in crawl-tier1 notifications-digest weekly-report backup enrich; do gh workflow enable "$w.yml"; done
 gh workflow run backup.yml   # a backup object must land in R2
 ```
 
@@ -155,6 +156,55 @@ section 4 no longer works on its own: going back to Supabase now means restoring
 - **Droplet broken:** DigitalOcean → droplet → Backups → restore the latest daily image. The IP stays the same, so `DATABASE_URL` doesn't change.
 - **Droplet gone:** step 1 → step 2 → restore the latest R2 backup with `restore_from_backup` → step 3e with the new IP.
 
+## Account deletion, retention and cleanup retries
+
+`POST /account/delete` commits a permanent `users.deleted_at` tombstone and
+purges personal columns and user-owned rows before calling Supabase. Billing
+records retain the account ID. `users.deletion_pending` contains only the names
+of unfinished external steps (`storage`, `auth`), never addresses or credentials.
+Resume Storage cleanup precedes Auth deletion because Supabase cannot delete a
+user who still owns Storage objects. Missing objects/users (404) count as success.
+
+After deploying and applying the migration, retry pending cleanup from the backend:
+
+```bash
+uv run python -m scripts.finish_account_deletions
+```
+
+Run this after any Supabase outage or failed deletion cleanup, and until it exits
+zero. It is idempotent, clears each completed step, and exits nonzero if work is
+still pending. It requires the app database and `SUPABASE_URL` /
+`SUPABASE_SERVICE_KEY` in the server environment. Do not run it against production
+as a test. Arrange a recurring operational run so pending cleanup is not forgotten.
+
+`scripts/backup_db.py` retains 7 daily backups and the 4 newest weekly backups
+for both the app DB and Supabase Auth. DigitalOcean keeps 7 daily droplet backups.
+Rotation depends on successful backup runs. The final archive
+`archive/supabase-final-2026-11-02.dump` is outside automatic retention and has no
+configured expiry; do not promise users that every backup expires within a fixed
+number of days. An archive expiry policy still needs an architect/owner ruling.
+
+Before restoring an older backup into service, preserve the current tombstone IDs
+and deletion times securely and reapply their purges to the restored DB before
+enabling API traffic or email jobs. Otherwise a restore can undo a deletion and
+re-enable mail. Never restore erased personal data into a live account.
+
+Known limits requiring an architect ruling: `setup_resume_storage.sql` authorizes
+direct Storage requests by `auth.uid()` alone. Supabase deletion invalidates
+refresh tokens but already-issued access tokens remain valid until expiry
+([Supabase user-management documentation](https://supabase.com/docs/guides/auth/managing-user-data#deleting-users)).
+The app tombstone blocks every authenticated app endpoint, but cannot itself
+prevent a retained token from uploading a new file directly to Storage after a
+successful cleanup. Closing that window needs a Supabase-side session/RLS guard
+or an amended cleanup design. No such external policy change is included here.
+Similarly, mail already submitted to Resend cannot be recalled; sender locks
+prevent new submissions after the tombstone commits, not later delivery of mail
+already accepted by the provider. Deletion is blocked only by an active/trialing
+Razorpay subscription within its period and grace window that is not scheduled
+to cancel. Complimentary/manual subscriptions without a Razorpay ID and periods
+ended beyond grace do not block deletion. Confirmation mail is attempted only
+after the purge transaction commits, using the address captured before erasure.
+
 ## Cutover record — 2026-10-21
 
 | Step | When (UTC) | Result |
@@ -175,3 +225,284 @@ HTTP 500) → **296 ms**; "data" internships 742 ms → 83 ms; competitions 276 
 company page 330 ms → 21 ms; main feed 571 ms → 531 ms.
 
 Supabase Pro stays untouched as the rollback target until **2026-10-28**. Step 5 follows.
+
+## Flag a scam or withdrawn listing
+
+From `backend/`, with the founder's existing production environment configured, preview first:
+
+```sh
+uv run python -m scripts.flag_listing --slug <slug> --kind scam --note "Unauthorised fee request" --source-url https://example.com/safety-notice --dry-run
+uv run python -m scripts.flag_listing --slug <slug> --kind scam --note "Unauthorised fee request" --source-url https://example.com/safety-notice
+uv run python -m scripts.flag_listing --slug <slug> --clear
+```
+
+Use `--kind recalled` for a recalled listing. `--source-url` is optional but must be HTTPS when supplied; without it, the Aspirova listing page and founder note are the reference, with no external warning link. Repeating a command is safe. Flagged listings are retained by closed-listing cleanup so saved warnings and notice links remain available. Clearing restores the prior status and removes only the closure timestamp created by the flag. The command refreshes the API detail cache and then requests listing-page revalidation after commit; check both printed results. Saved notices run with the existing daily `--closing-soon` worker. Email follows the Saved listings preference; in-app warnings stay on. Closures settle for 24 hours. The breaker holds each candidate when catalogue-wide early closures within 24 hours either side of its own `closed_at` exceed `SAVED_CLOSURE_NOTICE_BREAKER` (default 1500); safety bypasses it. One query per run reads hourly counts from the last 8 days, covering the full window of every 7-day candidate. Held candidates get no in-app row or email, and stay held on later runs unless closures reopen. A held candidate's pending email is cancelled like any other ineligible event. The run logs one warning with the number held and the largest window count.
+
+For flags and clears, the order is **DB commit → API detail refresh → listing-page revalidation**.
+The refresh bypasses the cached detail and replaces it before Vercel regenerates the listing page.
+When both requests succeed, the listing page updates at once on its next request. Founder commands
+leave landing list pages alone so they cannot regenerate from still-cached feeds: feeds catch up
+within the normal API window (15 minutes), and list pages within their normal window (up to 6 h).
+Set both `REVALIDATE_URL` and `REVALIDATE_SECRET` in the founder's local `backend/.env`, using
+**the same values as the GitHub Actions secrets**. If revalidation is unconfigured, the script prints
+one warning that the listing page may stay stale for up to 7 days. A failed refresh or revalidation
+leaves the DB change committed; repeat the command to retry the cache work.
+
+Identity and slug matches preserve a flagged listing. A repost under a new source/external id appears as a new listing and must be flagged separately; fuzzy title matching considers active listings only, so an old withdrawal cannot absorb a later genuine opening.
+
+
+## TRUST-05: report triage and public corrections
+
+Run from `backend/` using the normal founder credentials. Never point tests at production.
+The founder applies migration `d2f6a8c4e9b1` before merging/deploying this change. A database
+receipt default keeps the old intake working during deployment; the new API generates full-alphabet
+receipts and retries uniqueness collisions:
+
+```sh
+uv run alembic upgrade head
+uv run python -m scripts.reports list
+uv run python -m scripts.reports list --status all --category wrong_deadline --limit 100
+uv run python -m scripts.reports show R-ABC234
+uv run python -m scripts.reports triage R-ABC234 --note "Checking the official source."
+uv run python -m scripts.reports triage R-ABC234 --dry-run
+uv run python -m scripts.reports resolve R-ABC234 --resolution corrected --note "The official deadline is 1 December." --set-deadline 2026-12-01 --dry-run
+uv run python -m scripts.reports resolve R-ABC234 --resolution corrected --note "The official deadline is 1 December." --set-deadline 2026-12-01
+uv run python -m scripts.reports resolve R-ABC234 --resolution closed_listing --note "The source no longer accepts applications." --close-listing
+uv run python -m scripts.reports resolve R-ABC234 --resolution withdrawn --note "A fee request was confirmed. Do not pay." --withdraw --kind scam
+uv run python -m scripts.reports resolve R-ABC234 --resolution withdrawn --note "The organiser recalled this listing." --withdraw --kind recalled
+uv run python -m scripts.reports resolve R-ABC234 --resolution duplicate --note "Use the original listing." --duplicate-of original-listing-slug
+uv run python -m scripts.reports resolve R-ABC234 --resolution corrected --note "The employer attribution was corrected." --company correct-company-slug
+uv run python -m scripts.reports resolve R-ABC234 --resolution no_change --note "The official source confirms the current details."
+uv run python -m scripts.reports resolve R-ABC234 --resolution not_reproducible --note "The link currently works; no issue could be reproduced."
+uv run python -m scripts.reports resolve R-ABC234 --resolution spam --note "No actionable listing issue was found."
+uv run python -m scripts.reports stats --days 30
+uv run python -m scripts.reports remind
+```
+
+Use a different unresolved receipt for each resolution example. A resolved outcome is immutable;
+repeating its resolution and note is a no-op (no repeated correction or reporter email).
+Each resolve accepts at most one listing action, supports `--dry-run`, and commits the report,
+listing diff and in-app notice together. Resolving an open report records triage at the same time.
+For a resolution with a listing action, the order is **DB commit → API detail refresh → listing-page
+revalidation**. Both results are printed. The API refresh replaces the detail cache before Vercel
+regenerates it, so the listing page updates at once on its next request when both calls succeed.
+Actionless resolutions and triage do not refresh listings. Repeating a listing-action resolution
+retries the cache work without changing the outcome or sending a second reporter email.
+Founder corrections do not revalidate landing list pages: feeds catch up within the normal API
+window (15 minutes), and list pages within their normal window (up to 6 h). Put `REVALIDATE_URL`
+and `REVALIDATE_SECRET` in the founder's local `backend/.env`, with **the same values as the GitHub
+Actions secrets**. If either is missing, the script warns that the listing page may stay stale for
+up to 7 days. Crawler revalidation keeps its existing behavior, including landing list pages.
+The one contact-email submission also happens after commit. An email failure is logged;
+re-running a resolved command does not send a second email. Receipt codes are opaque; lookup at
+`/report/status?ref=R-ABC234` exposes only status, dates, category, listing and public outcome.
+All `--note` text (including triage notes) is public: never include names, contact details or
+report text. `show` is a private founder command and includes the full report.
+
+Targets are **triage within 48 hours of receipt** and **resolution within 7 days of receipt**,
+for every plan. `OVERDUE` means open past 48 hours, or triaged and unresolved past 7 days.
+Stats use the cohort received within `--days`: elapsed hours are measured from creation,
+median and linearly interpolated p90 use completed milestones, and SLA percentages include
+completed milestones plus pending reports already past the relevant target. Pending reports still
+within target are excluded from that denominator. Empty samples report null, not 100%.
+The open-overdue count includes the whole backlog, even older than the cohort.
+
+The daily digest workflow calls `remind` after its existing steps, including after a prior failure;
+it never fails the workflow. Each invocation sends one founder summary only when overdue reports
+exist. Configure `WAITLIST_NOTIFY_EMAIL` as a GitHub Actions secret alongside the existing Resend
+secrets. It sends no reporter reminder emails.
+
+Manual closures ('user_report'/'duplicate'), deadlines and company assignments beat crawls.
+Correction history stays on the listing; only date, field and fixed public copy are exposed.
+Manual closures also survive cleanup, preventing a later crawl from recreating them.
+Withdrawals reuse `scripts.flag_listing.flag_listing`; clearing a safety flag cannot reopen a
+manual report closure. Account deletion still purges owned reports and notifications.
+Reporting is never attributed publicly and never changes the reporter's account or plan.
+
+## Digest status and preview (ALERT-07)
+
+The account reads `/account/me`'s `digest_status` from the worker ledger. Category
+counts belong to the last successful send even when a newer attempt failed;
+deleted listings count as `removed`, and watched-programme entries as
+`programme_update`. `/account/digest-preview` renders the real next email in an
+iframe without sending or recording it. Empty digests still send no email. The
+signed-out Apply dialog shows `/digest/sample`, a public, non-personal example
+labelled with its Asia/Kolkata date, only when real picks are available. Delivery
+time is not guaranteed. See [the backend contract](../../backend/README.md#digest-status-and-examples-alert-07).
+
+## Calendar reconciliation
+
+For the daily refresh's `Calendar reconciliation` line, public `/calendar/coverage`
+metrics and recovery when the refresh gate goes red, see the
+[CAL-04 calendar reconciliation audit](../../docs/audits/2026-11-17-cal-04-calendar-reconciliation.md).
+Source rows, active programmes and published programmes are separate counts;
+the refresh commits its import before checking unexplained or pending rows.
+
+## Alert relevance and founder gold set (ALERT-01)
+
+The deterministic daily digest preserves followed-company picks, then ranks
+profile matches before the generic student fallback, within the existing five
+fallback slots. Existing followed selections are not capped down. Hackathon
+selection, plan gates, send caps, digest windows and ALERT-03 identities remain
+in use. The old selection must already have content before profile matching can
+run: a profile cannot create an additional digest. Readers without interests,
+divisions or skills retain the old picks and order.
+
+`frontend/lib/taxonomy.json` is canonical; `backend/data/taxonomy.json` holds a
+byte-identical copy checked in CI. Edit the canonical file and sync the backend
+copy in the same change. Each deploy reads only files inside its own root;
+the frontend import and Turbopack root remain unchanged. Python mirrors frontend expansion,
+including division/interest selection, deduplication, order and the 480-character
+CSV cap. A division with no selected interests contributes no terms, just as
+in the feed. The digest adds saved skill names to these terms. `/for-you` retains
+its existing skill-overlap precedence and response; both paths share the FTS
+primitive (`websearch_to_tsquery` + `ts_rank`). Country/remote preference breaks
+equal relevance scores in profile picks; it is not an eligibility inference.
+
+For profiled readers, explicit graduation-batch mismatches are excluded, including
+from fallback picks. Years come only from source title/description and source
+`meta.eligibility` tags: full-year phrases such as `2026 batch`, `graduating in 2027`,
+`graduation year: 2026`, `batch of 2026`, `class of 2026` and
+`2025/2026 passouts`. Full-year comma/and/or lists are supported; dates, ambiguous
+ranges, abbreviated years and negative/preferred phrases stay unknown. No new
+parsed field or migration is introduced. Summaries are not eligibility evidence.
+Matching years say `Open to 2026 graduates (batch requirement)` and still require
+checking all source requirements. Missing batch/restriction information keeps the
+pick and says `Eligibility not stated — check before applying`.
+
+No current adapter emits a dedicated citizenship/authorization flag. The only
+supported structured evidence is an exact source `meta.eligibility` tag
+(`citizens only`, `residents only`, `work authorization required`, or British
+`work authorisation required`, optionally prefixed with the listing's two-letter
+country) plus a known structured listing country. A different chosen reader
+country excludes that pick; missing reader country does not. Location, remote
+status and authorization prose alone never exclude a listing. A matching chosen
+country never proves citizenship/authorization; the email repeats the source
+restriction and asks the reader to verify. No-profile readers retain their legacy
+picks, with evidence/warnings rather than unsupported positive claims.
+
+Each digest ledger's `meta.reasons` maps opportunity IDs to `code`, `text`,
+`matched_term`, numeric FTS `rank` (null for unranked paths), `position`, eligibility
+evidence and a public listing snapshot. Codes are `company_follow`,
+`profile_interest`, `skill`, `generic`, and `hackathon`. The matching source ID
+is retained when ALERT-03 substitutes an employer copy. A minimal `reader_profile`
+snapshot records stream, interest keys, graduation year and country as sent;
+there is no email or display name in it. Reasons and eligibility labels appear
+in both HTML and plain text.
+
+Query budget: **at most three additional SELECTs per profiled reader**, independent
+of window size: one ranks a **60-row shortlist** without descriptions, summaries
+or embeddings; one batch loads descriptions and eligible copies of those roles,
+preserving employer-link preference even when only an aggregator carries a term;
+one attributes exact search terms only for the final profile picks. There is no
+per-term CASE over the full window and no per-candidate query. Eligibility checks,
+collapse and sent-index lookups run in memory. No-profile readers add no
+queries. Existing history/identity/generic/hackathon/watch queries are unchanged.
+The query-count fixtures cover one versus 21 candidates, and an 80-row window
+with a cleared identity map to prove the 60-row cap and absence of lazy loads.
+If eligibility exclusions or duplicate collapse exhaust the shortlist, remaining
+slots keep the existing generic fallback; no unbounded refill runs.
+
+The founder evaluates actual deliveries locally. In a full checkout with backend
+dependencies installed, set **your own** `DATABASE_URL` in the local shell through
+your normal private credential workflow. Sampling explicitly opens a read-only
+Postgres transaction; it sends nothing and does not update the ledger. Do not
+put this command in Actions, paste credentials into logs, or commit the CSV.
+Keep samples in the git-ignored `_local/` folder. PowerShell, from the repo root:
+
+```powershell
+New-Item -ItemType Directory -Force _local | Out-Null
+Set-Location backend
+uv run python -m scripts.alert_gold_set sample --n 100 --out ../_local/alert01-gold.csv
+# Fill relevant and eligible_claim_correct with y/n in the CSV, then:
+uv run python -m scripts.alert_gold_set score ../_local/alert01-gold.csv
+```
+
+Sampling takes the latest N **picks**, newest delivery first, from successful
+email digests with reason snapshots. Old rows without reasons are skipped;
+fewer than N rows means not enough instrumented picks have been sent yet.
+No user names/emails/IDs are selected or exported; profile and listing snapshots
+describe the send even if an account/listing changes later. Formula-like cells
+are quoted for spreadsheet use. Score is entirely offline: precision is relevant
+`y` divided by relevant `y` + `n`; empty relevance labels do not count. It lists
+every row with `eligible_claim_correct=n` and exits 1 if any exist, 2 on invalid
+labels/input or zero relevance labels, otherwise 0. There is no invented precision
+threshold: agree the target with the founder, label all 100 picks, and record the
+measured result before closing ALERT-01. A clean exit alone is not the precision
+acceptance gate.
+
+Reviewer checks on disposable Postgres (never production):
+
+```text
+uv run pytest tests/test_alert_relevance.py tests/test_alert_relevance_unit.py tests/test_taxonomy.py tests/test_for_you.py tests/test_alert_identity.py tests/test_digest_country.py tests/test_digest_reliability.py tests/test_notifications.py
+uv run ruff check .
+uv run black --check .
+```
+
+Taxonomy parity executes the real TypeScript using Node 24+ built-in type
+stripping; it does not need a frontend dependency install in the backend CI job.
+Frontend validation: `node --test lib/*.test.mjs`, `pnpm lint`, and `pnpm exec tsc --noEmit`.
+
+## Worker email daily budget (founder ruling, 2026-11-17)
+
+Stay on Resend Free: **100 emails per UTC day** (the day ends at
+23:59:59.999 UTC) and **3,000 emails per month**. Supabase Auth confirmation
+and password-reset SMTP, plus API account/payment/report/waitlist mail,
+use the same Resend allowance but are outside the worker notification ledger.
+
+Workers default to **85 per day**, leaving **15** for Auth/API mail. The
+daily digest stops with **10** worker slots remaining (at most **75** digest
+emails if earlier steps used none); closing-soon, combined saved-listing
+notices, saved searches and weekly reports may use that reserve. Company /
+instant alerts also respect the full worker cap. Monthly planning arithmetic:
+**85 x 30 = 2,550 worker emails**, leaving **450** for Auth/API mail under
+3,000 (31 days gives 2,635 and leaves 365). This is a daily worker cap, not
+a monthly meter or a cap on Auth/API traffic; monitor Resend's shared usage.
+
+Set `EMAIL_DAILY_BUDGET` (default `85`) and `EMAIL_DIGEST_RESERVE` (default
+`10`) in the worker environment to change the numbers; both must be
+nonnegative. No migration is needed. Reserve at or above the budget disables
+digest sends while allowing other senders up to the full budget. Each step
+takes one count of `notifications` with `channel='email'`, `status='sent'`,
+and `sent_at >= UTC midnight`, then checks its allowance in memory. Legacy
+grouped company/deadline emails have one row per listing, so that starting
+count can conservatively overestimate mail sent. A notice-only saved-listing
+email gets one accounting email row; its existing in-app cards stay unchanged.
+Snapshots do not atomically reserve slots across independently running workflows.
+
+**Deferred** means no send attempt and no successful-delivery marker or
+advanced email cursor. Next scheduled runs retry eligible content. Digests
+record `type='digest'`, `channel='email'`, `status='deferred'`, null `sent_at`,
+and metadata `reason='budget'` plus UTC `deferred_at` (there is no creation-time
+column on the ledger). These rows do not count toward the budget, daily cap,
+ALERT-03 identities, successful digest history or `/account/me` digest status.
+Company/instant and weekly mail write no delivery row when deferred; closing
+reminders write none and saved-listing in-app notices retain `email_pending`;
+saved searches retain `last_alerted_at`. Programme-watch in-app collection
+continues, retaining its pending email marker until a digest actually sends.
+Existing selection/expiry and digest lookback limits still apply: a retry
+uses the last successful digest's window, with the existing 72-hour maximum.
+
+Digest reader order is deterministic: unresolved **prior-day** budget deferrals
+first (no successful digest ledger row since), then **most recent activity**,
+then **activity count**, then **oldest successful digest** (never sent first),
+then **user UUID**. Activity is the union of bookmark creation (all tracker
+statuses), saved-search creation, programme-watch creation and company-follow
+creation. These are the available user-linked actions: view/apply counters
+have no user identity and accounts have no update timestamp. Worker-maintained
+search/watch cursors and Auth `last_sign_in_at` are not activity. Empty digests
+use no allowance and create no deferral. Selection/content, preferences and
+unsubscribe handling are unchanged.
+
+Each step emits one counts-only public log line:
+`email budget: sent_today=X budget=85 remaining=Y deferred=N`.
+`sent_today` is the starting ledger count; `remaining` subtracts successful
+sends in this step. The digest result additionally reports `skipped_budget`.
+
+Reviewer validation on disposable Postgres (never production):
+
+```text
+uv run pytest tests/test_email_budget.py tests/test_email_budget_unit.py tests/test_notifications.py tests/test_saved_listing_notifications.py tests/test_saved_search_alerts.py tests/test_weekly_report.py tests/test_digest_reliability.py tests/test_digest_api.py tests/test_programme_watch_digest.py tests/test_alert_identity.py tests/test_alert_relevance.py
+uv run ruff check .
+uv run black --check .
+```

@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local Worker preview and set the shared webhook secret.
+REVALIDATE_SECRET=
+
+# Load Next.js environment files for development in a local Worker preview.
+NEXTJS_ENV=development

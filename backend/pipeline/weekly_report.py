@@ -10,17 +10,21 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from html import escape
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from api.filters import exclude_stale_opportunities
-from core import ai_budget, ai_client, email_client, models
+from api.filters import exclude_stale_opportunities, followed_company_match
+from core import ai_budget, ai_client, models
 from core.config import get_settings
+from core import email_outbox
+from core.email_budget import EmailBudget
+from core.email_components import MUTED, TABLE, greeting, opportunity_card, section, status_panel
 from core.email_templates import email_layout, text_footer
 from core.gating import can
-from pipeline.notifications import wants
+from core.mail_recipients import lock_recipient, recipient_filters
+from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
+from pipeline.notifications import send_email, wants
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +76,6 @@ def _already_sent_this_week(session: Session, user_id: uuid.UUID, now: datetime)
     )
 
 
-def _company_name(opportunity: models.Opportunity) -> str:
-    return opportunity.company.name if opportunity.company else "Unknown organization"
-
-
 def _recent_dream_company_matches(
     session: Session, user_id: uuid.UUID, since: datetime, now: datetime
 ) -> list[models.Opportunity]:
@@ -89,6 +89,7 @@ def _recent_dream_company_matches(
             .options(joinedload(models.Opportunity.company))
             .where(
                 models.DreamCompany.user_id == user_id,
+                followed_company_match(),
                 models.Opportunity.status == "active",
                 exclude_stale_opportunities(now),
                 models.Opportunity.first_seen_at >= since,
@@ -138,187 +139,85 @@ def _recent_hidden_opportunities(
     )
 
 
-def _deadline_note(opportunity: models.Opportunity) -> str:
-    if opportunity.deadline is None:
-        return ""
-    date = opportunity.deadline.strftime("%d %b %Y")
-    if opportunity.deadline_confidence == "inferred":
-        return f"Estimated deadline: {date}"
-    if opportunity.deadline_confidence == "unknown":
-        return f"Deadline (verify at source): {date}"
-    return f"Deadline: {date}"
-
-
-def _render_text_section(
-    heading: str,
-    opportunities: list[models.Opportunity],
-    empty_message: str,
+def _render_weekly_report(
+    user: models.User,
+    data: WeeklyReportData,
+    unsub_url: str | None = None,
     *,
-    include_deadline: bool = False,
-) -> str:
-    lines = [heading]
-    if not opportunities:
-        lines.append(empty_message)
-        return "\n".join(lines)
-
-    for opportunity in opportunities:
-        detail = f" — {_deadline_note(opportunity)}" if include_deadline else ""
-        lines.append(
-            f"- {opportunity.title} at {_company_name(opportunity)}{detail}\n"
-            f"  Source: {opportunity.apply_url}"
-        )
-    return "\n".join(lines)
-
-
-def _render_html_section(
-    heading: str,
-    opportunities: list[models.Opportunity],
-    empty_message: str,
-    *,
-    include_deadline: bool = False,
-) -> str:
-    if not opportunities:
-        body = (
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="background-color:#faf7f0;border:1px solid #e7e0d4;border-collapse:separate;'
-            'border-radius:8px;border-spacing:0;width:100%">'
-            '<tr><td style="padding:14px 16px">'
-            '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-            'line-height:20px;margin:0">'
-            f"{escape(empty_message, quote=True)}</p>"
-            "</td></tr></table>"
-        )
-    else:
-        rows: list[str] = []
-        for opportunity in opportunities:
-            deadline = ""
-            if include_deadline:
-                deadline = (
-                    '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-                    'line-height:20px;margin:0 0 8px">'
-                    f"{escape(_deadline_note(opportunity), quote=True)}</p>"
-                )
-            rows.append(
-                '<tr><td style="border-bottom:1px solid #e7e0d4;padding:14px 0">'
-                "<p style=\"color:#2b2620;font-family:Georgia,'Times New Roman',"
-                "serif;font-size:16px;"
-                'font-weight:700;line-height:22px;margin:0 0 4px">'
-                f"{escape(opportunity.title, quote=True)}</p>"
-                '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-                'line-height:20px;margin:0 0 8px">'
-                f"at {escape(_company_name(opportunity), quote=True)}</p>"
-                f"{deadline}"
-                f'<a href="{escape(opportunity.apply_url, quote=True)}" '
-                'style="color:#5e2b47;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-                'font-weight:700;text-decoration:underline">View at source</a>'
-                "</td></tr>"
-            )
-        body = (
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="border-collapse:collapse;width:100%">'
-            f"{''.join(rows)}"
-            "</table>"
-        )
-
-    return (
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        'style="border-collapse:collapse;width:100%">'
-        '<tr><td style="border-top:1px solid #e7e0d4;padding:20px 0">'
-        "<p style=\"color:#2b2620;font-family:Georgia,'Times New Roman',serif;font-size:18px;"
-        'font-weight:700;line-height:24px;margin:0 0 10px">'
-        f"{escape(heading, quote=True)}</p>"
-        f"{body}"
-        "</td></tr></table>"
-    )
-
-
-def _render_weekly_report(user: models.User, data: WeeklyReportData) -> tuple[str, str]:
+    now: datetime | None = None,
+) -> tuple[str, str]:
     """Render a source-linked report without generating any body content."""
-    greeting_name = (user.display_name or "").strip() or "there"
-    text_parts = [
-        "Your Aspirova weekly career report",
-        f"Hi {greeting_name},",
+    current = now or datetime.now(timezone.utc)
+    sections = [
+        (
+            "Dream-company matches",
+            data.dream_company_matches,
+            "No new dream-company matches this week.",
+        ),
+        (
+            "Closing soon",
+            data.closing_soon,
+            "No tracked opportunities close in the next seven days.",
+        ),
     ]
-    html_intro_parts = [
-        '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:15px;'
-        'line-height:22px;margin:0 0 18px">'
-        f"Hi {escape(greeting_name, quote=True)},</p>"
-    ]
+    # Hidden opportunities are neither running nor sold (README 2026-11-03: Pro sells
+    # only what runs), so an always-empty section would advertise a missing feature.
+    # It appears again as soon as there is something in it.
+    if data.hidden_opportunities:
+        sections.append(
+            (
+                "New hidden opportunities",
+                data.hidden_opportunities,
+                "No new hidden opportunities this week.",
+            )
+        )
+    count = sum(len(items) for _, items, _ in sections)
+    summary = f"{count} {'pick' if count == 1 else 'picks'} for you this week"
+    text_parts = ["Your Aspirova weekly career report", greeting(user.display_name), summary]
+    html_parts = []
     if data.intro:
         text_parts.append(f"AI-assisted overview: {data.intro}")
-        html_intro_parts.append(
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="background-color:#faf7f0;border:1px solid #e7e0d4;border-collapse:separate;'
-            'border-radius:8px;border-spacing:0;margin:0 0 20px;width:100%">'
-            '<tr><td style="padding:14px 16px">'
-            '<p style="color:#2b2620;font-family:Arial,Helvetica,sans-serif;font-size:14px;'
-            'line-height:20px;margin:0"><strong>AI-assisted overview:</strong> '
-            f"{escape(data.intro, quote=True)}</p>"
-            "</td></tr></table>"
-        )
-
-    text_parts.extend(
-        [
-            _render_text_section(
-                "Dream-company matches",
-                data.dream_company_matches,
-                "No new dream-company matches this week.",
-            ),
-            _render_text_section(
-                "Closing soon",
-                data.closing_soon,
-                "No tracked opportunities close in the next seven days.",
-                include_deadline=True,
-            ),
-            _render_text_section(
-                "New hidden opportunities",
-                data.hidden_opportunities,
-                "No new hidden opportunities this week.",
-            ),
-            "Opportunity details can change. Always verify them at the linked source.",
-            text_footer(),
+        html_parts.append(status_panel("accent", ["AI-assisted overview:", data.intro]))
+    for heading, items, empty_message in sections:
+        cards = [
+            opportunity_card(o, now=current, button_url=o.apply_url, deadline_policy="any")
+            for o in items
         ]
+        body = "".join(h for h, _ in cards)
+        if not items:
+            body = (
+                f'<table {TABLE} width="100%" class="em-card" bgcolor="#ffffff" '
+                'style="border:1px solid #e2e7f0;border-radius:8px;margin-bottom:12px">'
+                f'<tr><td class="em-muted" style="color:{MUTED};padding:16px;font-size:14px;'
+                f'line-height:20px">{empty_message}</td></tr></table>'
+            )
+        html_parts.append(section(heading, len(items), body))
+        text_parts.append(heading + "\n\n" + ("\n\n".join(t for _, t in cards) or empty_message))
+    note = "Opportunity details can change. Always verify them at the linked source."
+    html_parts.append(
+        f'<p class="em-muted" style="color:{MUTED};font-size:12px;line-height:18px">{note}</p>'
     )
-    text = "\n\n".join(text_parts)
-
-    html_sections = "".join(
-        [
-            _render_html_section(
-                "Dream-company matches",
-                data.dream_company_matches,
-                "No new dream-company matches this week.",
-            ),
-            _render_html_section(
-                "Closing soon",
-                data.closing_soon,
-                "No tracked opportunities close in the next seven days.",
-                include_deadline=True,
-            ),
-            _render_html_section(
-                "New hidden opportunities",
-                data.hidden_opportunities,
-                "No new hidden opportunities this week.",
-            ),
-        ]
+    # N-09: state the rule behind each section, so every pick is reproducible.
+    reason = (
+        "You get this every week because the weekly career report is on. Dream-company "
+        "matches are new roles at companies you follow; Closing soon lists listings you "
+        "saved whose deadline is in the next 7 days. Change what you get under Manage "
+        "email preferences."
     )
-    body_html = (
-        html_sections
-        + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        'style="border-collapse:collapse;width:100%">'
-        '<tr><td style="padding:18px 0 0">'
-        '<p style="color:#6b6259;font-family:Arial,Helvetica,sans-serif;font-size:12px;'
-        'line-height:18px;margin:0">Opportunity details can change. Always verify them at the '
-        "linked source.</p>"
-        "</td></tr></table>"
-    )
+    text_parts.extend([note, reason, text_footer(unsub_url)])
     html = email_layout(
         title="Your weekly career report",
-        intro_html="".join(html_intro_parts),
-        body_html=body_html,
+        kind_label="Weekly report",
+        unsubscribe_url=unsub_url,
+        greeting=greeting(user.display_name),
+        summary=summary,
+        preheader=summary,
+        body_html="".join(html_parts),
         cta_label="Open Aspirova",
         cta_url=get_settings().site_url,
+        footer_note=reason,
     )
-    return html, text
+    return html, "\n\n".join(text_parts)
 
 
 def _cohort_intro(
@@ -361,37 +260,11 @@ def _cohort_intro(
     return cache[cohort]
 
 
-def _record_delivery(
-    session: Session,
-    user: models.User,
-    data: WeeklyReportData,
-    *,
-    now: datetime,
-    sent: bool,
-) -> None:
-    iso_year, iso_week, _weekday = now.isocalendar()
-    session.add(
-        models.Notification(
-            user_id=user.id,
-            type="weekly_report",
-            opportunity_id=None,
-            status="sent" if sent else "failed",
-            sent_at=now if sent else None,
-            meta={
-                "iso_week": f"{iso_year}-W{iso_week:02d}",
-                "dream_company_match_ids": [item.id for item in data.dream_company_matches],
-                "closing_soon_ids": [item.id for item in data.closing_soon],
-                "hidden_opportunity_ids": [item.id for item in data.hidden_opportunities],
-                "intro_included": data.intro is not None,
-            },
-        )
-    )
-    session.commit()
-
-
 def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dict[str, int]:
     """Build and send at most one report per eligible user per ISO week."""
+    delivery_now = now
     current = _as_utc(now or datetime.now(timezone.utc))
+    budget = EmailBudget.for_step(session, current)
     result = {
         "sent": 0,
         "failed": 0,
@@ -400,7 +273,7 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
     }
 
     recipients: list[models.User] = []
-    for user in session.scalars(select(models.User)).all():
+    for user in session.scalars(select(models.User).where(*recipient_filters())).all():
         if not can(session, user, "weekly_report"):
             result["skipped_ineligible"] += 1
             continue
@@ -413,6 +286,7 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
         recipients.append(user)
 
     if not recipients:
+        budget.log()
         return result
 
     since = current - REPORT_LOOKBACK
@@ -422,6 +296,9 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
 
     for user in recipients:
         try:
+            user = lock_recipient(session, user.id)
+            if user is None:
+                continue
             data = WeeklyReportData(
                 dream_company_matches=_recent_dream_company_matches(
                     session, user.id, since, current
@@ -435,19 +312,45 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
                     now=current,
                 ),
             )
-            html, text = _render_weekly_report(user, data)
-            sent = email_client.send_email(
+            html, text = _render_weekly_report(
+                user, data, unsub_url=unsubscribe_url(user.id, "weekly_report"), now=current
+            )
+            iso_year, iso_week, _ = current.isocalendar()
+            week = f"{iso_year}-W{iso_week:02d}"
+            sent = email_outbox.send(
+                session,
+                send_email,
                 user.email,
                 "Your Aspirova weekly career report",
                 html,
                 text,
+                kind="weekly_report",
+                identity=week,
+                user_id=user.id,
+                headers=list_unsubscribe_headers(user.id, "weekly_report"),
+                receipts=[
+                    {
+                        "meta": {
+                            "iso_week": week,
+                            "dream_company_match_ids": [o.id for o in data.dream_company_matches],
+                            "closing_soon_ids": [o.id for o in data.closing_soon],
+                            "hidden_opportunity_ids": [o.id for o in data.hidden_opportunities],
+                            "intro_included": data.intro is not None,
+                        }
+                    }
+                ],
+                now=delivery_now,
             )
-            _record_delivery(session, user, data, now=current, sent=sent)
+            if sent:
+                budget.record_sent()
             result["sent" if sent else "failed"] += 1
         except Exception:
             session.rollback()
-            logger.exception("weekly report failed for user %s", user.id)
+            logger.warning("email selector failure_count=1")
             result["failed"] += 1
             continue
+        finally:
+            session.commit()
 
+    budget.log()
     return result

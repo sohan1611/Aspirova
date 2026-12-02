@@ -16,7 +16,50 @@ export interface CompanyListItem extends CompanySummary {
   active_count: number;
 }
 
+export interface ListingSafety {
+  kind: "scam" | "recalled";
+  note: string;
+  source_url: string | null;
+  flagged_at: string;
+}
+
+export interface RoleLevel {
+  level: "internship" | "apprenticeship" | "graduate" | "experienced" | "unknown";
+  evidence: string | boolean | null;
+  source: "title" | "category" | "eligibility" | "override";
+}
+
+export type Stage = "school" | "undergraduate" | "postgraduate" | "doctoral" | "recent_graduate";
+export interface EligibilityFact<T> {
+  value: T;
+  evidence: string;
+  source: "title" | "description" | "tags" | "location";
+}
+export interface EligibilityFacts {
+  v: number;
+  grad_years?: EligibilityFact<number[]>;
+  stages?: EligibilityFact<Stage[]>;
+  final_year_only?: EligibilityFact<true>;
+  degree_levels?: EligibilityFact<("diploma" | "bachelor" | "master" | "doctorate")[]>;
+  college_restriction?: EligibilityFact<true>;
+  citizenship?: EligibilityFact<string[]>;
+  remote_mode?: EligibilityFact<"remote" | "hybrid" | "onsite">;
+  remote_regions?: EligibilityFact<string[]>;
+  work_authorization?: EligibilityFact<string[]>;
+  visa_sponsorship?: EligibilityFact<boolean>;
+  timezones?: EligibilityFact<{ min: number; max: number }>;
+}
+
 export interface OpportunityListItem {
+  last_verified_at?: string | null;
+  freshness?: "fresh" | "stale" | null;
+  freshness_reason?: "age" | "verification" | null;
+  stale_after_hours?: number | null;
+  destination_facts?: DestinationFacts | null;
+  eligibility?: EligibilityFacts | null;
+  role_level?: RoleLevel;
+  status?: string;
+  safety?: ListingSafety | null;
   slug: string;
   title: string;
   company: CompanySummary | null;
@@ -38,12 +81,21 @@ export interface OpportunityListItem {
 
 export type BookmarkStage =
   | "saved"
+  | "planned"
   | "applied"
+  | "assessment"
   | "interviewing"
   | "offer"
+  | "rejected"
   | "archived";
 
-export type BugReportCategory = "dead_link" | "wrong_info" | "bug" | "other";
+export interface BookmarkUpdate {
+  status?: BookmarkStage;
+  note?: string | null;
+  status_date?: string | null;
+}
+
+export type BugReportCategory = "dead_link" | "wrong_deadline" | "wrong_company" | "duplicate" | "wrong_info" | "bug" | "other" | "scam";
 
 export interface BugReportRequest {
   category: BugReportCategory;
@@ -55,17 +107,41 @@ export interface BugReportRequest {
 
 export interface BugReportResponse {
   ok: boolean;
+  reference: string;
+}
+
+export interface ReportStatus {
+  reference: string;
+  category: BugReportCategory;
+  status: "open" | "triaged" | "resolved";
+  created_at: string;
+  triaged_at: string | null;
+  resolved_at: string | null;
+  resolution: string | null;
+  resolution_note: string | null;
+  listing_slug: string | null;
+  listing_title: string | null;
 }
 
 export type SavedOpportunityItem = OpportunityListItem & {
   bookmark_status: BookmarkStage;
+  note: string | null;
+  status_date: string | null;
+  status_changed_at: string | null;
+  apply_url: string;
+  destination: ApplyDestination;
 };
 
 export interface DreamCompanyItem {
   company: CompanySummary;
+  roles: string[];
 }
 
 export interface SavedSearchParams {
+  grad_year?: number;
+  stage?: Stage[];
+  eligibility_stated?: boolean;
+  visa?: "needs";
   q?: string | null;
   category?: "internship" | "job" | "hackathon" | "competition" | "scholarship" | null;
   kind?: "roles" | "competitions" | null;
@@ -73,7 +149,7 @@ export interface SavedSearchParams {
   scope?: "abroad" | "domestic" | "both" | null;
   country?: string | null;
   source?: "direct" | "unstop" | "remoteok" | "devpost" | null;
-  experience?: "early" | null;
+  experience?: "early" | "new_grad" | null;
   location?: string[] | null;
   role?: Role | null;
   paid?: boolean | null;
@@ -110,7 +186,39 @@ export interface MatchItem {
   score: number;
 }
 
+export interface ApplyDestination {
+  kind: "company" | "ats" | "job_board" | "event_platform" | "unverified";
+  host: string | null;
+  label: string | null;
+}
+
+export interface DestinationFacts {
+  v: number;
+  valid: boolean;
+  host: string | null;
+  domain: string | null;
+  type: "employer_ats" | "employer_site" | "aggregator" | "government" | "academic" | "competition_platform" | "unknown";
+  employer_verified: boolean;
+  aggregator_warning: boolean;
+  via: string | null;
+  platform?: string | null;
+  status: string;
+  warnings: string[];
+  terminal_host?: string | null;
+  terminal_domain?: string | null;
+  checked_at?: string | null;
+  computed_at?: string | null;
+}
+
+export interface ListingCorrection {
+  at: string;
+  field: string;
+  summary: string;
+}
+
 export interface OpportunityDetail extends OpportunityListItem {
+  corrections?: ListingCorrection[];
+  destination?: ApplyDestination;
   description_raw: string;
   apply_url: string;
   skills: string[];
@@ -145,6 +253,7 @@ export interface ProgrammeListItem {
   slug: string;
   name: string;
   organiser: string;
+  company?: CompanySummary | null;
   category: string;
   country: string | null;
   url: string;
@@ -274,6 +383,24 @@ export interface AccountMe {
   invite_code: string | null;
   notification_prefs: Record<string, boolean>;
   plan: PlanState;
+  digest_status?: DigestStatus | null;
+}
+
+/** The reader's latest daily digest outcome. */
+export interface DigestStatus {
+  last_sent_at: string | null;
+  last_sent_count: number;
+  last_attempt_failed: boolean;
+  last_sent_counts_by_category: Record<string, number>;
+}
+
+/** What the reader's next daily digest would contain if it went out now. */
+export interface DigestPreview {
+  subject: string | null;
+  html: string | null;
+  listing_count: number;
+  hackathon_count: number;
+  window_start: string;
 }
 
 export interface AccountUpdate {
@@ -304,6 +431,7 @@ export interface NotificationItem {
   title: string;
   body: string;
   opportunity_slug: string | null;
+  programme_slug?: string | null;
   opportunity_title: string | null;
   company_name: string | null;
   created_at: string;
@@ -313,4 +441,26 @@ export interface NotificationItem {
 export interface NotificationsResponse {
   items: NotificationItem[];
   unread: number;
+}
+
+export interface SearchRelatedProgramme {
+  entity_type: "programme";
+  slug: string; name: string; organiser: string; category: string; category_label: string;
+  country: string | null;
+  match: "slug" | "acronym" | "name" | "organiser" | "company";
+  edition: import("./hiringCalendar").CalendarItem["edition"] | null;
+  deadline_rolling: boolean;
+  path: string; calendar_path: string; official_url: string;
+}
+
+export interface SearchRelatedCompany extends CompanyListItem {
+  entity_type: "company";
+  match: "exact" | "acronym" | "prefix" | "substring";
+  path: string;
+}
+
+export interface SearchRelatedResponse {
+  q: string;
+  programmes: { total: number; items: SearchRelatedProgramme[] };
+  companies: { total: number; items: SearchRelatedCompany[] };
 }

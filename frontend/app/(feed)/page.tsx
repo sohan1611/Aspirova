@@ -1,15 +1,17 @@
 import { Suspense } from "react";
+import { ListingSnapshotNotice, ListingUnavailable } from "@/components/ListingFeedback";
 import FeedGrid from "@/components/FeedGrid";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import FeedResults from "@/components/FeedResults";
 import MostViewed from "@/components/MostViewed";
 import RecentlyViewed from "@/components/RecentlyViewed";
-import SignedInWelcome from "@/components/SignedInWelcome";
+import HomeActionDesk from "@/components/HomeDesk";
 import SignedOutHero from "@/components/SignedOutHero";
 import StatsBar from "@/components/StatsBar";
 import TopCompanies from "@/components/TopCompanies";
-import { getStats, getTrending } from "@/lib/api";
 import { withBuildFallback } from "@/lib/buildFallback";
+import { getFeed, getStats, getTrending } from "@/lib/api";
+import { fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalendar";
 import { type FeedResultData, defaultFeedRequest, loadFeedData } from "@/lib/feedQuery";
 import type { OpportunityListItem, StatsResponse } from "@/lib/types";
 
@@ -25,12 +27,8 @@ export const revalidate = 21600;
 // default would have quietly reduced this page to a 5-minute cache.
 const PAGE_REVALIDATE = 21600;
 
-async function loadStats(): Promise<StatsResponse | null> {
-  try {
-    return await getStats(PAGE_REVALIDATE);
-  } catch {
-    return null;
-  }
+async function loadStats(signal?: AbortSignal): Promise<StatsResponse | null> {
+  return getStats(PAGE_REVALIDATE, signal);
 }
 
 // Prerendered into the static HTML as the Suspense fallback below. FeedResults
@@ -43,12 +41,14 @@ function DefaultFeed({
   trendingItems,
   cols,
 }: {
-  data: FeedResultData;
+  data: FeedResultData | null;
   trendingItems: OpportunityListItem[];
   cols: number;
 }) {
+  if (!data) return <ListingUnavailable />;
   return (
     <>
+      <div id="feed-search" className="scroll-mt-20" />
       <MostViewed items={trendingItems} />
       <FeedNavigationProvider>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3 pt-10">
@@ -59,6 +59,7 @@ function DefaultFeed({
           </p>
         </div>
         <TopCompanies />
+        {data.loadedAt && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
         <FeedGrid
           items={data.items}
           cols={cols}
@@ -72,29 +73,38 @@ function DefaultFeed({
 export default async function HomePage() {
   const request = defaultFeedRequest();
 
-  const [stats, trending, data] = await Promise.all([
-    loadStats(),
-    getTrending(undefined, PAGE_REVALIDATE),
-    withBuildFallback(
-      () => loadFeedData(request, PAGE_REVALIDATE),
-      () => ({ items: [], total: 0 }),
-    ),
+  const calendarQuery = parseCalendarParams(new URLSearchParams(), todayIST());
+  const asOf = Date.parse(`${calendarQuery.from}T00:00:00+05:30`);
+  // IST midnight can fall inside a six-hour cache bucket. Refresh the closing
+  // snapshot when its cutoff changes, before filtering out yesterday's dates.
+  // Run reads concurrently: each withBuildFallback has a total 40s Vercel
+  // build budget, leaving room under Next's 60s page limit for the recovery
+  // shell to render. A failed/null feed is retried on client mount and by ISR.
+  const [stats, trending, data, closing, calendar] = await Promise.all([
+    withBuildFallback(loadStats, data => data?.opportunities ?? 0).then(state => state.data),
+    withBuildFallback(signal => getTrending(undefined, PAGE_REVALIDATE, true, signal), data => data.items.length).then(state => state.data),
+    withBuildFallback(signal => loadFeedData(request, PAGE_REVALIDATE, signal), data => data.items.length).then(state => state.data),
+    withBuildFallback(signal => getFeed({ sort: "deadline", deadline_confidence: "explicit", limit: 6 }, PAGE_REVALIDATE, signal, `closing:${asOf}`), data => data.items.length).then(state => state.data),
+    withBuildFallback(signal => fetchCalendar(calendarQuery, { signal }, PAGE_REVALIDATE), data => data.items.length).then(state => state.data),
   ]);
 
   return (
     <main className="mx-auto max-w-[1680px] px-4 pb-10 sm:px-6 lg:px-10 xl:px-12">
-      <SignedOutHero />
-      <SignedInWelcome />
+      <SignedOutHero closing={closing?.items ?? null} calendar={calendar?.items ?? null} asOf={asOf} />
+      <HomeActionDesk />
       {stats && <StatsBar stats={stats} />}
       <RecentlyViewed />
 
-      <Suspense
-        fallback={
-          <DefaultFeed data={data} trendingItems={trending.items} cols={request.cols} />
-        }
-      >
-        <FeedResults initialData={data} trendingItems={trending.items} />
-      </Suspense>
+      <section aria-labelledby="home-feed-title" className="pt-6">
+        <h2 id="home-feed-title" className="font-serif text-2xl font-bold">Explore all opportunities</h2>
+        <Suspense
+          fallback={
+            <DefaultFeed data={data} trendingItems={trending?.items ?? []} cols={request.cols} />
+          }
+        >
+          <FeedResults initialData={data} trendingItems={trending?.items ?? []} />
+        </Suspense>
+      </section>
     </main>
   );
 }

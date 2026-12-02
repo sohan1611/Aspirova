@@ -1,14 +1,16 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 export interface CountedFilterOption {
   value: string;
   label: string;
-  count: number;
+  count?: number;
 }
 
 export interface ActiveFilterChip {
@@ -16,6 +18,15 @@ export interface ActiveFilterChip {
   label: ReactNode;
   humanLabel: string;
   onRemove: () => void;
+}
+
+function UncountedFilterInput({ label, onApply, disabled }: { label: string; onApply: (value: string) => void; disabled: boolean }) {
+  const [value, setValue] = useState("");
+  const id = useId();
+  return <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (value.trim()) onApply(value.trim()); }}>
+    <label htmlFor={id} className="text-sm text-muted-foreground">Counts unavailable. Enter {label.toLowerCase()} directly.</label>
+    <div className="flex gap-2"><Input id={id} value={value} onChange={event => setValue(event.target.value)} disabled={disabled} className="min-h-11" /><Button type="submit" variant="outline" className="min-h-11" disabled={disabled || !value.trim()}>Apply</Button></div>
+  </form>;
 }
 
 export function FilterPanelSection({
@@ -53,6 +64,7 @@ export function CountedMultiSelectGroup({
   emptyLabel?: string;
 }) {
   if (options.length === 0) {
+    if (emptyLabel === "Counts unavailable") return <UncountedFilterInput label={label} onApply={onToggle} disabled={disabled} />;
     return <p className="text-sm text-muted-foreground">{emptyLabel}</p>;
   }
 
@@ -60,15 +72,15 @@ export function CountedMultiSelectGroup({
     <div className="grid gap-2" role="group" aria-label={label}>
       {options.map((option) => {
         const isActive = values.includes(option.value);
-        const isDisabled = disabled || option.count <= 0;
+        const isDisabled = disabled || (option.count !== undefined && option.count <= 0);
 
         return (
           <label
             key={option.value}
             className={cn(
-              "flex min-h-11 cursor-pointer items-center gap-3 rounded-md border border-border bg-background px-3 py-2 text-sm transition-[background-color,border-color,box-shadow,color] duration-200 ease-[var(--ease-premium)]",
-              "hover:border-heritage/30 hover:bg-secondary/40",
-              isActive && "border-heritage/30 bg-heritage/10 text-heritage",
+              "flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border bg-background px-3 py-3 text-sm transition-[background-color,border-color,box-shadow,color] duration-200 ease-[var(--ease-premium)]",
+              "hover:border-primary/30 hover:bg-secondary/40",
+              isActive && "border-primary bg-accent text-accent-foreground",
               isDisabled && "cursor-not-allowed opacity-55 hover:border-border hover:bg-background",
             )}
           >
@@ -77,12 +89,12 @@ export function CountedMultiSelectGroup({
               checked={isActive}
               disabled={isDisabled}
               onChange={() => onToggle(option.value)}
-              className="h-4 w-4 shrink-0 rounded border-border bg-background accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed"
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-border bg-background accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed"
             />
-            <span className="min-w-0 flex-1 truncate">{option.label}</span>
-            <span className="tnum shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 break-words" title={option.label}>{option.label}</span>
+            {option.count !== undefined && <span className="tnum shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
               {option.count}
-            </span>
+            </span>}
           </label>
         );
       })}
@@ -106,6 +118,7 @@ export function CountedSingleSelectGroup({
   emptyLabel?: string;
 }) {
   if (options.length === 0) {
+    if (emptyLabel === "Counts unavailable") return <UncountedFilterInput label={label} onApply={onSelect} disabled={disabled} />;
     return <p className="text-sm text-muted-foreground">{emptyLabel}</p>;
   }
 
@@ -113,7 +126,7 @@ export function CountedSingleSelectGroup({
     <div className="grid gap-2" role="group" aria-label={label}>
       {options.map((option) => {
         const isActive = option.value === value;
-        const isDisabled = disabled || option.count <= 0;
+        const isDisabled = disabled || (option.count !== undefined && option.count <= 0);
 
         return (
           <button
@@ -123,16 +136,16 @@ export function CountedSingleSelectGroup({
             disabled={isDisabled}
             onClick={() => onSelect(isActive ? null : option.value)}
             className={cn(
-              "flex min-h-11 items-center gap-3 rounded-md border border-border bg-background px-3 py-2 text-left text-sm transition-[background-color,border-color,box-shadow,color] duration-200 ease-[var(--ease-premium)] disabled:cursor-wait",
-              "hover:border-heritage/30 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-              isActive && "border-heritage/30 bg-heritage/10 text-heritage",
+              "flex min-h-11 items-start gap-3 rounded-md border border-border bg-background px-3 py-3 text-left text-sm transition-[background-color,border-color,box-shadow,color] duration-200 ease-[var(--ease-premium)] disabled:cursor-wait",
+              "hover:border-primary/30 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+              isActive && "border-primary bg-accent text-accent-foreground",
               isDisabled && "opacity-55 hover:border-border hover:bg-background",
             )}
           >
-            <span className="min-w-0 flex-1 truncate">{option.label}</span>
-            <span className="tnum shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 break-words" title={option.label}>{option.label}</span>
+            {option.count !== undefined && <span className="tnum shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
               {option.count}
-            </span>
+            </span>}
           </button>
         );
       })}
@@ -167,7 +180,7 @@ export function ActiveFilterChips({
             aria-label={`Remove ${humanLabel} filter`}
             disabled={disabled}
             onClick={onRemove}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-[color,background-color,box-shadow] duration-200 ease-[var(--ease-premium)] hover:bg-background/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait"
+            className="inline-flex h-11 w-11 shrink-0 sm:h-7 sm:w-7 items-center justify-center rounded-sm text-muted-foreground transition-[color,background-color,box-shadow] duration-200 ease-[var(--ease-premium)] hover:bg-background/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -178,7 +191,7 @@ export function ActiveFilterChips({
           type="button"
           disabled={disabled}
           onClick={onClearAll}
-          className="min-h-7 whitespace-nowrap rounded-sm px-1.5 py-1 text-sm font-medium text-muted-foreground transition-colors duration-200 ease-[var(--ease-premium)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-wait"
+          className="min-h-11 sm:min-h-7 whitespace-nowrap rounded-sm px-1.5 py-1 text-sm font-medium text-muted-foreground transition-colors duration-200 ease-[var(--ease-premium)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-wait"
         >
           Clear all
         </button>

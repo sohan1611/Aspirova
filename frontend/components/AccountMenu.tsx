@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { signOutWithFeedback } from "@/lib/signOut";
 import { createClient } from "@/lib/supabase/client";
 
 function avatarUrlFor(user: User): string | null {
@@ -28,7 +29,7 @@ export default function AccountMenu({ user }: { user: User }) {
         <button
           type="button"
           aria-label="Account menu"
-          className="rounded-full outline-none transition-transform duration-200 ease-premium hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          className="inline-flex size-11 items-center justify-center rounded-full outline-none sm:size-9 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           <AccountAvatar
             email={user.email}
@@ -69,7 +70,7 @@ export default function AccountMenu({ user }: { user: User }) {
             Account
           </Link>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void supabase.auth.signOut()}>
+        <DropdownMenuItem onSelect={() => void signOutWithFeedback(supabase)}>
           <LogOut aria-hidden="true" />
           Sign out
         </DropdownMenuItem>

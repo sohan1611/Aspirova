@@ -24,6 +24,9 @@ dependencies = [
     "openai>=2.44.0",
     "anthropic>=0.116.0",
     "google-auth>=2.30",
+    "pillow>=11",
+    "resvg-py>=0.5.0",
+    "publicsuffixlist==1.1.2.20261109",
 ]
 
 [dependency-groups]
@@ -47,6 +50,7 @@ target-version = "py312"
 [tool.black]
 line-length = 100
 target-version = ["py312"]
+extend-exclude = '(^|/)_local/pytest-delivery-[^/]+/'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

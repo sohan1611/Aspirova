@@ -4,21 +4,17 @@ board never aborts the batch) and change detection (Doc 04 sec 6) gating
 the expensive parse/dedup work. Invoked by GitHub Actions cron, NEVER by
 the API process (Doc 02 sec 3.3 hard rule).
 
-Deliberate Phase-1 simplification: iterates sources/companies directly
-rather than claiming work via the crawl_jobs SKIP LOCKED queue. That queue
-exists to let multiple parallel matrix runners claim disjoint work once
-there are enough sources/companies to need parallelism (Doc 04 sec 4) - at
-12 companies and one adapter, a single sequential pass finishes in well
-under a minute, so building the parallel-claim path now would be scaling
-for anticipated load rather than measured load (Doc 02 sec 5, Doc 08
-binding rule). crawl_jobs remains in the schema, unused, until company
-count actually justifies it - a real future amendment, not silent drift.
+ATS boards are prefetched concurrently, then ingested with bounded workers
+and one session per board. Boards sharing company or listing keys run in
+order within a group. The main thread owns dispatch, budgets and summaries;
+crawl_jobs remains unused.
 """
 
 import argparse
 import hashlib
 import os
 import signal
+import sys
 import threading
 import time
 import traceback
@@ -26,21 +22,29 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TextIO
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.orm import Session
 
 from core import models
 from core.adapters import RawListing
 from core.db import make_engine, verify_connection_guards
+from core.listing_safety import without_manual_override, without_safety_flag
 from crawlers import watchdog
 from crawlers.amazon import AmazonAdapter
 from crawlers.arbeitnow import ArbeitnowAdapter
 from crawlers.ashby import AshbyAdapter
+from crawlers.board_state import board_outcome
 from crawlers.devfolio import DevfolioAdapter
 from crawlers.devpost import DevpostAdapter
 from crawlers.greenhouse import GreenhouseAdapter
+from crawlers.github_lists import GithubListsAdapter
+from crawlers.meity import MeityCareersAdapter
+from crawlers.nic_dii import NicDiiAdapter
+from crawlers.drdo import DrdoAdapter
+from crawlers.nec import NecInternshipsAdapter
+from crawlers.isro import IsroAdapter
 from crawlers.hackerearth import HackerEarthAdapter
 from crawlers.himalayas import HimalayasAdapter
 from crawlers.jobicy import JobicyAdapter
@@ -51,10 +55,23 @@ from crawlers.lever import LeverAdapter
 from crawlers.remoteok import RemoteOkAdapter
 from crawlers.smartrecruiters import SmartRecruitersAdapter
 from crawlers.unstop import UnstopAdapter
+from crawlers.workday import WorkdayAdapter
 from pipeline.company_resolution import resolve_company
 from pipeline.expire import FULL_INVENTORY_SOURCES
-from pipeline.ingest import ingest_one, load_board_state, load_source_raw_listings
+from pipeline.ingest import (
+    claim_legacy_raw_listings,
+    ingest_one,
+    load_board_state,
+    load_source_raw_listings,
+)
+from pipeline.retirement import (
+    GOVERNMENT_NOTICE_SOURCES,
+    ROLLING_WINDOW_SOURCES,
+    meta_without_closed_reason,
+    reopen_government_extension,
+)
 from pipeline.revalidate import notify_changed
+from core.freshness import age_stale_expression, verification_stale_expression
 from scripts.match_prestige import match_prestige
 
 # adapter_key (sources.adapter_key, companies.ats_type - same string, Doc
@@ -70,6 +87,7 @@ ATS_ADAPTERS: dict[str, type] = {
     "lever": LeverAdapter,
     "ashby": AshbyAdapter,
     "smartrecruiters": SmartRecruitersAdapter,
+    "workday": WorkdayAdapter,
 }
 
 # adapter_key -> adapter class, for aggregator sources (Doc 04 sec 1: a
@@ -85,9 +103,19 @@ AGGREGATOR_ADAPTERS: dict[str, type] = {
     "jobicy": JobicyAdapter,
     "remoteok": RemoteOkAdapter,
     "unstop": UnstopAdapter,
+    "github_lists": GithubListsAdapter,
+    "meity_careers": MeityCareersAdapter,
+    "nic_dii": NicDiiAdapter,
+    "drdo": DrdoAdapter,
+    "nec_internships": NecInternshipsAdapter,
+    "isro": IsroAdapter,
 }
 
 ATS_FETCH_MAX_WORKERS = 10
+DEFAULT_ATS_INGEST_WORKERS = 4
+# Production has max_connections=60 (infra/db/provision.sh); the API can use
+# 40 during an overlapping Render deploy. Leave headroom for other clients.
+MAX_ATS_INGEST_WORKERS = 6
 DEFAULT_AGGREGATOR_MAX_SECONDS = 7200.0
 # Per-source aggregator budget. The group ceiling remains a separate hang
 # backstop; it must not turn back into the shared pool that let Unstop consume
@@ -103,6 +131,12 @@ AGGREGATOR_SOURCE_RESERVE_SECONDS: dict[str, float] = {
     "hackerearth": 60.0,
     "himalayas": 1100.0,
     "jobicy": 60.0,
+    "github_lists": 300.0,
+    "meity_careers": 240.0,
+    "nic_dii": 120.0,
+    "drdo": 180.0,
+    "nec_internships": 300.0,
+    "isro": 600.0,
     "remoteok": 300.0,
     "unstop": 1200.0,
 }
@@ -116,10 +150,20 @@ AGGREGATOR_SOURCE_RESERVE_SECONDS: dict[str, float] = {
 #
 # The gap between this soft budget and the ATS step timeout must exceed the
 # SLOWEST SINGLE BOARD, because the deadline only gates whether a board may
-# START; once one is in flight it runs to completion. With a 7200s soft budget
-# and 150-minute step timeout, that in-flight-board gap remains 30 minutes.
+# START; in-flight boards finish side by side, so the gap covers the slowest
+# single board, not their sum. With a 7200s budget and 150-minute step timeout,
+# that gap remains 30 minutes.
 DEFAULT_ATS_MAX_SECONDS = 7200.0
 _STOP_REQUESTED = threading.Event()
+_OUTPUT_LOCK = threading.Lock()
+
+
+def _emit(text: str, *, stream: TextIO | None = None) -> None:
+    with _OUTPUT_LOCK:
+        output = stream if stream is not None else sys.stdout
+        output.write(text + "\n")
+        output.flush()
+
 
 _FULL_LIST_SOURCE_KEYS = {
     "ashby",
@@ -152,21 +196,20 @@ def _truncation_line(event: _TruncationEvent) -> str:
 
 
 def _print_truncation(event: _TruncationEvent) -> None:
-    print(_truncation_line(event), flush=True)
+    _emit(_truncation_line(event))
 
 
 def _print_truncation_summary(events: list[_TruncationEvent]) -> None:
     if not events:
-        print("TRUNCATION SUMMARY: no sources truncated", flush=True)
+        _emit("TRUNCATION SUMMARY: no sources truncated")
         return
 
-    print("TRUNCATION SUMMARY: truncated sources:", flush=True)
+    _emit("TRUNCATION SUMMARY: truncated sources:")
     for event in events:
-        print(
+        _emit(
             "  - "
             f"{event.source}: after {_format_seconds(event.elapsed_seconds)}s "
             f"(budget {_format_seconds(event.budget_seconds)}s)",
-            flush=True,
         )
 
 
@@ -240,6 +283,8 @@ def _coverage_from_adapter(
             else:
                 status = status or "unknown"
                 note = note or "source declares no total"
+            if stopped_early or force_incomplete or health in {"broken", "degraded"}:
+                status = "partial"
             return _coverage_record(
                 fetched=fetched,
                 expected_total=expected_total,
@@ -315,7 +360,16 @@ def _record_crawl_run(
     new_opps: int,
     errors: int,
     log: dict[str, Any],
+    run: models.CrawlRun | None = None,
 ) -> None:
+    if run is not None:
+        run.finished_at = datetime.now(timezone.utc)
+        run.status = status
+        run.listings_found = listings_found
+        run.new_opps = new_opps
+        run.errors = errors
+        run.log = log
+        return
     session.add(
         models.CrawlRun(
             source_id=source_id,
@@ -329,6 +383,17 @@ def _record_crawl_run(
             log=log,
         )
     )
+
+
+def _begin_freshness_run(
+    session: Session, source_id: int, tier: int | None, started_at: datetime, log: dict
+) -> models.CrawlRun:
+    run = models.CrawlRun(
+        source_id=source_id, tier=tier, started_at=started_at, status="running", log=log
+    )
+    session.add(run)
+    session.commit()
+    return run
 
 
 def _merge_coverage(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -483,11 +548,11 @@ def _coverage_line(source_key: str, coverage: dict[str, Any]) -> str:
 
 def _print_coverage_summary(coverage_by_source: dict[str, list[dict[str, Any]]]) -> None:
     if not coverage_by_source:
-        print("COVERAGE: none/? (UNKNOWN - no sources crawled)", flush=True)
+        _emit("COVERAGE: none/? (UNKNOWN - no sources crawled)")
         return
 
     for source_key, records in coverage_by_source.items():
-        print(_coverage_line(source_key, _merge_coverage(records)), flush=True)
+        _emit(_coverage_line(source_key, _merge_coverage(records)))
 
 
 def _order_ats_jobs(
@@ -585,6 +650,84 @@ class _PrefetchedBoard:
     coverage: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class _AtsBoardOutcome:
+    result: dict[str, Any] | None
+    changed_slugs: set[str]
+
+
+def _ats_ingest_groups(
+    jobs: list[_AtsJob], prefetched_boards: dict[str, _PrefetchedBoard]
+) -> list[int]:
+    """Group conflicting boards; each group's id is its earliest position."""
+    parents = list(range(len(jobs)))
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left, right = root(left), root(right)
+        parents[max(left, right)] = min(left, right)
+
+    company_owner: dict[int, int] = {}
+    board_owner: dict[tuple[int, str], int] = {}
+    listing_owner: dict[tuple[int, str], int] = {}
+    for position, job in enumerate(jobs):
+        union(position, company_owner.setdefault(job.company_id, position))
+        union(position, board_owner.setdefault((job.source_id, job.board_token), position))
+        prefetched = prefetched_boards.get(job.company_slug)
+        if prefetched is not None:
+            for raw in prefetched.listings:
+                union(
+                    position, listing_owner.setdefault((job.source_id, raw.external_id), position)
+                )
+    return [root(position) for position in range(len(jobs))]
+
+
+def _ingest_ats_board(
+    engine,
+    job: _AtsJob,
+    prefetched: _PrefetchedBoard,
+    should_stop: Callable[[], bool] | None,
+) -> _AtsBoardOutcome:
+    changed_slugs: set[str] = set()
+    try:
+        # BoardState holds ORM objects across batch commits; expiration would
+        # add a lazy-reload round trip on the next listing touching each row.
+        with Session(engine, expire_on_commit=False) as session:
+            try:
+                source = session.get(models.Source, job.source_id)
+                company = session.scalar(
+                    select(models.Company).where(models.Company.slug == job.company_slug)
+                )
+                result = crawl_company_board(
+                    session,
+                    source,
+                    company,
+                    ATS_ADAPTERS[job.adapter_key],
+                    prefetched=prefetched.listings,
+                    prefetched_health=prefetched.health,
+                    prefetched_coverage=prefetched.coverage,
+                    should_stop=should_stop,
+                    changed_slugs=changed_slugs,
+                )
+            except Exception:
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
+                raise
+    except Exception as exc:
+        # Last-resort isolation includes session setup/teardown failures and
+        # preserves slugs committed before an unexpected board exception.
+        _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {exc}")
+        return _AtsBoardOutcome(None, changed_slugs)
+    return _AtsBoardOutcome(result, changed_slugs)
+
+
 def _state_has_previous_listings(state: object | None) -> bool:
     return bool(getattr(state, "last_content_hash", None))
 
@@ -598,7 +741,12 @@ def _fetch_with_zero_retry(
     raw_listings = list(adapter.fetch())
     health = adapter.health()
     retried_empty = False
-    if retry_empty_once and not raw_listings and health == "ok":
+    if (
+        retry_empty_once
+        and not raw_listings
+        and health == "ok"
+        and getattr(adapter, "last_board_state", None) != "ok"
+    ):
         retried_empty = True
         watchdog.beat(f"{activity}:zero-retry-start")
         raw_listings = list(adapter.fetch())
@@ -631,10 +779,9 @@ def _configured_aggregator_max_seconds() -> float:
     try:
         max_seconds = float(raw_value)
     except ValueError:
-        print(
+        _emit(
             "WARNING: AGGREGATOR_MAX_SECONDS must be a number; "
             f"using {DEFAULT_AGGREGATOR_MAX_SECONDS:.0f} seconds",
-            flush=True,
         )
         return DEFAULT_AGGREGATOR_MAX_SECONDS
 
@@ -649,10 +796,9 @@ def _configured_aggregator_group_max_seconds() -> float:
     try:
         max_seconds = float(raw_value)
     except ValueError:
-        print(
+        _emit(
             "WARNING: AGGREGATOR_GROUP_MAX_SECONDS must be a number; "
             f"using {DEFAULT_AGGREGATOR_GROUP_MAX_SECONDS:.0f} seconds",
-            flush=True,
         )
         return DEFAULT_AGGREGATOR_GROUP_MAX_SECONDS
 
@@ -667,14 +813,25 @@ def _configured_ats_max_seconds() -> float:
     try:
         max_seconds = float(raw_value)
     except ValueError:
-        print(
+        _emit(
             "WARNING: CRAWLER_ATS_MAX_SECONDS must be a number; "
             f"using {DEFAULT_ATS_MAX_SECONDS:.0f} seconds",
-            flush=True,
         )
         return DEFAULT_ATS_MAX_SECONDS
 
     return max(0.0, max_seconds)
+
+
+def _configured_ats_ingest_workers() -> int:
+    raw_value = os.getenv("CRAWLER_ATS_INGEST_WORKERS")
+    if raw_value is None:
+        return DEFAULT_ATS_INGEST_WORKERS
+    try:
+        workers = int(raw_value)
+    except ValueError:
+        _emit("WARNING: CRAWLER_ATS_INGEST_WORKERS must be an integer; using 4 workers")
+        return DEFAULT_ATS_INGEST_WORKERS
+    return max(1, min(workers, MAX_ATS_INGEST_WORKERS))
 
 
 def _fetch_company_board(
@@ -693,37 +850,47 @@ def _fetch_company_board(
     if _is_stop_requested(should_stop):
         return None
 
-    listings, health, empty_after_retry = _fetch_with_zero_retry(
-        adapter,
-        activity=activity,
-        retry_empty_once=job.previously_had_listings,
-    )
+    try:
+        listings, health, empty_after_retry = _fetch_with_zero_retry(
+            adapter,
+            activity=activity,
+            retry_empty_once=job.previously_had_listings,
+        )
+    except Exception as exc:
+        # Persist an error run through the normal ingest path, rather than
+        # dropping the run and accidentally preserving a dead-board streak.
+        _emit(f"ERROR: {activity} fetch failed: {type(exc).__name__}: {exc}")
+        adapter.last_board_state = "error"
+        listings, health, empty_after_retry = [], "degraded", False
     watchdog.beat(f"{activity}:fetched")
     return _PrefetchedBoard(
         listings=listings,
         health=health,
-        coverage=_coverage_from_adapter(
-            adapter,
-            getattr(adapter, "source_slug", job.adapter_key),
-            len(listings),
-            health=health,
-            board_name=job.board_token,
-            force_incomplete=empty_after_retry,
-            incomplete_note=(
-                "previously populated board returned zero listings after one retry"
-                if empty_after_retry
-                else None
+        coverage={
+            **_coverage_from_adapter(
+                adapter,
+                getattr(adapter, "source_slug", job.adapter_key),
+                len(listings),
+                health=health,
+                board_name=job.board_token,
+                force_incomplete=empty_after_retry,
+                incomplete_note=(
+                    "previously populated board returned zero listings after one retry"
+                    if empty_after_retry
+                    else None
+                ),
             ),
-        ),
+            "board_outcome": board_outcome(adapter),
+        },
     )
 
 
 def _prefetch_ats_boards(
     ats_jobs: list[_AtsJob], should_stop: Callable[[], bool] | None = None
 ) -> dict[str, _PrefetchedBoard]:
-    """Fetch ATS boards concurrently while keeping all database work out of
-    worker threads. A failed board is logged and omitted so it cannot abort
-    other boards' fetches or trigger a retry during sequential ingestion.
+    """Fetch ATS boards concurrently without database sessions in fetch
+    workers. A failed board is logged and omitted so it cannot abort
+    other boards' fetches or trigger a retry during ingestion.
     """
     if not ats_jobs or _is_stop_requested(should_stop):
         return {}
@@ -763,9 +930,8 @@ def _prefetch_ats_boards(
                     if board is not None:
                         prefetched[job.company_slug] = board
                 except Exception as exc:
-                    print(
+                    _emit(
                         f"ERROR: {job.company_slug} fetch failed: {type(exc).__name__}: {exc}",
-                        flush=True,
                     )
 
             stopped = _is_stop_requested(should_stop)
@@ -833,8 +999,13 @@ def crawl_company_board(
     }
     run_changed_slugs = changed_slugs if changed_slugs is not None else set()
     committed_changed_slugs: set[str] = set()
+    outcome = {"board_state": "error", "http_status": None}
+    crawl_run = None
 
     try:
+        crawl_run = _begin_freshness_run(
+            session, source_id, tier, started_at, {"board_token": board_token}
+        )
         adapter = adapter_class(board_token=board_token, company_name=company_name)
         state = session.scalar(
             select(models.SourceState).where(
@@ -844,16 +1015,23 @@ def crawl_company_board(
         )
         empty_after_retry = False
         if prefetched is None:
+            had_listings = _state_has_previous_listings(state)
+            session.commit()
             watchdog.beat(f"{activity}:fetch-start")
             raw_listings, health, empty_after_retry = _fetch_with_zero_retry(
                 adapter,
                 activity=activity,
-                retry_empty_once=_state_has_previous_listings(state),
+                retry_empty_once=had_listings,
             )
             watchdog.beat(f"{activity}:fetched")
         else:
             raw_listings = prefetched
             health = prefetched_health if prefetched_health is not None else adapter.health()
+        outcome = (
+            prefetched_coverage.get("board_outcome", outcome)
+            if prefetched is not None and prefetched_coverage
+            else board_outcome(adapter)
+        )
         result["listings_found"] = len(raw_listings)
         board_external_ids = [raw.external_id for raw in raw_listings]
 
@@ -879,11 +1057,7 @@ def crawl_company_board(
             ),
         )
         result["coverage"] = coverage
-        if (
-            coverage.get("mode") == "full_list"
-            and coverage.get("status") == "partial"
-            and result["status"] == "success"
-        ):
+        if coverage.get("status") == "partial" and result["status"] == "success":
             result["status"] = "partial"
 
         if (
@@ -895,12 +1069,29 @@ def crawl_company_board(
             # The skip must still advance both freshness signals, otherwise an
             # unchanged board looks indistinguishable from a vanished one and
             # the expiry sweep below would retire live listings.
+            seen = select(models.RawListing.opportunity_id).where(
+                models.RawListing.source_id == source_id,
+                models.RawListing.external_id.in_(board_external_ids),
+            )
+            _note_freshness_recoveries(session, seen, changed_slugs)
             session.execute(
                 update(models.Opportunity)
-                .where(models.Opportunity.company_id == company.id)
+                .where(
+                    models.Opportunity.company_id == company.id,
+                    # Only listings actually returned by this board were seen.
+                    # Touching the whole company would keep migrated-board and
+                    # aggregator rows fresh forever on unchanged crawls.
+                    models.Opportunity.id.in_(
+                        select(models.RawListing.opportunity_id).where(
+                            models.RawListing.source_id == source_id,
+                            models.RawListing.external_id.in_(board_external_ids),
+                        )
+                    ),
+                )
                 .values(last_seen_at=func.now())
             )
             state.last_crawled_at = datetime.now(timezone.utc)
+            _reopen_seen_inventory_listings(session, seen)
             session.commit()
             watchdog.beat(f"{activity}:unchanged-committed")
             try:
@@ -909,6 +1100,7 @@ def crawl_company_board(
                     source_id=source_id,
                     tier=tier,
                     started_at=started_at,
+                    run=crawl_run,
                     status=result["status"],
                     listings_found=result["listings_found"],
                     new_opps=result["new_opps"],
@@ -918,6 +1110,7 @@ def crawl_company_board(
                             "company_slug": company_slug,
                             "board_token": board_token,
                             "skipped_unchanged": True,
+                            **outcome,
                         },
                         result["coverage"],
                     ),
@@ -928,9 +1121,8 @@ def crawl_company_board(
                     session.rollback()
                 except Exception:
                     pass
-                print(
+                _emit(
                     f"WARNING: failed to record crawl_runs for {company_slug}: {exc}",
-                    flush=True,
                 )
             return result  # change-detection skip: nothing changed since last crawl
 
@@ -953,6 +1145,20 @@ def crawl_company_board(
             company.id,
             board_raw_by_external_id,
         )
+        legacy_external_id = getattr(adapter, "legacy_external_id", None)
+        if legacy_external_id is not None:
+            legacy_by_new_id = {
+                raw.external_id: legacy_id
+                for raw in raw_listings
+                if raw.external_id not in board_raw_by_external_id
+                and (legacy_id := legacy_external_id(raw)) is not None
+                and legacy_id != raw.external_id
+            }
+            claimed = claim_legacy_raw_listings(session, source_id, board_state, legacy_by_new_id)
+            if claimed:
+                # Keep renames through any later listing-batch rollback.
+                session.commit()
+                _emit(f"    {activity} claimed {claimed} legacy external ids")
 
         # Commit every BATCH_SIZE listings, not once per company (the
         # original bug) and not once per listing (the first fix). Per-
@@ -979,6 +1185,42 @@ def crawl_company_board(
         seen_opportunity_ids: set[int] = set()
         pending_changed_slugs: set[str] = set()
 
+        def rollback_batch(exc: Exception, external_id: str) -> None:
+            nonlocal board_raw_by_external_id, board_state
+            nonlocal since_last_commit, pending_new_opps
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            # See the board_state comment above - a rollback can leave
+            # it holding invalid/detached objects from this same
+            # uncommitted batch. Reload fresh rather than risk a later
+            # listing touching one; if the connection itself is what
+            # broke, this raises too and is caught the same way,
+            # exactly like every other per-listing failure here.
+            try:
+                board_raw_by_external_id = load_source_raw_listings(
+                    session,
+                    source_id,
+                    external_ids=board_external_ids,
+                )
+                board_state = load_board_state(
+                    session,
+                    source_id,
+                    company.id,
+                    board_raw_by_external_id,
+                )
+            except Exception:
+                pass
+            since_last_commit = 0
+            pending_new_opps = 0
+            pending_changed_slugs.clear()
+            result["errors"] += 1
+            _emit(
+                f"    {activity} listing error ({external_id}): {type(exc).__name__}: {exc}",
+            )
+
+        last_pending_external_id = ""
         for raw in raw_listings:
             if _is_stop_requested(should_stop):
                 stopped_early = True
@@ -996,6 +1238,7 @@ def crawl_company_board(
                     seen_opportunity_ids=seen_opportunity_ids,
                     changed_slugs=pending_changed_slugs,
                 )
+                last_pending_external_id = raw.external_id
                 since_last_commit += 1
                 if is_new:
                     pending_new_opps += 1
@@ -1010,73 +1253,55 @@ def crawl_company_board(
                     since_last_commit = 0
                     pending_new_opps = 0
             except Exception as exc:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
-                # See the board_state comment above - a rollback can leave
-                # it holding invalid/detached objects from this same
-                # uncommitted batch. Reload fresh rather than risk a later
-                # listing touching one; if the connection itself is what
-                # broke, this raises too and is caught the same way,
-                # exactly like every other per-listing failure here.
-                try:
-                    board_raw_by_external_id = load_source_raw_listings(
-                        session,
-                        source_id,
-                        external_ids=board_external_ids,
-                    )
-                    board_state = load_board_state(
-                        session,
-                        source_id,
-                        company.id,
-                        board_raw_by_external_id,
-                    )
-                except Exception:
-                    pass
-                since_last_commit = 0
-                pending_new_opps = 0
-                pending_changed_slugs.clear()
-                result["errors"] += 1
-                print(
-                    f"    listing error ({raw.external_id}): {type(exc).__name__}: {exc}",
-                    flush=True,
-                )
+                rollback_batch(exc, raw.external_id)
 
         if since_last_commit > 0:
+            try:
+                session.commit()
+                watchdog.beat(f"{activity}:batch-committed")
+                run_changed_slugs.update(pending_changed_slugs)
+                committed_changed_slugs.update(pending_changed_slugs)
+                pending_changed_slugs.clear()
+                result["changed_slugs"] = len(committed_changed_slugs)
+                result["new_opps"] += pending_new_opps
+            except Exception as exc:
+                rollback_batch(exc, last_pending_external_id)
+
+        # Seen timestamps can include linked opportunities outside this company.
+        # Keep those writes in the same rollback/reload boundary as listing batches.
+        try:
+            if seen_opportunity_ids:
+                ids = list(seen_opportunity_ids)
+                for i in range(0, len(ids), 5000):
+                    _note_freshness_recoveries(session, ids[i : i + 5000], changed_slugs)
+                    session.execute(
+                        update(models.Opportunity)
+                        .where(models.Opportunity.id.in_(ids[i : i + 5000]))
+                        .values(last_seen_at=func.now())
+                    )
+                    _reopen_seen_inventory_listings(session, ids[i : i + 5000])
+
+            if _is_stop_requested(should_stop):
+                stopped_early = True
+                result["status"] = "partial"
+
+            if result["errors"] > 0 and result["status"] == "success":
+                result["status"] = "partial"
+
+            if fingerprint is not None and result["status"] == "success":
+                if state is None:
+                    state = models.SourceState(source_id=source_id, page_key=board_token)
+                    session.add(state)
+                state.last_content_hash = fingerprint
+                state.last_crawled_at = datetime.now(timezone.utc)
+
             session.commit()
-            watchdog.beat(f"{activity}:batch-committed")
-            run_changed_slugs.update(pending_changed_slugs)
-            committed_changed_slugs.update(pending_changed_slugs)
-            pending_changed_slugs.clear()
-            result["changed_slugs"] = len(committed_changed_slugs)
-            result["new_opps"] += pending_new_opps
-
-        if seen_opportunity_ids:
-            ids = list(seen_opportunity_ids)
-            for i in range(0, len(ids), 5000):
-                session.execute(
-                    update(models.Opportunity)
-                    .where(models.Opportunity.id.in_(ids[i : i + 5000]))
-                    .values(last_seen_at=func.now())
-                )
-
-        if _is_stop_requested(should_stop):
-            stopped_early = True
-            result["status"] = "partial"
-
-        if result["errors"] > 0 and result["status"] == "success":
-            result["status"] = "partial"
-
-        if fingerprint is not None and result["status"] == "success":
-            if state is None:
-                state = models.SourceState(source_id=source_id, page_key=board_token)
-                session.add(state)
-            state.last_content_hash = fingerprint
-            state.last_crawled_at = datetime.now(timezone.utc)
-
-        session.commit()
-        watchdog.beat(f"{activity}:finished")
+            watchdog.beat(f"{activity}:finished")
+        except Exception as exc:
+            # Not a listing: the seen-stamp / fingerprint write itself failed.
+            rollback_batch(exc, "board finalize")
+            if result["status"] == "success":
+                result["status"] = "partial"
 
     except Exception as exc:
         try:
@@ -1085,6 +1310,7 @@ def crawl_company_board(
             pass
         result["status"] = "failed"
         result["errors"] += 1
+        outcome = {**outcome, "board_state": "error"}
         # A bare `except Exception:` here used to discard the exception
         # entirely, so a source could report "failed, 1 error" with no cause
         # anywhere - not in the workflow log, not in crawl_runs. Crawl
@@ -1094,11 +1320,10 @@ def crawl_company_board(
         # fails a WHOLE source must not be quieter than the one that skips a
         # single row.
         result["failure_reason"] = f"{type(exc).__name__}: {exc}"
-        print(
+        _emit(
             f"    {activity} FAILED: {type(exc).__name__}: {exc}",
-            flush=True,
         )
-        traceback.print_exc()
+        _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
 
     try:
         _record_crawl_run(
@@ -1106,12 +1331,13 @@ def crawl_company_board(
             source_id=source_id,
             tier=tier,
             started_at=started_at,
+            run=crawl_run,
             status=result["status"],
             listings_found=result["listings_found"],
             new_opps=result["new_opps"],
             errors=result["errors"],
             log=_log_with_coverage(
-                {"company_slug": company_slug, "board_token": board_token},
+                {"company_slug": company_slug, "board_token": board_token, **outcome},
                 result["coverage"],
                 result.get("failure_reason"),
             ),
@@ -1122,9 +1348,64 @@ def crawl_company_board(
             session.rollback()
         except Exception:
             pass
-        print(f"WARNING: failed to record crawl_runs for {company_slug}: {exc}", flush=True)
+        _emit(f"WARNING: failed to record crawl_runs for {company_slug}: {exc}")
 
     return result
+
+
+def _note_freshness_recoveries(
+    session: Session,
+    seen_ids: list[int] | Select,
+    changed_slugs: set[str] | None,
+) -> None:
+    """Invalidate only recovered pages; never write or lock a whole board."""
+    if changed_slugs is None:
+        return
+    changed_slugs.update(
+        session.scalars(
+            select(models.Opportunity.slug).where(
+                models.Opportunity.id.in_(seen_ids),
+                models.Opportunity.status == "active",
+                without_safety_flag(),
+                without_manual_override(),
+                models.Opportunity.closed_at.is_not(None)
+                | (~age_stale_expression() & verification_stale_expression()),
+            )
+        ).all()
+    )
+
+
+def _reopen_seen_rolling_listings(session: Session, seen_ids: list[int] | Select) -> None:
+    """Feed presence reverses only an explicit rolling-window TTL closure."""
+    session.execute(
+        update(models.Opportunity)
+        .where(
+            models.Opportunity.id.in_(seen_ids),
+            models.Opportunity.closed_at.is_not(None),
+            models.Opportunity.meta["closed_reason"].astext == "rolling_window_ttl",
+            (models.Opportunity.deadline.is_(None)) | (models.Opportunity.deadline > func.now()),
+            models.Opportunity.status == "active",
+            without_safety_flag(),
+            without_manual_override(),
+        )
+        .values(closed_at=None, meta=meta_without_closed_reason())
+    )
+
+
+def _reopen_seen_inventory_listings(session: Session, seen_ids: list[int] | Select) -> None:
+    """Full-inventory presence cannot override a founder's safety withdrawal."""
+    session.execute(
+        update(models.Opportunity)
+        .where(
+            models.Opportunity.id.in_(seen_ids),
+            models.Opportunity.status == "active",
+            without_safety_flag(),
+            without_manual_override(),
+            models.Opportunity.closed_at.is_not(None),
+            (models.Opportunity.deadline.is_(None)) | (models.Opportunity.deadline > func.now()),
+        )
+        .values(closed_at=None, meta=meta_without_closed_reason())
+    )
 
 
 def crawl_aggregator(
@@ -1188,10 +1469,13 @@ def crawl_aggregator(
     if deadline_monotonic is None and max_seconds is not None:
         deadline_monotonic = crawl_started_monotonic + max_seconds
 
+    crawl_run = None
+
     def stop_now() -> bool:
         return _is_stop_requested(should_stop, deadline_monotonic)
 
     try:
+        crawl_run = _begin_freshness_run(session, source_id, tier, started_at, {"aggregator": True})
         adapter = adapter_class()
         # Nothing may hold a database transaction open across the fetch.
         # The caller opens a Session and reads `Source` before getting here,
@@ -1261,6 +1545,24 @@ def crawl_aggregator(
             and state is not None
             and state.last_content_hash == fingerprint
         ):
+            if raw_listings:
+                # Match the ATS unchanged path, refreshing returned raw IDs only.
+                external_ids = [raw.external_id for raw in raw_listings]
+                for start in range(0, len(external_ids), 5000):
+                    seen = select(models.RawListing.opportunity_id).where(
+                        models.RawListing.source_id == source_id,
+                        models.RawListing.external_id.in_(external_ids[start : start + 5000]),
+                    )
+                    _note_freshness_recoveries(session, seen, changed_slugs)
+                    session.execute(
+                        update(models.Opportunity)
+                        .where(models.Opportunity.id.in_(seen))
+                        .values(last_seen_at=func.now())
+                    )
+                    if source_label in ROLLING_WINDOW_SOURCES:
+                        _reopen_seen_rolling_listings(session, seen)
+                    if source_label in FULL_INVENTORY_SOURCES:
+                        _reopen_seen_inventory_listings(session, seen)
             state.last_crawled_at = datetime.now(timezone.utc)
             session.commit()
             watchdog.beat(f"{activity}:unchanged-committed")
@@ -1270,6 +1572,7 @@ def crawl_aggregator(
                     source_id=source_id,
                     tier=tier,
                     started_at=started_at,
+                    run=crawl_run,
                     status=result["status"],
                     listings_found=result["listings_found"],
                     new_opps=result["new_opps"],
@@ -1285,7 +1588,7 @@ def crawl_aggregator(
                     session.rollback()
                 except Exception:
                     pass
-                print(f"WARNING: failed to record crawl_runs for aggregator: {exc}", flush=True)
+                _emit(f"WARNING: failed to record crawl_runs for aggregator: {exc}")
             return result  # change-detection skip: nothing changed since last crawl
 
         shared_raw_by_external_id: dict[str, models.RawListing] | None = None
@@ -1312,7 +1615,10 @@ def crawl_aggregator(
             try:
                 normalized = adapter.parse(raw)
                 company = resolve_company(
-                    session, normalized.company_name, normalized.company_domain
+                    session,
+                    normalized.company_name,
+                    normalized.company_domain,
+                    logo_hint_url=normalized.company_logo_url,
                 )
                 if shared_raw_by_external_id is None:
                     shared_raw_by_external_id = load_source_raw_listings(session, source_id)
@@ -1324,6 +1630,18 @@ def crawl_aggregator(
                         shared_raw_by_external_id,
                     )
                 board_state = board_states[company.id]
+
+                if source_label in GOVERNMENT_NOTICE_SOURCES:
+                    previous_raw = board_state.raw_by_external_id.get(raw.external_id)
+                    previous = (
+                        board_state.opportunities_by_id.get(previous_raw.opportunity_id)
+                        if previous_raw is not None
+                        else None
+                    )
+                    if previous is not None and reopen_government_extension(
+                        previous, str(source_label), normalized.deadline
+                    ):
+                        pending_changed_slugs.add(previous.slug)
 
                 _opportunity, is_new = ingest_one(
                     session,
@@ -1365,9 +1683,8 @@ def crawl_aggregator(
                 pending_new_opps = 0
                 pending_changed_slugs.clear()
                 result["errors"] += 1
-                print(
+                _emit(
                     f"    listing error ({raw.external_id}): {type(exc).__name__}: {exc}",
-                    flush=True,
                 )
 
         if since_last_commit > 0:
@@ -1386,6 +1703,7 @@ def crawl_aggregator(
         if seen_opportunity_ids:
             seen_ids = list(seen_opportunity_ids)
             for start in range(0, len(seen_ids), 5000):
+                _note_freshness_recoveries(session, seen_ids[start : start + 5000], changed_slugs)
                 session.execute(
                     update(models.Opportunity)
                     .where(models.Opportunity.id.in_(seen_ids[start : start + 5000]))
@@ -1395,16 +1713,10 @@ def crawl_aggregator(
                 # A source listing a listing as open is direct evidence it is open
                 # under the absence ruling; a past deadline still proves closure.
                 for start in range(0, len(seen_ids), 5000):
-                    session.execute(
-                        update(models.Opportunity)
-                        .where(
-                            models.Opportunity.id.in_(seen_ids[start : start + 5000]),
-                            models.Opportunity.closed_at.is_not(None),
-                            (models.Opportunity.deadline.is_(None))
-                            | (models.Opportunity.deadline > func.now()),
-                        )
-                        .values(closed_at=None)
-                    )
+                    _reopen_seen_inventory_listings(session, seen_ids[start : start + 5000])
+            if source_label in ROLLING_WINDOW_SOURCES:
+                for start in range(0, len(seen_ids), 5000):
+                    _reopen_seen_rolling_listings(session, seen_ids[start : start + 5000])
             session.commit()
 
         if stop_now():
@@ -1454,11 +1766,14 @@ def crawl_aggregator(
         # fails a WHOLE source must not be quieter than the one that skips a
         # single row.
         result["failure_reason"] = f"{type(exc).__name__}: {exc}"
-        print(
+        _emit(
             f"    {activity} FAILED: {type(exc).__name__}: {exc}",
-            flush=True,
         )
-        traceback.print_exc()
+        _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
+
+    if source_label == "github_lists" and result["status"] != "success":
+        # Retirement reads coverage, so ingestion failures must also fail closed.
+        result["coverage"] = result["coverage"] | {"status": "partial"}
 
     try:
         _record_crawl_run(
@@ -1466,6 +1781,7 @@ def crawl_aggregator(
             source_id=source_id,
             tier=tier,
             started_at=started_at,
+            run=crawl_run,
             status=result["status"],
             listings_found=result["listings_found"],
             new_opps=result["new_opps"],
@@ -1482,7 +1798,7 @@ def crawl_aggregator(
             session.rollback()
         except Exception:
             pass
-        print(f"WARNING: failed to record crawl_runs for aggregator: {exc}", flush=True)
+        _emit(f"WARNING: failed to record crawl_runs for aggregator: {exc}")
 
     return result
 
@@ -1492,19 +1808,61 @@ def _refresh_prestige_matches(engine) -> dict[str, object] | None:
         with Session(engine) as session:
             result = match_prestige(session)
     except Exception as exc:
-        print(
+        _emit(
             "WARNING: prestige match after crawl failed: " f"{type(exc).__name__}: {exc}",
-            flush=True,
         )
         return None
 
-    print(
+    _emit(
         "prestige match after crawl: "
         f"scanned {result['scanned']}, ranked {result['ranked']}, "
         f"unranked {result['unranked']}",
-        flush=True,
     )
     return result
+
+
+def _begin_ats_freshness_batch(engine, tier: int, ats_jobs: list[_AtsJob]) -> dict[int, int]:
+    batch_run_ids = {}
+    if ats_jobs:
+        with Session(engine) as guard_session:
+            for source_id in sorted({job.source_id for job in ats_jobs}):
+                marker = models.CrawlRun(
+                    source_id=source_id,
+                    tier=tier,
+                    started_at=datetime.now(timezone.utc),
+                    status="running",
+                    log={"freshness_batch": True},
+                )
+                guard_session.add(marker)
+                guard_session.flush()
+                batch_run_ids[source_id] = marker.id
+            guard_session.commit()
+
+    return batch_run_ids
+
+
+def _finish_ats_freshness_batch(
+    engine,
+    batch_run_ids: dict[int, int],
+    ats_jobs: list[_AtsJob],
+    ats_coverage: dict[int, dict[str, Any]],
+) -> None:
+    if batch_run_ids:
+        with Session(engine) as guard_session:
+            for source_id, marker_id in batch_run_ids.items():
+                positions = [p for p, job in enumerate(ats_jobs) if job.source_id == source_id]
+                complete = all(
+                    ats_coverage.get(p, {}).get("status") == "complete" for p in positions
+                )
+                guard_session.execute(
+                    update(models.CrawlRun)
+                    .where(models.CrawlRun.id == marker_id)
+                    .values(
+                        status="success" if complete else "partial",
+                        finished_at=datetime.now(timezone.utc),
+                    )
+                )
+            guard_session.commit()
 
 
 def run_tier(
@@ -1514,6 +1872,7 @@ def run_tier(
     aggregator_max_seconds: float | None = None,
     aggregator_group_max_seconds: float | None = None,
     ats_max_seconds: float | None = None,
+    ats_ingest_workers: int | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> None:
     if aggregator_max_seconds is None:
@@ -1522,6 +1881,11 @@ def run_tier(
         aggregator_group_max_seconds = _configured_aggregator_group_max_seconds()
     if ats_max_seconds is None:
         ats_max_seconds = _configured_ats_max_seconds()
+    workers = (
+        _configured_ats_ingest_workers()
+        if ats_ingest_workers is None
+        else max(1, min(ats_ingest_workers, MAX_ATS_INGEST_WORKERS))
+    )
     if should_stop is None:
         should_stop = _STOP_REQUESTED.is_set
 
@@ -1634,9 +1998,8 @@ def run_tier(
         watchdog.beat(f"{group}:worklist-loaded")
 
     # Fetches are pure HTTP and may safely overlap. The gather session above
-    # is already closed here; worker threads never receive a Session or ORM
-    # object. Ingest remains below in the original one-session-per-board
-    # sequence, so the Supabase session-mode pool sees no extra connections.
+    # is already closed here. Ingest workers each open their own board session;
+    # no Session or ORM object crosses threads. Conflicting boards serialize.
     # Soft wall-clock budget: stop the ATS loop cleanly before the workflow's
     # hard step cap, so committed boards persist and the aggregator + tail
     # steps still run (a completed, GREEN run) instead of a SIGKILL at the cap.
@@ -1652,85 +2015,119 @@ def run_tier(
     ats_started_monotonic = time.monotonic() if ats_jobs else 0.0
     ats_deadline_monotonic = ats_started_monotonic + ats_max_seconds if ats_jobs else 0.0
 
+    batch_run_ids = _begin_ats_freshness_batch(engine, tier, ats_jobs)
+
     prefetched_boards = _prefetch_ats_boards(ats_jobs, should_stop=should_stop)
 
-    for job in ats_jobs:
+    groups = _ats_ingest_groups(ats_jobs, prefetched_boards)
+    _emit(f"ATS INGEST: {len(ats_jobs)} boards, {len(set(groups))} groups, {workers} workers")
+    ats_coverage: dict[int, dict[str, Any]] = {}
+    ats_truncation: _TruncationEvent | None = None
+    ats_stop_message: str | None = None
+
+    def may_start_board() -> bool:
+        nonlocal ats_truncation, ats_stop_message
         if _is_stop_requested(should_stop):
-            event = _TruncationEvent(
+            ats_truncation = _TruncationEvent(
                 source="ATS",
                 elapsed_seconds=time.monotonic() - ats_started_monotonic,
                 budget_seconds=ats_max_seconds,
             )
-            truncations.append(event)
-            _print_truncation(event)
-            print("Stop requested; ending ATS ingestion after committed work", flush=True)
-            break
+            ats_stop_message = "Stop requested; ending ATS ingestion after committed work"
+            return False
         now_monotonic = time.monotonic()
         if now_monotonic >= ats_deadline_monotonic:
-            event = _TruncationEvent(
+            ats_truncation = _TruncationEvent(
                 source="ATS",
                 elapsed_seconds=now_monotonic - ats_started_monotonic,
                 budget_seconds=ats_max_seconds,
             )
-            truncations.append(event)
-            _print_truncation(event)
-            print("ATS time budget reached; ending after committed work", flush=True)
-            break
+            ats_stop_message = "ATS time budget reached; ending after committed work"
+            return False
+        return True
 
-        prefetched = prefetched_boards.get(job.company_slug)
-        if prefetched is None:
-            # _prefetch_ats_boards already logged the isolated fetch error.
-            coverage_by_source.setdefault(job.adapter_key, []).append(
-                _coverage_from_adapter(
-                    object(),
-                    job.adapter_key,
-                    0,
-                    health="degraded",
-                    board_name=job.board_token,
-                    incomplete_note="board fetch failed before ingestion",
-                )
-            )
-            continue
+    def record_fetch_failure(position: int, job: _AtsJob) -> None:
+        # _prefetch_ats_boards already logged the isolated fetch error.
+        ats_coverage[position] = _coverage_from_adapter(
+            object(),
+            job.adapter_key,
+            0,
+            health="degraded",
+            board_name=job.board_token,
+            incomplete_note="board fetch failed before ingestion",
+        )
 
-        # expire_on_commit=False: board_state (loaded once per company in
-        # crawl_company_board) holds ORM objects across several batch
-        # commits within this same company's crawl - without this, each
-        # commit would expire them, and the next listing that touches one
-        # would pay a lazy-reload round trip, quietly clawing back the
-        # round trips this refactor exists to eliminate.
-        with Session(engine, expire_on_commit=False) as session:
-            source = session.get(models.Source, job.source_id)
-            company = session.scalar(
-                select(models.Company).where(models.Company.slug == job.company_slug)
-            )
-            try:
-                result = crawl_company_board(
-                    session,
-                    source,
-                    company,
-                    ATS_ADAPTERS[job.adapter_key],
-                    prefetched=prefetched.listings,
-                    prefetched_health=prefetched.health,
-                    prefetched_coverage=prefetched.coverage,
-                    should_stop=should_stop,
-                    changed_slugs=changed_slugs,
-                )
-            except Exception as exc:
-                # Last-resort safety net: crawl_company_board already
-                # catches its own failures, but per-source isolation (Doc
-                # 04 sec 7) must hold even against a bug in that handling
-                # itself - one company can never take down the batch.
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
-                print(f"ERROR: {job.company_slug} crawl raised unexpectedly: {exc}", flush=True)
-                continue
-            print(f"{job.company_slug}: {result}", flush=True)
+    def merge_outcome(position: int, job: _AtsJob, outcome: _AtsBoardOutcome) -> None:
+        result = outcome.result
+        if result is not None:
+            _emit(f"{job.company_slug}: {result}")
             watchdog.beat(f"{job.adapter_key}:{job.board_token}:source-finished")
-            coverage = result.get("coverage")
-            if isinstance(coverage, dict):
-                coverage_by_source.setdefault(job.adapter_key, []).append(coverage)
+        changed_slugs.update(outcome.changed_slugs)
+        if result is not None and isinstance(result.get("coverage"), dict):
+            ats_coverage[position] = result["coverage"]
+
+    if workers == 1:
+        # Preserve the original inline order and exactly one clock read per
+        # board-start check (plus the ATS start), including fetch failures.
+        for position, job in enumerate(ats_jobs):
+            if not may_start_board():
+                break
+            prefetched = prefetched_boards.get(job.company_slug)
+            if prefetched is None:
+                record_fetch_failure(position, job)
+                continue
+            merge_outcome(position, job, _ingest_ats_board(engine, job, prefetched, should_stop))
+    elif ats_jobs:
+        executor = ThreadPoolExecutor(
+            max_workers=min(workers, len(ats_jobs)), thread_name_prefix="ats-ingest"
+        )
+        pending = list(range(len(ats_jobs)))
+        in_flight = {}
+        busy_groups: set[int] = set()
+        try:
+            while pending or in_flight:
+                while ats_truncation is None and pending and len(in_flight) < workers:
+                    # The first eligible board is always the oldest pending
+                    # member of its group; a busy group never blocks others.
+                    position = next(
+                        (index for index in pending if groups[index] not in busy_groups), None
+                    )
+                    if position is None:
+                        break
+                    if not may_start_board():
+                        break
+                    pending.remove(position)
+                    job = ats_jobs[position]
+                    prefetched = prefetched_boards.get(job.company_slug)
+                    if prefetched is None:
+                        record_fetch_failure(position, job)
+                        continue
+                    future = executor.submit(
+                        _ingest_ats_board, engine, job, prefetched, should_stop
+                    )
+                    in_flight[future] = position
+                    busy_groups.add(groups[position])
+
+                if not in_flight:
+                    break
+                completed, _ = wait(in_flight, timeout=0.5, return_when=FIRST_COMPLETED)
+                for future in sorted(completed, key=in_flight.__getitem__):
+                    position = in_flight.pop(future)
+                    merge_outcome(position, ats_jobs[position], future.result())
+                    busy_groups.remove(groups[position])
+        finally:
+            # A budget/stop gates starts only; submitted boards always drain.
+            executor.shutdown(wait=True)
+
+    if ats_truncation is not None:
+        truncations.append(ats_truncation)
+        _print_truncation(ats_truncation)
+        _emit(ats_stop_message)
+
+    for position, coverage in sorted(ats_coverage.items()):
+        coverage_by_source.setdefault(ats_jobs[position].adapter_key, []).append(coverage)
+
+    _finish_ats_freshness_batch(engine, batch_run_ids, ats_jobs, ats_coverage)
 
     aggregator_started_monotonic = time.monotonic()
     aggregator_group_deadline_monotonic = (
@@ -1746,7 +2143,7 @@ def run_tier(
             )
             truncations.append(event)
             _print_truncation(event)
-            print("Stop requested; ending aggregator crawl after committed work", flush=True)
+            _emit("Stop requested; ending aggregator crawl after committed work")
             break
 
         now_monotonic = time.monotonic()
@@ -1758,7 +2155,7 @@ def run_tier(
             )
             truncations.append(event)
             _print_truncation(event)
-            print("Aggregator time budget reached; ending after committed work", flush=True)
+            _emit("Aggregator time budget reached; ending after committed work")
             break
 
         # A per-source budget alone does NOT guarantee every source runs: with
@@ -1814,11 +2211,9 @@ def run_tier(
                     session.rollback()
                 except Exception:
                     pass
-                print(
-                    f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}", flush=True
-                )
+                _emit(f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}")
                 continue
-            print(f"{adapter_key} (aggregator): {result}", flush=True)
+            _emit(f"{adapter_key} (aggregator): {result}")
             watchdog.beat(f"{adapter_key}:source-finished")
             coverage = result.get("coverage")
             if isinstance(coverage, dict):
