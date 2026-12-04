@@ -43,7 +43,9 @@ def authored_programmes(*, today: date) -> list:
                     notes=window["notes"],
                 )
             )
-            if year >= 9999 or not projection_needed(year, status, opening, closing, at_day(today)):
+            if year >= 9999 or not projection_needed(
+                year, status, opening, closing, at_day(today), closes_timezone=zone
+            ):
                 break
             year, status = year + 1, "expected"
             opening, closing = projected_boundaries(opening, closing, zone)

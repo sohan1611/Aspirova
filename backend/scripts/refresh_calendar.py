@@ -85,7 +85,12 @@ def apply_page(
 
 def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) -> bool:
     if edition.year >= 9999 or not projection_needed(
-        edition.year, edition.status, edition.opens_at, edition.closes_at, now
+        edition.year,
+        edition.status,
+        edition.opens_at,
+        edition.closes_at,
+        now,
+        closes_timezone=edition.closes_timezone,
     ):
         return False
     opening, closing = projected_boundaries(

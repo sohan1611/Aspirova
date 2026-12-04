@@ -259,9 +259,7 @@ def render_programme_watch_updates(updates: list[ProgrammeWatchUpdate]) -> tuple
             precision = meta.get(key.replace("_at", "_precision"))
             value = _date_label(meta.get(key), precision, meta.get(key.replace("_at", "_timezone")))
             if value:
-                dates.append(
-                    f"{'Expected deadline' if key == 'closes_at' and precision == 'month' else label}: {value}"
-                )
+                dates.append(f"{label}: {value}")
         if meta.get("event") == "deadline_changed" and meta.get("closes_at") is None:
             dates.append("Deadline: Not announced")
         dates_text = " · ".join(dates)

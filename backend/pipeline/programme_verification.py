@@ -142,6 +142,15 @@ class CalendarPageFetcher:
         return "inconclusive", None
 
 
+_OFFICIAL_BOUNDARY_RE = re.compile(
+    r"\b(?P<word>last date|deadline|apply by|applications?\s+(?:open|opens|close|closes)|registration\s+closes)"
+    r"\b\s*(?:for applications?\s*)?(?:on|is|by|:|-)?\s*(?P<boundary>"
+    + CALENDAR_DAY_RE.pattern
+    + r")",
+    re.I,
+)
+
+
 def extract_official_calendar_boundaries(
     html: str, *, cycle_year: int, cycle_start: datetime
 ) -> dict[str, ParsedDate]:
@@ -149,26 +158,19 @@ def extract_official_calendar_boundaries(
     soup = BeautifulSoup(html, "html.parser")
     for element in soup(["script", "style", "nav", "footer", "header"]):
         element.decompose()
-    pattern = re.compile(
-        r"\b(?P<word>last date|deadline|apply by|applications?\s+(?:open|opens|close|closes)|registration\s+closes)"
-        r"\b\s*(?:for applications?\s*)?(?:on|is|by|:|-)?\s*(?P<date>"
-        + CALENDAR_DAY_RE.pattern
-        + r")",
-        re.I,
-    )
     candidates: dict[str, dict[tuple, ParsedDate]] = {"opens_at": {}, "closes_at": {}}
     blocks = soup.find_all(["p", "li", "tr", "dd", "h1", "h2", "h3"]) or [soup]
     for block in blocks:
         text = block.get_text(" ", strip=True)
         if len(text) > 1200 or not re.search(rf"\b{cycle_year}\b", text):
             continue
-        for match in pattern.finditer(text):
+        for match in _OFFICIAL_BOUNDARY_RE.finditer(text):
             if re.search(
                 r"\b(?:expected|tentative)\b\s*$", text[: match.start()], re.I
             ) or re.match(r"\s*,?\s*\(?\s*(?:expected|tentative)\b", text[match.end() :], re.I):
                 continue
             field = "opens_at" if re.search(r"\bopens?\b", match["word"], re.I) else "closes_at"
-            parsed = parse_calendar_date(match["date"])
+            parsed = parse_calendar_date(match["boundary"])
             value = parsed.start if field == "opens_at" else parsed.end
             if value is None or parsed.precision not in {"day", "minute"}:
                 continue

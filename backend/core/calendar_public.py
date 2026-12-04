@@ -3,7 +3,6 @@
 import calendar as month_calendar
 from datetime import date, datetime, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
@@ -14,6 +13,7 @@ from core.hiring_calendar import (
     ROWS,
     SLUG_BY_ROW_ID,
     at_day,
+    calendar_closing_boundary,
     calendar_metadata,
     hard_closing,
     has_rolling_deadline,
@@ -217,14 +217,6 @@ def _item(
     )
 
 
-def _range_closing(closing: datetime | None, zone: str | None) -> datetime | None:
-    # Calendar filters use dates. Keep the official day even if the actual
-    # instant lands on an adjacent date in the calendar's default timezone.
-    return (
-        at_day(closing.astimezone(ZoneInfo(zone)).date(), end=True) if closing and zone else closing
-    )
-
-
 def build_calendar(
     programmes: list[Programme],
     start: date,
@@ -301,7 +293,7 @@ def build_calendar(
                 )
                 if unpublished:
                     closing = None
-                range_closing = _range_closing(
+                range_closing = calendar_closing_boundary(
                     closing, edition.closes_timezone if not meta.get("recurrence") else None
                 )
                 right = end_at if unpublished else range_closing or opening
@@ -334,13 +326,13 @@ def build_calendar(
         count = sum(
             (
                 item.edition.opens_at
-                or _range_closing(item.edition.closes_at, item.edition.closes_timezone)
+                or calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
             )
             <= right
             and (
                 end_at
                 if item.edition.closes_at is None and item.edition.status == "open"
-                else _range_closing(item.edition.closes_at, item.edition.closes_timezone)
+                else calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
                 or item.edition.opens_at
             )
             >= left

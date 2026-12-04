@@ -110,6 +110,13 @@ def at_day(value: date, *, end: bool = False, zone: tzinfo = IST) -> datetime:
     return datetime.combine(value, time.max if end else time.min, zone)
 
 
+def calendar_closing_boundary(closing: datetime | None, zone: str | None) -> datetime | None:
+    """Place the official closing day on the calendar's IST date axis."""
+    if closing is None or zone is None:
+        return closing
+    return at_day(closing.astimezone(ZoneInfo(zone)).date(), end=True)
+
+
 def month_date(year: int, month: int, *, end: bool = False) -> datetime:
     day = calendar.monthrange(year, month)[1] if end else 1
     return at_day(date(year, month, day), end=end)
@@ -158,8 +165,13 @@ def parse_calendar_date(text: str, *, year: int = 2027) -> ParsedDate:
     clean = re.sub(r"^(?:expected|tentative)\s*(?:(?:in|by|on)\b\s*|:\s*)?", "", clean, flags=re.I)
     clean = re.sub(r"^(listed by|open by|live by|early|late|mid)\s+", "", clean, flags=re.I)
     day_match = CALENDAR_DAY_RE.match(clean)
+    annotations = clean[day_match.end() :] if day_match else ""
     try:
-        if day_match and re.fullmatch(r"(?:\s*\([^\d:)]*\))*\s*", clean[day_match.end() :]):
+        if (
+            day_match
+            and re.fullmatch(r"(?:\s*\([^)]*\))*\s*", annotations)
+            and not re.search(rf"\b{_CLOCK_PATTERN}\b", annotations, re.I)
+        ):
             value = _calendar_day(day_match["date"])
             if expected:
                 return ParsedDate(
@@ -350,10 +362,20 @@ def official_status(
 
 
 def projection_needed(
-    year: int, status: str, opening: datetime | None, closing: datetime | None, now: datetime
+    year: int,
+    status: str,
+    opening: datetime | None,
+    closing: datetime | None,
+    now: datetime,
+    *,
+    closes_timezone: str | None = None,
 ) -> bool:
     """Include expired tentative windows and preceding-year intake applications."""
     boundary = closing or opening
+    last_visible_day = calendar_closing_boundary(closing, closes_timezone)
+    if closing is not None and last_visible_day is not None:
+        # A cutoff can still be hours away when its official day leaves the calendar.
+        boundary = min(closing, last_visible_day)
     return status == "closed" or year < now.year or bool(boundary and boundary < now)
 
 
