@@ -5,14 +5,17 @@ must not hide the previous edition closing. Recurring programmes retain a state
 per occurrence, using the calendar's own provenance and status rules.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 import json
+from zoneinfo import ZoneInfo
 
 from core.hiring_calendar import (
     IST,
     SLUG_BY_ROW_ID,
     calendar_metadata,
+    hard_closing,
     has_rolling_deadline,
+    legacy_boundary_precision,
     official_status,
     recurrence_is_official,
     recurrence_windows,
@@ -21,10 +24,14 @@ from core.hiring_calendar import (
 from core.models import Programme, ProgrammeEdition
 
 
-def _boundary(value: datetime | None, precision: str | None) -> str | None:
-    if value is None:
+def _boundary(
+    value: datetime | None, precision: str | None, timezone: str | None = None
+) -> str | None:
+    if value is None or precision == "unknown":
         return None
-    local = value.astimezone(IST)
+    if precision == "minute":
+        return value.astimezone(UTC).isoformat(timespec="minutes")
+    local = value.astimezone(ZoneInfo(timezone) if timezone else IST)
     # Month boundaries are storage conventions, not official days to announce.
     return local.strftime("%Y-%m" if precision == "month" else "%Y-%m-%d")
 
@@ -47,6 +54,8 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
     for edition in sorted(editions.values(), key=lambda item: item.year):
         if edition.status == "discontinued":
             continue
+        stored_precision = edition.closes_precision if not rule else None
+        closes_timezone = edition.closes_timezone if not rule else None
         notes = edition.notes or ""
         rolling_deadline = has_rolling_deadline(meta, notes) or (
             "calendar_deadline_rolling" in notes and "calendar_exact_closes_at" not in notes
@@ -62,24 +71,20 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
             status = edition.status
             if rule:
                 status = "announced" if official_rule else "expected"
-            status = official_status(status, opening, closing, now)
+            status = official_status(status, opening, hard_closing(closing, stored_precision), now)
             precision = {}
             for field, boundary in (("opens_at", opening), ("closes_at", closing)):
-                default = (
-                    rule["precision"]
-                    if rule
-                    else source.get(field.replace("_at", "_precision")) or "day"
+                precision[field] = legacy_boundary_precision(
+                    field,
+                    boundary,
+                    status=status,
+                    notes=notes,
+                    source=source,
+                    rule=rule,
+                    official_rule=official_rule,
                 )
-                exact = f"calendar_exact_{field}" in notes
-                precision[field] = (
-                    (
-                        "month"
-                        if status == "expected"
-                        else "day" if exact or official_rule else default
-                    )
-                    if boundary
-                    else None
-                )
+            if closing is not None and stored_precision is not None:
+                precision["closes_at"] = stored_precision
             windows.append(
                 {
                     "key": f"{edition.year}:{occurrence}",
@@ -88,9 +93,14 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
                     "status": status,
                     "basis": "tentative" if status == "expected" else "official",
                     "opens_at": _boundary(opening, precision["opens_at"]),
-                    "closes_at": _boundary(closing, precision["closes_at"]),
+                    "closes_at": _boundary(closing, precision["closes_at"], closes_timezone),
                     "opens_precision": precision["opens_at"],
                     "closes_precision": precision["closes_at"],
+                    **(
+                        {"closes_timezone": closes_timezone}
+                        if precision["closes_at"] == "minute"
+                        else {}
+                    ),
                 }
             )
     return {"version": 1, "windows": windows}

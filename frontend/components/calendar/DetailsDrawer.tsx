@@ -3,49 +3,27 @@
 import { useState } from "react";
 import { Copy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import AddToCalendar from "@/components/AddToCalendar";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { buildIcs, googleCalendarUrl } from "@/lib/calendar";
-import { calendarParams, dateLabel, officialDeadline, registrationEvents } from "@/lib/hiringCalendar";
+import { calendarDeadlineEvent, calendarParams, dateLabel, registrationEvents, shortDate } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery } from "@/lib/hiringCalendar";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { CALENDAR_INPUT, CategoryBadge, HowToApply, OfficialLink, StatusBadge } from "./CalendarItem";
+import DeadlineTime from "./DeadlineTime";
 import { ProgrammeWatchButton } from "./ProgrammeWatches";
 import { WATCH_UPDATES_COPY } from "@/lib/programmeWatches";
 
 function CalendarActions({ item }: { item: CalendarItem }) {
-  const deadline = officialDeadline(item);
-  if (!deadline) return null;
-  const event = {
-    slug: item.id.replace(/:/g, "-"), title: item.programme.name, deadline,
-    url: safeExternalUrl(item.programme.url) ?? "", estimated: false
-  };
-  const google = safeExternalUrl(googleCalendarUrl(event));
-  function download() {
-    const blob = new Blob([buildIcs(event)], { type: "text/calendar;charset=utf-8" });
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = `${event.slug}-deadline.ics`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  }
-  return <section className="space-y-2" aria-label="Add official deadline to calendar">
-    <h3 className="text-sm font-semibold">Add deadline to calendar</h3>
-    <div className="flex flex-wrap gap-2">
-      {google && <Button variant="outline" className="min-h-11" asChild><a href={google} target="_blank" rel="noopener noreferrer">Google Calendar</a></Button>}
-      <Button variant="outline" className="min-h-11" onClick={download}>Download .ics</Button>
-    </div>
-  </section>;
+  const event = calendarDeadlineEvent(item, safeExternalUrl(item.programme.url) ?? "");
+  return event ? <AddToCalendar event={event} expanded /> : null;
 }
 
 function KeyDates({ item }: { item: CalendarItem }) {
   const events = registrationEvents(item);
   const rows = [
     { label: "Registration opens", kind: "opens", value: "" },
-    { label: "Registration closes", kind: "closes", value: item.metadata.deadline_rolling ? "Rolling · apply early" : "" },
+    { label: events.some((event) => event.kind === "closes" && event.precision === "month") ? "Expected deadline" : "Registration closes", kind: "closes", value: item.metadata.deadline_rolling ? "Rolling · apply early" : "" },
     { label: "Event or programme dates", kind: "event", value: item.metadata.event_window?.trim() || item.metadata.duration_start?.trim() || "" },
   ];
   return <section aria-labelledby="calendar-key-dates-heading">
@@ -55,10 +33,11 @@ function KeyDates({ item }: { item: CalendarItem }) {
       <tbody>{rows.map(({ label, kind, value }) => {
         const event = events.find((entry) => entry.kind === kind);
         const text = value || (event ? `${event.label} ${event.from.slice(0, 4)}${event.to.slice(0, 4) !== event.from.slice(0, 4) ? `–${event.to.slice(0, 4)}` : ""}` : "Awaiting published dates");
+        const exactTime = kind === "closes" && event?.precision === "minute" && item.edition.closes_at;
         return <tr key={kind} className="border-b border-border align-top">
           <th scope="row" className="w-2/5 py-3 pr-3 font-medium">{label}</th>
-          <td className="break-words py-3 leading-6"><span className="whitespace-pre-wrap">{text}</span>
-            {(value || event) && <span className={`mt-1 block text-xs ${item.edition.basis === "tentative" ? "text-muted-foreground" : "text-primary"}`}>{item.edition.basis}{event ? ` · ${event.precision} precision` : ""}</span>}
+          <td className="break-words py-3 leading-6"><span className="whitespace-pre-wrap">{exactTime && event ? <>{shortDate(event.from)} {event.from.slice(0, 4)} at <DeadlineTime deadline={exactTime} timezone={item.edition.closes_timezone} /></> : text}</span>
+            {(value || event) && <span className={`mt-1 block text-xs ${item.edition.basis === "tentative" ? "text-muted-foreground" : "text-primary"}`}>{kind === "closes" && event?.precision === "month" ? "tentative" : item.edition.basis}{event ? ` · ${event.precision} precision` : ""}</span>}
           </td>
         </tr>;
       })}</tbody>

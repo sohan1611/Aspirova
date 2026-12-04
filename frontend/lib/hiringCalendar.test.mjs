@@ -5,7 +5,7 @@ import { testModuleLoader } from "../scripts/test-module.mjs";
 const {
   addDays, calendarDays, calendarParams, currentCycleYear, monthRange,
   openingInMonth, parseCalendarParams, presetRange, programmeSummaryName, rangeError, shiftMonth, todayIST, validDay, windowText,
-  categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
+  calendarDeadlineEvent, categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
   filterCalendarItems, howToApply, isClosingSoon, keyDatesText, monthPrecisionItems, monthsInRange,
   officialDeadline, periodRange, registrationEvents, registrationMonths, selectOpenNow, stepPeriod, timelineWindow,
 } = testModuleLoader()("lib/hiringCalendar.ts");
@@ -223,11 +223,21 @@ test("how-to-apply uses supplied bullet steps and derives null-safe official-rou
   assert.ok(absent.every((step) => !/null|undefined/.test(step)));
 });
 
-test("calendar export is offered only for an official day-precision non-rolling deadline", () => {
+test("official deadlines and tentative calendar reminders use distinct actions", () => {
   assert.equal(officialDeadline(calendarItem()), "2027-02-15T23:59:59+05:30");
   assert.equal(officialDeadline(calendarItem({ edition: { basis: "tentative" } })), null);
   assert.equal(officialDeadline(calendarItem({ edition: { closes_precision: "month" } })), null);
   assert.equal(officialDeadline(calendarItem({ metadata: { deadline_rolling: true } })), null);
+  const exact = calendarItem({ edition: {
+    closes_at: "2027-03-21T06:59:00Z", closes_precision: "minute", closes_timezone: "America/Los_Angeles",
+  } });
+  assert.equal(calendarDeadlineEvent(exact, "").precision, "minute");
+  assert.equal(daysUntilDeadline(exact, "2027-03-21", new Date("2027-03-21T03:00:00Z")), 0);
+  assert.equal(eventsOnDay([exact], "2027-03-20").find((event) => event.kind === "closes").label, "20 Mar at 23:59 PDT");
+  const month = calendarItem({ edition: { closes_precision: "month", closes_from: "2027-02-01T00:00:00+05:30" } });
+  assert.equal(calendarDeadlineEvent(month, "").deadline, month.edition.closes_from);
+  assert.equal(daysUntilDeadline(month, today), null);
+  assert.equal(calendarDeadlineEvent(calendarItem({ edition: { closes_precision: "unknown", closes_at: null } }), ""), null);
 });
 
 test("search and quick filters operate on loaded programme names and organisers", () => {
@@ -281,7 +291,7 @@ test("historical month windows never display a tentative day", () => {
     closes_at: "2027-03-31T23:59:59+05:30", closes_from: "2027-03-01T00:00:00+05:30",
     opens_precision: "month", closes_precision: "month",
   } };
-  assert.equal(windowText(item), "Opens Jan 2027 – Feb 2027 · Deadline Mar 2027");
+  assert.equal(windowText(item), "Opens Jan 2027 – Feb 2027 · Expected deadline Mar 2027");
   item.edition.opens_at = null;
   item.edition.opens_until = null;
   item.edition.closes_at = "2026-12-04T23:59:59+05:30";

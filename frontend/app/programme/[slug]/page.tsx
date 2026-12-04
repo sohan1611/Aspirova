@@ -3,16 +3,19 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CompanyFavicon from "@/components/CompanyFavicon";
+import DeadlineTime from "@/components/calendar/DeadlineTime";
+import { deadlineDate } from "@/lib/calendar";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getProgramme } from "@/lib/api";
-import { formatDate } from "@/lib/date";
+import { formatDate, formatDateUtc } from "@/lib/date";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import {
   formatProgrammeCategory,
   getProgrammeStatusDisplay,
+  programmeClosingPrecision,
 } from "@/lib/programmes";
 import type { ProgrammeDetail, ProgrammeEditionItem } from "@/lib/types";
 
@@ -72,11 +75,18 @@ function statusClass(tone: "primary" | "neutral"): string {
     : "border-border bg-secondary/50 text-muted-foreground";
 }
 
-function dateRangeLabel(edition: ProgrammeEditionItem): string | null {
+function dateRangeLabel(edition: ProgrammeEditionItem) {
   const opens = edition.opens_at ? `Opens ${formatDate(edition.opens_at)}` : null;
-  const closes = edition.closes_at ? `Closes ${formatDate(edition.closes_at)}` : null;
-  if (opens && closes) return `${opens} - ${closes}`;
-  return opens ?? closes;
+  const precision = programmeClosingPrecision(edition);
+  const cutoff = edition.closes_at;
+  if (!cutoff || !precision) return opens;
+  const day = deadlineDate(cutoff, edition.closes_timezone ?? undefined);
+  const tentative = precision === "month" || precision === "unknown";
+  return <>
+    {opens && `${opens} · `}
+    {tentative ? `Expected deadline ${new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(day))}` : `Closes ${formatDateUtc(day)}`}
+    {precision === "minute" && <> at <DeadlineTime deadline={cutoff} timezone={edition.closes_timezone} /></>}
+  </>;
 }
 
 function EditionRow({

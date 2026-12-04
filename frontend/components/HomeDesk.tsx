@@ -2,6 +2,8 @@
 
 import { Component, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
+import DeadlineTime from "@/components/calendar/DeadlineTime";
+import { deadlineDate } from "@/lib/calendar";
 import ActionSource from "@/components/ActionSource";
 import ListingFreshness from "@/components/ListingFreshness";
 import { actionDateLabel, stageLabel } from "@/lib/actionCenter";
@@ -55,7 +57,9 @@ function BlockItems({ blockKey, block }: { blockKey: DeskKey; block: DeskBlock<u
         const item = value as DeskDeadline;
         return <li key={`${item.kind}-${item.slug}-${index}`} className="py-2 first:pt-0">
           <Link href={item.kind === "listing" ? `/opportunity/${item.slug}` : `/calendar?q=${encodeURIComponent(item.title)}`} className={linkClass}>{item.title}</Link>
-          <p className="text-xs text-muted-foreground">Explicit deadline · <time dateTime={item.deadline}>{formatDateUtc(item.deadline)}</time></p>
+          <p className="text-xs text-muted-foreground">{item.kind === "programme" && item.closes_precision
+            ? <>Closes {formatDateUtc(deadlineDate(item.deadline, item.closes_timezone ?? undefined))}{item.closes_precision === "minute" && <> at <DeadlineTime deadline={item.deadline} timezone={item.closes_timezone} /></>}</>
+            : <>Explicit deadline · <time dateTime={item.deadline}>{formatDateUtc(item.deadline)}</time></>}</p>
         </li>;
       }
       const item = value as OpportunityListItem;

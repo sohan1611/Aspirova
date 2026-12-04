@@ -9,11 +9,15 @@ from pydantic import BaseModel, Field
 from core.programme_labels import PROGRAMME_CATEGORY_LABELS
 from core.hiring_calendar import (
     IST,
+    DeadlinePrecision,
     ROWS,
     SLUG_BY_ROW_ID,
     at_day,
+    calendar_closing_boundary,
     calendar_metadata,
+    hard_closing,
     has_rolling_deadline,
+    legacy_boundary_precision,
     official_status,
     parse_calendar_date,
     recurrence_is_official,
@@ -50,7 +54,8 @@ class CalendarEdition(BaseModel):
     opens_at: datetime | None
     closes_at: datetime | None
     opens_precision: Literal["day", "month"] | None
-    closes_precision: Literal["day", "month"] | None
+    closes_precision: DeadlinePrecision | None
+    closes_timezone: str | None = None
     opens_until: datetime | None = None
     closes_from: datetime | None = None
     basis: Literal["official", "tentative"]
@@ -135,24 +140,33 @@ def _item(
 ) -> CalendarItem:
     rule = meta.get("recurrence")
     official_rule = bool(rule and recurrence_is_official(meta))
+    # Standing rules generate occurrences independently of the stored aggregate.
+    stored_precision = edition.closes_precision if not rule else None
     deadline_rolling = has_rolling_deadline(meta, edition.notes)
     status = edition.status
     if rule:
         # Occurrences use the rule's provenance, including older expected editions.
         status = "announced" if official_rule else "expected"
-    status = official_status(status, opening, None if deadline_rolling else closing, now)
+    status = official_status(
+        status,
+        opening,
+        None if deadline_rolling else hard_closing(closing, stored_precision),
+        now,
+    )
     source = source_window(SLUG_BY_ROW_ID[meta["row_id"]]) if meta else {}
     precision = {}
     for field, value in (("opens_at", opening), ("closes_at", closing)):
-        exact = f"calendar_exact_{field}" in (edition.notes or "")
-        default = (
-            rule["precision"] if rule else source.get(field.replace("_at", "_precision")) or "day"
+        precision[field] = legacy_boundary_precision(
+            field,
+            value,
+            status=status,
+            notes=edition.notes,
+            source=source,
+            rule=rule,
+            official_rule=official_rule,
         )
-        precision[field] = (
-            ("month" if status == "expected" else "day" if exact or official_rule else default)
-            if value
-            else None
-        )
+    if (closing is not None or stored_precision == "unknown") and stored_precision is not None:
+        precision["closes_at"] = stored_precision
     is_open = status == "open" and not rolling
     label = "Rolling" if rolling and status != "closed" else STATUS_LABELS[status]
     return CalendarItem(
@@ -176,6 +190,7 @@ def _item(
             closes_at=closing,
             opens_precision=precision["opens_at"],
             closes_precision=precision["closes_at"],
+            closes_timezone=edition.closes_timezone if closing and not rule else None,
             opens_until=(
                 _month_bound(meta, edition, "opens_at")
                 if precision["opens_at"] == "month" and not rule
@@ -278,8 +293,11 @@ def build_calendar(
                 )
                 if unpublished:
                     closing = None
-                right = end_at if unpublished else closing or opening
-                if (opening or closing) > end_at or right < start_at:
+                range_closing = calendar_closing_boundary(
+                    closing, edition.closes_timezone if not meta.get("recurrence") else None
+                )
+                right = end_at if unpublished else range_closing or opening
+                if (opening or range_closing) > end_at or right < start_at:
                     continue
                 item = _item(
                     programme,
@@ -306,11 +324,16 @@ def build_calendar(
         last = month.replace(day=month_calendar.monthrange(month.year, month.month)[1])
         left, right = at_day(max(start, month)), at_day(min(end, last), end=True)
         count = sum(
-            (item.edition.opens_at or item.edition.closes_at) <= right
+            (
+                item.edition.opens_at
+                or calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
+            )
+            <= right
             and (
                 end_at
                 if item.edition.closes_at is None and item.edition.status == "open"
-                else item.edition.closes_at or item.edition.opens_at
+                else calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
+                or item.edition.opens_at
             )
             >= left
             for item in items
