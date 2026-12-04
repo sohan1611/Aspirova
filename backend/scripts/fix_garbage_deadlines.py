@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core import models
 from core.db import make_engine
+from pipeline.revalidate import notify_opportunity_catalog
 from crawlers.common import MAX_DEADLINE_HORIZON
 
 GARBAGE_DEADLINE_CATEGORIES = ("competition", "hackathon")
@@ -101,6 +102,8 @@ def main() -> None:
         if args.apply:
             updated_count = fix_garbage_deadlines(session, cutoff=cutoff)
             session.commit()
+            if updated_count:
+                notify_opportunity_catalog()
             print(f"garbage deadlines fixed: {updated_count}", flush=True)
         else:
             session.rollback()

@@ -51,10 +51,7 @@ def get_sitemap_companies(db: Session = Depends(get_db)) -> list[SitemapCompany]
     rows = db.execute(
         select(models.Company.slug)
         .join(models.Opportunity, models.Opportunity.company_id == models.Company.id)
-        .where(
-            models.Opportunity.status == "active",
-            exclude_stale_opportunities(),
-        )
+        .where(*_eligible_sitemap_opportunity_filters())
         .distinct()
         .order_by(models.Company.slug.asc())
     ).all()

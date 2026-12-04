@@ -1,5 +1,6 @@
 import type { DeadlinePrecision } from "./calendar";
 import { formatDate } from "@/lib/date";
+import { isDeadlinePast } from "@/lib/deadline";
 import type { ProgrammeEditionItem } from "@/lib/types";
 
 export const PROGRAMME_CATEGORY_LABELS: Record<string, string> = {
@@ -57,7 +58,10 @@ export function getProgrammeStatusDisplay(
     return { text: windowText ?? "Window to be confirmed", tone: "neutral" };
   }
 
-  switch (edition.status) {
+  const status = edition.status === "open" && edition.closes_at && isDeadlinePast(edition.closes_at, now.getTime())
+    ? "closed"
+    : edition.status;
+  switch (status) {
     case "open":
       return { text: "Open now", tone: "primary" };
     case "announced":

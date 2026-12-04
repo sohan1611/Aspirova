@@ -5,7 +5,7 @@ import json
 from datetime import timedelta
 
 import resend
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,13 +24,12 @@ def require_admin(authorization: str | None = Header(None)) -> None:
     token = get_settings().delivery_admin_token
     if not token:
         raise HTTPException(503, "Delivery admin is not configured")
-    if not hmac.compare_digest(authorization or "", "Bearer " + token):
+    if not hmac.compare_digest((authorization or "").encode(), ("Bearer " + token).encode()):
         raise HTTPException(401, "Admin authorization required")
 
 
 @router.get("/admin/delivery", dependencies=[Depends(require_admin)])
-def delivery_health(response: Response, db: Session = Depends(get_db)) -> dict:
-    response.headers["Cache-Control"] = "no-store"
+def delivery_health(db: Session = Depends(get_db)) -> dict:
     now = utcnow()
     counts = [
         {"status": status, "kind": kind, "count": count}
@@ -42,20 +41,19 @@ def delivery_health(response: Response, db: Session = Depends(get_db)) -> dict:
         )
     ]
     errors = [
-        {"kind": kind, "code": code, "message": message, "time": at.isoformat()}
-        for kind, code, message, at in db.execute(
+        {"kind": kind, "code": code, "count": count}
+        for kind, code, count in db.execute(
             select(
                 models.EmailOutbox.kind,
                 models.EmailOutbox.last_code,
-                models.EmailOutbox.last_error,
-                models.EmailOutbox.updated_at,
+                func.count(),
             )
             .where(
                 models.EmailOutbox.last_error.is_not(None),
                 models.EmailOutbox.updated_at >= now - timedelta(days=7),
             )
-            .order_by(models.EmailOutbox.updated_at.desc())
-            .limit(30)
+            .group_by(models.EmailOutbox.kind, models.EmailOutbox.last_code)
+            .order_by(models.EmailOutbox.kind, models.EmailOutbox.last_code)
         )
     ]
     delivery = dict(
@@ -117,7 +115,13 @@ async def resend_webhook(request: Request, db: Session = Depends(get_db)) -> dic
 
 # There is no existing admin UI/auth role. A plain same-origin page asks for
 # the server-configured token in memory; no URL parameter, cookie or storage.
-@router.get("/admin/delivery/view", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/delivery-health", response_class=HTMLResponse, include_in_schema=False)
+@router.get(
+    "/admin/delivery/view",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+    dependencies=[Depends(require_admin)],
+)
 def delivery_page() -> HTMLResponse:
     return HTMLResponse(
         """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -125,12 +129,12 @@ def delivery_page() -> HTMLResponse:
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:1rem}
 table{border-collapse:collapse;width:100%;margin:1rem 0}td,th{text-align:left;padding:.5rem;
 border-bottom:1px solid #ddd}input,button{font:inherit;padding:.5rem}pre{white-space:pre-wrap}</style>
-<h1>Email delivery health</h1><p>Last 7 days. Counts and safe provider errors only.</p>
+<h1>Email delivery health</h1><p>Last 7 days. Delivery and error counts.</p>
 <form id="login"><label>Admin token <input id="token" type="password" autocomplete="off" required></label>
 <button>Load / refresh</button></form><p id="summary" role="status"></p>
 <h2>Status by kind</h2><table><thead><tr><th>Kind</th><th>Status</th><th>Count</th></tr></thead>
-<tbody id="counts"></tbody></table><h2>Latest errors</h2>
-<table><thead><tr><th>Kind</th><th>Vendor code</th><th>Message</th><th>Time</th></tr></thead>
+<tbody id="counts"></tbody></table><h2>Errors by code</h2>
+<table><thead><tr><th>Kind</th><th>Vendor code</th><th>Count</th></tr></thead>
 <tbody id="errors"></tbody></table><pre id="delivery"></pre>
 <script>
 function rows(id,values){const body=document.getElementById(id);body.replaceChildren();
@@ -145,12 +149,11 @@ if(!response.ok)throw new Error('Request failed ('+response.status+')');const da
 status.textContent='Budget today: '+data.budget_used_today+' / '+data.budget+
 '; digest reserve: '+data.digest_reserve+'; suppressed addresses: '+data.suppression_count;
 rows('counts',data.counts.map(r=>[r.kind,r.status,r.count]));
-rows('errors',data.errors.map(r=>[r.kind,r.code,r.message,r.time]));
+rows('errors',data.errors.map(r=>[r.kind,r.code,r.count]));
 document.getElementById('delivery').textContent='Provider events: '+JSON.stringify(data.delivery);
 }catch(error){status.textContent=error.message;rows('counts',[]);rows('errors',[])}});
 </script></html>""",
         headers={
-            "Cache-Control": "no-store",
             "X-Robots-Tag": "noindex",
             "Referrer-Policy": "no-referrer",
         },

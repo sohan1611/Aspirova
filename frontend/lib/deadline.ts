@@ -11,9 +11,14 @@ export function hasExpiringDeadline(category: string | null): boolean {
   return isCompetition || isInternship || category === "job" || category === "scholarship";
 }
 
-export function isDeadlinePast(value: string): boolean {
+export function isDeadlinePast(value: string, now = Date.now()): boolean {
   const timestamp = new Date(value).getTime();
-  return !Number.isNaN(timestamp) && timestamp < Date.now();
+  return Number.isFinite(timestamp) && timestamp <= now;
+}
+
+export function deadlineRevalidateSeconds(deadline: string | null, maximum: number, now = Date.now()): number {
+  const remaining = deadline ? Date.parse(deadline) - now : 0;
+  return remaining > 0 ? Math.min(maximum, Math.ceil(remaining / 1000) + 600) : maximum;
 }
 
 export function isListingClosed(

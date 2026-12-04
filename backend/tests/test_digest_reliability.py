@@ -367,7 +367,7 @@ def test_account_reports_the_last_digest_and_serves_a_private_preview(
     listing = _listing(db_session, company, first_seen_at=now - timedelta(hours=1))
     response = client.get("/account/digest-preview")
     assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["cache-control"] == "private, no-store"
     body = response.json()
     assert body["listing_count"] == 1 and listing.title in body["html"]
     assert sent_emails == []

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import ResumeMatchPage from "@/components/ResumeMatchPage";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Matches and resume check",
   description:

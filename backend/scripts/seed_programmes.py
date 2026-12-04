@@ -17,6 +17,7 @@ from core.db import make_engine
 from core.hiring_calendar import DEADLINE_FIELDS, IST_NAME, month_date, parse_calendar_date
 from core.models import Programme, ProgrammeEdition
 from pipeline.organiser_companies import link_programme_company
+from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 
 PROGRAMMES_PATH = Path(__file__).resolve().parents[1] / "data" / "programmes.json"
 PROGRAMME_EDITIONS_PATH = Path(__file__).resolve().parents[1] / "data" / "programme_editions.json"
@@ -286,6 +287,8 @@ def seed(
                 edition_registry_path=edition_registry_path,
             )
             managed_session.commit()
+        if any(summary):
+            notify_changed((), landing=False, paths=PROGRAMME_PATHS)
 
     created, updated, editions_created, authored_created, authored_updated = summary
     print(

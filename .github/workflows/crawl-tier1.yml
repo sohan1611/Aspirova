@@ -70,6 +70,8 @@ jobs:
         timeout-minutes: 20
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REVALIDATE_URL: ${{ secrets.REVALIDATE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.discover_boards --apply --max-new 40
 
@@ -120,6 +122,8 @@ jobs:
         if: success() || failure()
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REVALIDATE_URL: ${{ secrets.REVALIDATE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.expire_missing
 
@@ -127,6 +131,8 @@ jobs:
         if: success() || failure()
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REVALIDATE_URL: ${{ secrets.REVALIDATE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.compute_hidden
 
@@ -134,6 +140,8 @@ jobs:
         if: success() || failure()
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REVALIDATE_URL: ${{ secrets.REVALIDATE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.cleanup_expired_competitions
 

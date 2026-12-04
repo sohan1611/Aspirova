@@ -619,6 +619,7 @@ def ingest_one(
             if payload_changed:
                 raw_row.content_hash = raw.content_hash
                 raw_row.raw_payload = raw.raw_payload
+            filled_from = cached.posted_at
             _stamp_posting_date(
                 cached,
                 raw.source_slug,
@@ -627,6 +628,14 @@ def ingest_one(
                 refresh=payload_changed,
                 unlocked_session=session,
             )
+            # A newly filled date is user-visible. __dict__ avoids reloading an
+            # attribute the guarded UPDATE expired.
+            if (
+                changed_slugs is not None
+                and filled_from is None
+                and cached.__dict__.get("posted_at") is not None
+            ):
+                changed_slugs.add(cached.slug)
             mark_seen(cached)
             if not raw_row.processed:
                 raw_row.processed = True
@@ -655,14 +664,17 @@ def ingest_one(
                 "apply_url": opportunity.apply_url,
                 "category": opportunity.category,
                 "deadline": opportunity.deadline,
+                "deadline_confidence": opportunity.deadline_confidence,
                 "description_raw": opportunity.description_raw,
                 "summary": opportunity.summary,
-                "role_meta": _role_display_meta(opportunity.meta),
+                "display_meta": (
+                    _role_display_meta(opportunity.meta)
+                    if opportunity.category in {"internship", "job"}
+                    else opportunity.meta
+                ),
                 "skills": sorted(opportunity.skills or []),
             }
-            # Deliberately exclude title_normalized (derived from title); non-display
-            # meta and deadline_confidence; posted_at
-            # (the upstream can re-timestamp it without a listing change).
+            # Sources can re-timestamp posted_at without a content change.
             raw_row.content_hash = raw.content_hash
             raw_row.raw_payload = raw.raw_payload
             if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
@@ -709,9 +721,14 @@ def ingest_one(
                 "apply_url": opportunity.apply_url,
                 "category": opportunity.category,
                 "deadline": opportunity.deadline,
+                "deadline_confidence": opportunity.deadline_confidence,
                 "description_raw": opportunity.description_raw,
                 "summary": opportunity.summary,
-                "role_meta": _role_display_meta(opportunity.meta),
+                "display_meta": (
+                    _role_display_meta(opportunity.meta)
+                    if opportunity.category in {"internship", "job"}
+                    else opportunity.meta
+                ),
                 "skills": sorted(opportunity.skills or []),
             }
             if (
@@ -720,6 +737,7 @@ def ingest_one(
             ):
                 changed_slugs.add(opportunity.slug)
 
+        filled_from = opportunity.posted_at
         _stamp_posting_date(
             opportunity,
             raw.source_slug,
@@ -727,6 +745,8 @@ def ingest_one(
             rejected_date_meta,
             refresh=content_changed or upgraded,
         )
+        if changed_slugs is not None and filled_from is None and opportunity.posted_at is not None:
+            changed_slugs.add(opportunity.slug)
 
         mark_seen(opportunity)
         raw_row.processed = True
@@ -782,6 +802,8 @@ def ingest_one(
                 company_name=normalized.company_name,
             )
             _refresh_extracted_summary(match, meta=match.meta)
+            if changed_slugs is not None:
+                changed_slugs.add(match.slug)
         mark_seen(match)
         opportunity, is_new = match, False
     else:
@@ -825,6 +847,8 @@ def ingest_one(
                     company_name=normalized.company_name,
                 )
                 _refresh_extracted_summary(opportunity, meta=opportunity.meta)
+                if changed_slugs is not None:
+                    changed_slugs.add(opportunity.slug)
             mark_seen(opportunity)
             is_new = False
         else:

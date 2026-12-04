@@ -1,6 +1,7 @@
 import { categoryColour, categoryLabel, closingDay, dateLabel, keyDatesText, monthRange, monthsInRange, timelineWindow } from "@/lib/hiringCalendar";
 import type { CalendarItem, RecurringRow } from "@/lib/hiringCalendar";
-import { CALENDAR_FOCUS, StatusBadge } from "./CalendarItem";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
+import { applicationDeadline, CALENDAR_FOCUS, StatusBadge } from "./CalendarItem";
 
 export default function Timeline({ items, recurring, range, today, onSelect }: {
   items: CalendarItem[]; recurring: RecurringRow[]; range: { from: string; to: string }; today: string; onSelect: (item: CalendarItem) => void;
@@ -68,7 +69,7 @@ export default function Timeline({ items, recurring, range, today, onSelect }: {
                       borderRightStyle: span.rolling ? "none" : undefined,
                     }}
                     className={`relative z-10 mx-0.5 flex min-h-11 min-w-0 items-center rounded-md border px-2 text-left text-xs ${tentative ? "border-dashed text-muted-foreground" : closed ? "text-muted-foreground" : "text-foreground"} ${CALENDAR_FOCUS}`}>
-                    <span className={deadlineOnly ? "sr-only" : "truncate"}>{deadlineOnly ? "Deadline" : span.rolling ? "Rolling · apply early" : tentative ? "Tentative" : occurrence.is_open_now ? "Open now" : "Registration"}</span>
+                    <span className={deadlineOnly ? "sr-only" : "truncate"}><DeadlineSwitch deadline={deadlineOnly ? null : applicationDeadline(occurrence)} expired="Closed">{deadlineOnly ? "Deadline" : span.rolling ? "Rolling · apply early" : tentative ? "Tentative" : occurrence.is_open_now ? "Open now" : closed ? "Closed" : "Registration"}</DeadlineSwitch></span>
                     {marker && <span className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-sm" style={{ left: `${Math.min(97, markerPosition)}%`, color: closed ? "var(--muted-foreground)" : colour }} aria-hidden="true">◆</span>}
                   </button>;
                 })}

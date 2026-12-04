@@ -56,6 +56,7 @@ function load(filename) {
       };
       if (name === "@/components/ui/badge") return { Badge: label };
       if (name === "@/components/ui/button") return { Button: label };
+      if (name === "@/components/DeadlineSwitch") return { default: ({ children }) => children };
       if (name === "@/components/ApplyLink") return {
         default: ({ children, href }) => React.createElement("a", { href, "data-apply": true }, children),
       };
@@ -99,6 +100,19 @@ test("metadata and the page share a read with the route's ISR window", async () 
   await page.default(props);
   assert.deepEqual(opportunityCalls, [[base.slug, 604800]]);
   assert.deepEqual(similarCalls, [[base.slug, 6, 604800]]);
+});
+
+test("an approaching deadline lowers the detail ISR window, and expired markup omits JobPosting", async () => {
+  current = { ...base, deadline: new Date(Date.now() + 30_000).toISOString(), deadline_confidence: "explicit" };
+  const open = renderToStaticMarkup(await page.default(props));
+  assert.match(open, /"validThrough"/);
+  assert.ok(similarCalls[0][2] >= 600 && similarCalls[0][2] <= 630);
+
+  for (const entries of requestCaches) entries.clear();
+  current = { ...current, deadline: new Date(Date.now() - 1000).toISOString() };
+  const closed = renderToStaticMarkup(await page.default(props));
+  assert.doesNotMatch(closed, /"JobPosting"|data-apply/);
+  assert.match(closed, /Applications closed/);
 });
 
 test("missing opportunities still return a 404 during ISR", async () => {

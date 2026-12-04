@@ -111,7 +111,7 @@ def test_signed_out_is_401(client):
 def test_empty_shape_and_no_store(client):
     response = client.get("/home/desk")
     assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["cache-control"] == "private, no-store"
     body = response.json()
     assert set(body) == {"matches", "deadlines", "followed", "applications", "warnings"}
     for block in body.values():

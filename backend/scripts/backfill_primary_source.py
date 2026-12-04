@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.db import make_engine
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 # Maintenance timeout for the batch job: the API-side statement_timeout
@@ -63,18 +64,21 @@ def backfill_primary_source(
         if not opportunity_ids:
             break
 
-        result = session.execute(
+        changed_slugs = session.scalars(
             update(models.Opportunity)
             .where(
                 models.Opportunity.id.in_(opportunity_ids),
                 models.Opportunity.primary_source.is_(None),
             )
             .values(primary_source=preferred_source)
-        )
-        updated_count += result.rowcount
+            .returning(models.Opportunity.slug)
+        ).all()
+        updated_count += len(changed_slugs)
 
         if commit_each_batch:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
 
     return updated_count
 

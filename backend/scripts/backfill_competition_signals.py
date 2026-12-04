@@ -16,6 +16,7 @@ from core import models
 from core.db import make_engine
 from crawlers.unstop import unstop_team_fields
 from pipeline.competition_signals import merge_competition_signals
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 PREVIEW_LIMIT = 10
@@ -70,6 +71,7 @@ def backfill_competition_signals(session: Session, *, apply: bool = False) -> di
         ).all()
         if not rows:
             break
+        changed_slugs: list[str] = []
         for row in rows:
             counts["scanned"] += 1
             before = row.meta or {}
@@ -87,14 +89,18 @@ def backfill_competition_signals(session: Session, *, apply: bool = False) -> di
                 print(json.dumps({"slug": row.slug, "before": before, "after": after}))
                 samples += 1
             if apply:
-                session.execute(
+                result = session.execute(
                     update(models.Opportunity)
                     .where(models.Opportunity.id == row.id)
                     .values(meta=after)
                 )
+                if result.rowcount:
+                    changed_slugs.append(row.slug)
         last_id = rows[-1].id
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
     if not apply:
         session.rollback()
     for name, count in counts.items():

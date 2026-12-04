@@ -232,7 +232,7 @@ def test_worker_reuses_storage_pipeline_and_keeps_dry_run_write_free(monkeypatch
     db.scalars.return_value = ScalarRows()
     db.scalar.return_value = None
     db.begin_nested.side_effect = lambda: nullcontext()
-    backfill = Mock()
+    backfill = Mock(return_value=0)
     notify = Mock()
     monkeypatch.setattr(organiser_companies, "link_organiser_companies", backfill)
     monkeypatch.setattr(worker, "select_companies", lambda *_: [(company.id, 0)])

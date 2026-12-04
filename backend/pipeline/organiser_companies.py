@@ -23,7 +23,7 @@ def link_programme_company(
         company.logo_status = None
 
 
-def link_organiser_companies(session: Session) -> None:
+def link_organiser_companies(session: Session) -> int:
     """Backfill existing registry rows and include companies without crawled jobs.
 
     A programme URL may identify a programme's own brand or a partner, so it
@@ -33,9 +33,12 @@ def link_organiser_companies(session: Session) -> None:
     """
     for entry in EXTERNAL_COMPANIES:
         resolve_company(session, entry["name"], entry["domain"])
+    linked = 0
     for programme in session.scalars(
         select(Programme).where(Programme.is_active.is_(True)).order_by(Programme.id)
     ):
         if programme.company_id is None:
             link_programme_company(session, programme)
+            linked += 1
     session.flush()
+    return linked

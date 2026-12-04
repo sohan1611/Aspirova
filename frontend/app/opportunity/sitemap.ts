@@ -6,7 +6,7 @@ import {
   sitemapSiteUrl,
 } from "@/lib/sitemap";
 
-export const revalidate = 86400;
+export const revalidate = 600;
 
 type SitemapEntry = MetadataRoute.Sitemap[number];
 

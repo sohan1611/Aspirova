@@ -77,11 +77,8 @@ export const PAGINATED_LANDING_PATHS = [
   SCHOLARSHIPS_LANDING.basePath,
 ] as const;
 
-// Every ISR-cached list path the crawler may invalidate. The revalidation route
-// validates against exactly this set, so a new cached list page cannot be added
-// without its cache also being invalidated on the next crawl. "/" and
-// "/competitions" are cached too but have no paginated segment - their filtered
-// views are client-rendered rather than separate routes.
+// Opportunity landing routes. The revalidation handler also accepts explicitly
+// allowlisted company, programme, sitemap and pricing paths.
 export const REVALIDATABLE_LIST_PATHS = [
   "/",
   ...PAGINATED_LANDING_PATHS,

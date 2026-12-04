@@ -198,7 +198,7 @@ def test_watch_list_is_private_and_never_shared_cached(client, db_session, seede
     own = client.put(f"/calendar/{programme.slug}/watch").json()
     first = client.get("/calendar/watches")
     assert first.status_code == 200
-    assert first.headers["Cache-Control"] == "no-store"
+    assert first.headers["Cache-Control"] == "private, no-store"
     assert "X-Cache" not in first.headers
     assert first.json() == [own]
     app.dependency_overrides[get_current_user] = lambda: seeded["other"]
@@ -219,7 +219,7 @@ def test_export_includes_only_my_watches(client, db_session, seeded):
     db_session.flush()
     response = client.get("/account/export")
     assert response.status_code == 200
-    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Cache-Control"] == "private, no-store"
     exported = response.json()["programme_watches"]
     assert len(exported) == 1
     assert exported[0]["programme_slug"] == programme.slug

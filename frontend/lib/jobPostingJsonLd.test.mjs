@@ -6,7 +6,8 @@ import { test } from "node:test";
 import ts from "typescript";
 import * as descriptionBlocks from "./descriptionBlocks.ts";
 import * as listingDates from "./listingDates.ts";
-import { isListingClosed } from "./deadline.ts";
+import * as deadline from "./deadline.ts";
+const { isListingClosed } = deadline;
 
 // Resolve the builder's extensionless TS import using the actual shared helper.
 const source = ts.transpileModule(
@@ -19,6 +20,7 @@ vm.runInNewContext(source, {
   exports: loaded.exports,
   require: (name) => {
     if (name === "./listingDates") return listingDates;
+    if (name === "./deadline") return deadline;
     assert.equal(name, "./descriptionBlocks");
     return descriptionBlocks;
   },
@@ -29,6 +31,7 @@ const canonicalUrl = "https://www.aspirova.org/opportunity/engineer";
 const opportunity = {
   title: "Software Engineer",
   category: "job",
+  status: "active",
   company: {
     name: "Example Company",
     domain: "example.com",
@@ -94,6 +97,7 @@ for (const category of ["competition", "hackathon", "scholarship", null]) {
 
 test("closed, expired, stale, hidden and unknown-remote listings omit markup", () => {
   for (const overrides of [
+    { status: "expired" },
     { closed_at: "2020-01-01T00:00:00Z" },
     { deadline: "2020-01-01T00:00:00Z" },
     { is_stale: true },

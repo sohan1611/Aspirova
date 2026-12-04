@@ -23,6 +23,7 @@ from core.hiring_calendar import (
     source_window,
 )
 from core.models import Programme, ProgrammeEdition
+from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,7 @@ def main() -> None:
     with Session(make_engine()) as session:
         summary = import_calendar(session)
         session.commit()
+        notify_changed((), landing=False, paths=PROGRAMME_PATHS)
     logger.info("Calendar import %s", summary)
 
 

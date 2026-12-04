@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.db import make_engine
 from pipeline.role_signals import merge_role_signals
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 PREVIEW_LIMIT = 15
@@ -45,6 +46,7 @@ def backfill_role_signals(session: Session, *, apply: bool = False) -> dict[str,
         query = (
             select(
                 models.Opportunity.id,
+                models.Opportunity.slug,
                 models.Opportunity.title,
                 models.Opportunity.description_raw,
                 models.Opportunity.category,
@@ -65,6 +67,7 @@ def backfill_role_signals(session: Session, *, apply: bool = False) -> dict[str,
         rows = session.execute(query).all()
         if not rows:
             break
+        changed_slugs: list[str] = []
         for row in rows:
             counts["scanned"] += 1
             before = {"meta": row.meta}
@@ -97,14 +100,18 @@ def backfill_role_signals(session: Session, *, apply: bool = False) -> dict[str,
                 )
                 samples += 1
             if apply:
-                session.execute(
+                result = session.execute(
                     update(models.Opportunity)
                     .where(models.Opportunity.id == row.id)
                     .values(**after)
                 )
+                if result.rowcount:
+                    changed_slugs.append(row.slug)
         last_id = rows[-1].id
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
     if not apply:
         session.rollback()
     for name, count in counts.items():

@@ -28,6 +28,7 @@ from crawlers.runner import ATS_ADAPTERS
 from crawlers.common import USER_AGENT, build_http_timeout, request_with_retries
 from crawlers.workday import WorkdayAdapter
 from pipeline.normalize import normalize_company_name
+from pipeline.revalidate import COMPANY_PATHS, notify_changed
 
 CANDIDATES_PATH = Path(__file__).resolve().parents[1] / "data" / "company_boards.json"
 SUPPORTED_BOARD_ATS_TYPES = frozenset(ATS_ADAPTERS) - {"amazon"}
@@ -422,6 +423,7 @@ def run_batch(
 
     if apply and wrote:
         session.commit()
+        notify_changed((), paths=COMPANY_PATHS)
     return summary
 
 

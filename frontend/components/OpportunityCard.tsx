@@ -4,6 +4,7 @@ import FreshnessLabel from "@/components/FreshnessLabel";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
 import { Badge } from "@/components/ui/badge";
 import CompanyFavicon from "@/components/CompanyFavicon";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
 import ListingFreshness from "@/components/ListingFreshness";
 import RelativeDeadline from "@/components/RelativeDeadline";
 import SaveButton from "@/components/SaveButton";
@@ -222,7 +223,7 @@ export default function OpportunityCard({ item }: { item: OpportunityListItem })
                 )}
                 {item.is_remote && mode !== "Online" && <span><span aria-hidden="true" className="ico ico-globe mt-0.5 size-3.5" />Remote</span>}
                 {deadlineText && (
-                  <span><span aria-hidden="true" className="ico ico-calendar mt-0.5 size-3.5" /><span>{deadlineText}</span></span>
+                  <span><span aria-hidden="true" className="ico ico-calendar mt-0.5 size-3.5" /><span>{item.closed_at ? closedDeadlineText : <DeadlineSwitch deadline={deadlineExpires ? item.deadline : null} expired={closedDeadlineText}>{deadlineText}</DeadlineSwitch>}</span></span>
                 )}
                 {registered !== null && (
                   <span>

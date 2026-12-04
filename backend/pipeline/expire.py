@@ -42,7 +42,7 @@ FULL_INVENTORY_SOURCES = frozenset({"unstop", "devpost", "devfolio", "github_lis
 RETIRE_MIN_COVERAGE = 0.5
 
 
-def expire_missing_opportunities(session: Session) -> int:
+def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | None = None) -> int:
     """Mark active opportunities closed when explicitly expired or absent."""
     blocked_sources, blocked_boards = blocked_absence_scopes(
         session, inventory_sources=FULL_INVENTORY_SOURCES
@@ -56,6 +56,7 @@ def expire_missing_opportunities(session: Session) -> int:
             models.Opportunity.deadline < func.now(),
         )
         .values(closed_at=func.now())
+        .returning(models.Opportunity.slug)
         .execution_options(synchronize_session=False)
     )
     missing_result = session.execute(
@@ -80,6 +81,7 @@ def expire_missing_opportunities(session: Session) -> int:
             verified_expression() < models.SourceState.last_crawled_at - text("interval '6 hours'"),
         )
         .values(closed_at=func.now(), meta=_reason("absence"))
+        .returning(models.Opportunity.slug)
         .execution_options(synchronize_session=False)
     )
     # Aggregator opportunities are source-wide, not company-board scoped: measured
@@ -171,10 +173,14 @@ def expire_missing_opportunities(session: Session) -> int:
             < latest_source_crawl.c.last_crawled_at - text("interval '6 hours'"),
         )
         .values(closed_at=func.now(), meta=_reason("absence"))
+        .returning(models.Opportunity.slug)
         .execution_options(synchronize_session=False)
     )
-    return (
-        int(deadline_result.rowcount or 0)
-        + int(missing_result.rowcount or 0)
-        + int(aggregator_missing_result.rowcount or 0)
-    )
+    slugs = {
+        slug
+        for result in (deadline_result, missing_result, aggregator_missing_result)
+        for slug in result.scalars()
+    }
+    if changed_slugs is not None:
+        changed_slugs.update(slugs)
+    return len(slugs)

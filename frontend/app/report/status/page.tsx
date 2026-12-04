@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import ReportStatusLookup from "@/components/ReportStatusLookup";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Report status",
   robots: { index: false, follow: false },

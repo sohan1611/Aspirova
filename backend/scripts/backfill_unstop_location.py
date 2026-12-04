@@ -23,6 +23,7 @@ from core.adapters import RawListing
 from core.db import make_engine
 from crawlers.unstop import UnstopAdapter
 from pipeline.location_country import derive_country
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -132,6 +133,7 @@ def _unstop_opportunity_batches(
                 .options(
                     load_only(
                         models.Opportunity.id,
+                        models.Opportunity.slug,
                         models.Opportunity.primary_source,
                         models.Opportunity.location,
                         models.Opportunity.country,
@@ -183,6 +185,7 @@ def backfill_unstop_location(
             limit=limit,
             batch_size=batch_size,
         ):
+            changed_slugs: list[str] = []
             for opportunity, raw_row in rows:
                 examined += 1
                 try:
@@ -209,6 +212,7 @@ def backfill_unstop_location(
 
                 would_update += 1
                 if apply:
+                    changed_slugs.append(opportunity.slug)
                     if update_location:
                         opportunity.location = computed_location
                     if update_country:
@@ -216,6 +220,8 @@ def backfill_unstop_location(
 
             if apply:
                 session.commit()
+                if changed_slugs:
+                    notify_changed(changed_slugs)
     finally:
         adapter._client.close()
 

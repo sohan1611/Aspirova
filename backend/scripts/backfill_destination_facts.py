@@ -1,4 +1,7 @@
-"""Founder-run TRUST-01 backfill; default is a read-only dry run. No network or .env."""
+"""Founder-run TRUST-01 backfill with a read-only dry run by default.
+
+Apply mode notifies the configured frontend after each committed batch.
+"""
 
 import argparse
 import os
@@ -13,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.destination_facts import destination_facts_need_refresh, refresh_destination_facts
+from pipeline.revalidate import notify_changed
 
 
 def chosen_engine() -> Engine:
@@ -42,6 +46,7 @@ def backfill_destination_facts(
     opportunity, company = models.Opportunity, models.Company
     cursor = updated = pending = scanned = 0
     while True:
+        changed_slugs: list[str] = []
         with bind.connect().execution_options(postgresql_readonly=dry_run) as connection:
             with connection.begin(), Session(bind=connection) as session:
                 connection.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
@@ -96,14 +101,19 @@ def backfill_destination_facts(
                         name="destination_backfill",
                     ).data(updates)
                     # Selected rows stay locked through this single batch UPDATE.
-                    result = session.execute(
-                        update(opportunity)
-                        .where(opportunity.id == parsed.c.id)
-                        .values(destination_facts=parsed.c.facts)
-                        .execution_options(synchronize_session=False)
+                    changed_slugs = list(
+                        session.scalars(
+                            update(opportunity)
+                            .where(opportunity.id == parsed.c.id)
+                            .values(destination_facts=parsed.c.facts)
+                            .returning(opportunity.slug)
+                            .execution_options(synchronize_session=False)
+                        )
                     )
-                    updated += result.rowcount
+                    updated += len(changed_slugs)
                 cursor = rows[-1].id
+        if changed_slugs:
+            notify_changed(changed_slugs)
     result = {"scanned": scanned, "pending": pending, "updated": updated}
     print(" ".join(f"{key}={value}" for key, value in result.items()))
     return result

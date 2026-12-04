@@ -132,7 +132,7 @@ def run_worker(db_session, monkeypatch):
     uploads = []
     notifications = []
     monkeypatch.setattr(
-        "pipeline.revalidate.notify_changed", lambda slugs: notifications.append(slugs)
+        "pipeline.revalidate.notify_changed", lambda slugs, **kwargs: notifications.append(slugs)
     )
 
     def upload(slug, logo):

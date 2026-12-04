@@ -49,8 +49,8 @@ def cache_callbacks(monkeypatch, module, events, *, status="ok"):
         events.append("refresh")
         return {"status": "ok", "refreshed": 1}
 
-    def notify(slugs, *, landing):
-        assert slugs == ["role"] and landing is False
+    def notify(slugs, *, landing=True):
+        assert slugs == ["role"] and landing
         events.append("notify")
         return {"status": status, "notified": 1}
 
@@ -129,7 +129,7 @@ def test_report_only_updates_do_not_refresh_listings(monkeypatch, command, capsy
 
 
 @pytest.mark.parametrize("module", [flag_cli, report_cli])
-def test_founder_command_http_order_is_refresh_before_slug_only_post(monkeypatch, module):
+def test_founder_command_http_order_is_refresh_before_cache_posts(monkeypatch, module):
     events = command_setup(monkeypatch, module, changed=False)
     monkeypatch.setattr(
         revalidate,
@@ -150,8 +150,12 @@ def test_founder_command_http_order_is_refresh_before_slug_only_post(monkeypatch
         return SimpleNamespace(raise_for_status=lambda: None)
 
     def post(url, **kwargs):
-        assert kwargs["json"] == {"slugs": ["role"]}
-        events.append("POST slug")
+        if "paths" in kwargs["json"]:
+            assert kwargs["json"]["paths"] == list(revalidate.LANDING_PATHS)
+            events.append("POST paths")
+        else:
+            assert kwargs["json"] == {"slugs": ["role"]}
+            events.append("POST slug")
         return SimpleNamespace(raise_for_status=lambda: None)
 
     monkeypatch.setattr(revalidate.httpx, "get", get)
@@ -171,4 +175,4 @@ def test_founder_command_http_order_is_refresh_before_slug_only_post(monkeypatch
                 "2026-12-15",
             ]
         )
-    assert events == ["commit", "GET detail", "POST slug"]
+    assert events == ["commit", "GET detail", "POST paths", "POST slug"]

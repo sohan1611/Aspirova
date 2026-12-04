@@ -28,6 +28,7 @@ from pipeline.programme_verification import (
     CalendarPageFetcher,
     extract_official_calendar_boundaries,
 )
+from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 from scripts.import_calendar import import_calendar
 
 logger = logging.getLogger(__name__)
@@ -204,6 +205,7 @@ def main() -> None:
     with httpx.Client() as client, Session(make_engine()) as session:
         summary = refresh_calendar(session, CalendarPageFetcher(client))
         session.commit()
+        notify_changed((), landing=False, paths=PROGRAMME_PATHS)
         # Re-read after commit (including raw INSERT roll-forwards). A failed gate
         # must leave the completed import/liveness work committed for inspection.
         reconciliation = reconcile_calendar(session, today=datetime.now(IST).date())
