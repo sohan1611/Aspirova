@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 import json
 
 from fastapi import FastAPI
@@ -42,6 +42,66 @@ EXPANSION_SLUGS = {
 WINDOWLESS_ROWS |= {
     CALENDAR_META[slug]["row_id"] for slug in EXPANSION_SLUGS if source_window(slug)["rolling"]
 }
+
+
+@pytest.mark.parametrize(
+    ("raw", "instant", "zone"),
+    [
+        ("15 January 2027, 17:00 IST", "2027-01-15T11:30Z", "Asia/Kolkata"),
+        ("15 January 2027, 5 PM IST", "2027-01-15T11:30Z", "Asia/Kolkata"),
+        ("20 March 2027 23:59 PT", "2027-03-21T06:59Z", "America/Los_Angeles"),
+        ("20 March 2027 23:59 PDT", "2027-03-21T06:59Z", "America/Los_Angeles"),
+        ("20 January 2027 23:59 PT", "2027-01-21T07:59Z", "America/Los_Angeles"),
+        ("20 January 2027 23:59 PST", "2027-01-21T07:59Z", "America/Los_Angeles"),
+        ("20 March 2027 11:59 PM ET", "2027-03-21T03:59Z", "America/New_York"),
+        ("1 Feb 2027 midnight UTC", "2027-02-01T00:00Z", "UTC"),
+        ("1 Feb 2027 00:00 UTC", "2027-02-01T00:00Z", "UTC"),
+        ("1 Feb 2027 23:59 AoE", "2027-02-02T11:59Z", "Etc/GMT+12"),
+        ("15 July 2027 17:00 CET", "2027-07-15T15:00Z", "Europe/Berlin"),
+        ("15 July 2027 17:00 BST", "2027-07-15T16:00Z", "Europe/London"),
+    ],
+)
+def test_parse_exact_deadline_preserves_source_text(raw, instant, zone):
+    parsed = parse_calendar_date(raw)
+    assert parsed.start == parsed.end == datetime.fromisoformat(instant)
+    assert parsed.precision == "minute"
+    assert parsed.timezone == zone
+    assert parsed.source_text == raw
+
+
+def test_parse_date_and_tentative_month_deadlines():
+    day = parse_calendar_date("10 Feb 2027")
+    assert (day.precision, day.timezone) == ("day", "Asia/Kolkata")
+    assert day.end == datetime.combine(date(2027, 2, 10), time.max, IST)
+    western_day = parse_calendar_date("10 Feb 2027 (PT)")
+    assert western_day.precision == "day"
+    assert western_day.end.astimezone(UTC) == datetime(2027, 2, 11, 7, 59, 59, 999999, UTC)
+    for raw in ("March 2027", "Expected in March 2027", "2 Mar 2027 (expected)"):
+        month = parse_calendar_date(raw)
+        assert month.precision == "month"
+        assert (month.start, month.end) == (month_date(2027, 3), month_date(2027, 3, end=True))
+        assert month.source_text == raw
+
+
+def test_legacy_public_precision_and_official_day_for_zoned_deadline():
+    item = programme("deadline-precision", opening=None, closing=None, status="announced")
+    edition = item.editions[0]
+    cutoff = parse_calendar_date("31 Mar 2027 23:59 PT")
+    edition.closes_at = cutoff.end
+    now = datetime(2027, 1, 5, tzinfo=IST)
+
+    def calendar(day):
+        return build_calendar([item], day, day, categories=[], statuses=[], q="", now=now)
+
+    old = calendar(date(2027, 4, 1)).items[0].edition
+    assert (old.closes_precision, old.closes_timezone) == ("day", None)
+    edition.closes_precision, edition.closes_timezone = cutoff.precision, cutoff.timezone
+    official_day = calendar(date(2027, 3, 31)).items[0].edition
+    assert (official_day.closes_precision, official_day.closes_timezone) == (
+        "minute",
+        "America/Los_Angeles",
+    )
+    assert calendar(date(2027, 4, 1)).items == []
 
 
 def source_programme(slug):

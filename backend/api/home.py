@@ -17,7 +17,7 @@ from api.schemas import OpportunityListItem, SavedOpportunityItem
 from core import models
 from core.alert_relevance import reader_skills
 from core.calendar_public import build_calendar, default_calendar_window
-from core.hiring_calendar import IST
+from core.hiring_calendar import IST, DeadlinePrecision
 from core.interest_ranking import rank_profile_query
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
@@ -41,6 +41,8 @@ class DeskDeadline(BaseModel):
     title: str
     deadline: datetime
     confidence: Literal["explicit"] = "explicit"
+    closes_precision: DeadlinePrecision | None = None
+    closes_timezone: str | None = None
 
 
 class HomeDesk(BaseModel):
@@ -129,11 +131,13 @@ def build_home_desk(db: Session, user: models.User, *, now: datetime) -> HomeDes
             slug=item.programme.slug,
             title=item.programme.name,
             deadline=item.edition.closes_at,
+            closes_precision=item.edition.closes_precision,
+            closes_timezone=item.edition.closes_timezone,
         )
         for item in calendar.items
         if item.edition.basis == "official"
         and item.edition.status in {"open", "announced"}
-        and item.edition.closes_precision == "day"
+        and item.edition.closes_precision in {"day", "minute"}
         and not item.metadata.deadline_rolling
         and item.edition.closes_at
         and item.edition.closes_at >= now

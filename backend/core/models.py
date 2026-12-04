@@ -340,6 +340,9 @@ class ProgrammeEdition(Base):
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'expected'"))
     opens_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closes_precision: Mapped[str | None] = mapped_column(Text)
+    closes_timezone: Mapped[str | None] = mapped_column(Text)
+    closes_source_text: Mapped[str | None] = mapped_column(Text)
     source_url: Mapped[str | None] = mapped_column(Text)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)
@@ -350,6 +353,10 @@ class ProgrammeEdition(Base):
         CheckConstraint(
             "status in ('expected', 'announced', 'open', 'closed', 'discontinued')",
             name="ck_programme_editions_status",
+        ),
+        CheckConstraint(
+            "closes_precision IN ('minute', 'day', 'month', 'unknown')",
+            name="ck_programme_editions_closes_precision",
         ),
         UniqueConstraint("programme_id", "year", name="uq_programme_editions_programme_year"),
         Index("ix_programme_editions_status_closes_at", "status", "closes_at"),

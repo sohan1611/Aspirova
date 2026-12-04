@@ -72,6 +72,17 @@ def test_next_12_months_gate_rejects_stale_windows_and_annual_rolling():
     assert calendar_coverage.uncovered_next_12_months([rolling], today=today) == [rolling.slug]
 
 
+def test_next_12_months_projects_when_the_official_closing_day_has_passed():
+    today = date(2027, 3, 1)
+    slug = "microsoft-imagine-cup"
+    window = source_window(slug)
+    assert window["closes_at"] > at_day(today)
+    item = next(
+        item for item in calendar_coverage.authored_programmes(today=today) if item.slug == slug
+    )
+    assert calendar_coverage.uncovered_next_12_months([item], today=today) == []
+
+
 def test_next_12_months_excludes_the_anniversary_boundary():
     today = date(2026, 11, 13)
     item = programme(opening="2027-11-13", closing="2027-11-14")

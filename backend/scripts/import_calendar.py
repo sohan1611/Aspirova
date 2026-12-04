@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import logging
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -11,9 +12,12 @@ from sqlalchemy.orm import Session
 from core.db import make_engine
 from core.hiring_calendar import (
     CALENDAR_META,
+    DEADLINE_FIELDS,
     IST,
+    IST_NAME,
     METADATA,
     ROWS,
+    at_day,
     category_for,
     month_date,
     source_window,
@@ -52,6 +56,11 @@ def _restore_expected_windows(
             setattr(edition, field, value)
         if edition.year == meta["cycle_year"]:
             edition.status = window["status"]
+            for field in DEADLINE_FIELDS[1:]:
+                setattr(edition, field, window[field])
+        elif edition.closes_at is not None:
+            edition.closes_precision = "month"
+            edition.closes_timezone = IST_NAME
         edition.source_url = edition.source_url or meta["source_url"]
         edition.notes = f"{edition.notes or ''}\n{window['notes']}".strip()
 
@@ -73,6 +82,13 @@ def _restore_opening_windows(session: Session, programme_id: int, meta: dict, wi
             # unfixed deadline. Keep the date and record its provenance.
             if "calendar_deadline_rolling" not in notes:
                 edition.notes = f"{notes}\ncalendar_exact_closes_at".strip()
+                if (
+                    edition.closes_precision == "month"
+                    and edition.closes_source_text == window["closes_source_text"]
+                ):
+                    edition.closes_precision = None
+                    edition.closes_timezone = None
+                    edition.closes_source_text = None
             continue
         if edition.opens_at is None:
             if edition.status != "expected" and (
@@ -93,6 +109,9 @@ def _restore_opening_windows(session: Session, programme_id: int, meta: dict, wi
             edition.closes_at = month_date(year, source_closing.month, end=True)
         else:
             edition.closes_at = month_date(opening.year, opening.month, end=True)
+        edition.closes_precision = "month"
+        edition.closes_timezone = IST_NAME
+        edition.closes_source_text = window["closes_source_text"]
         if "calendar_deadline_rolling" not in notes:
             edition.notes = f"{notes}\ncalendar_deadline_rolling".strip()
 
@@ -154,16 +173,44 @@ def _import_row(session: Session, slug: str, meta: dict) -> None:
         and edition.status in {"announced", "open"}
         and window["status"] == "closed"
     )
-    if (
-        edition is not None
-        and edition.verified_at is not None
-        and edition.verified_at >= verified_at
-        and not advances_closure
-    ):
-        return
+    if edition is not None and edition.verified_at is not None and not advances_closure:
+        if edition.verified_at >= verified_at:
+            has_live_cutoff = "calendar_exact_closes_at" in (edition.notes or "")
+            authored_closing = window["closes_at"]
+            old_date_placeholder = (
+                edition.closes_precision is None
+                and authored_closing is not None
+                and window["closes_precision"] in {"minute", "day"}
+                and edition.closes_at
+                == at_day(
+                    authored_closing.astimezone(ZoneInfo(window["closes_timezone"])).date(),
+                    end=True,
+                )
+            )
+            old_rolling_placeholder = (
+                edition.verified_at == verified_at
+                and edition.closes_precision is None
+                and window["closes_precision"] == "minute"
+                and (
+                    edition.closes_at is None
+                    or "calendar_deadline_rolling" in (edition.notes or "")
+                )
+            )
+            if not has_live_cutoff and (
+                old_date_placeholder
+                or old_rolling_placeholder
+                or (edition.closes_precision is None and edition.closes_at == authored_closing)
+            ):
+                # The same curated revision may now include an exact cutoff.
+                # For newer checks, attach metadata only to a matching instant.
+                for field in DEADLINE_FIELDS:
+                    setattr(edition, field, window[field])
+                if "calendar_exact_closes_at" in window["notes"]:
+                    edition.notes = f"{edition.notes or ''}\ncalendar_exact_closes_at".strip()
+            return
     if advances_closure and edition.verified_at is not None:
         verified_at = max(verified_at, edition.verified_at)
-    edition_values = {key: window[key] for key in ("status", "opens_at", "closes_at", "notes")}
+    edition_values = {key: window[key] for key in ("status", "opens_at", "notes", *DEADLINE_FIELDS)}
     edition_values.update(
         source_url=row.get("source_url", row["official_portal"]), verified_at=verified_at
     )

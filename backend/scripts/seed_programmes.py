@@ -8,11 +8,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.db import make_engine
+from core.hiring_calendar import DEADLINE_FIELDS, IST_NAME, month_date, parse_calendar_date
 from core.models import Programme, ProgrammeEdition
 from pipeline.organiser_companies import link_programme_company
 from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
@@ -34,7 +36,7 @@ MUTABLE_PROGRAMME_FIELDS = (
 MUTABLE_AUTHORED_EDITION_FIELDS = (
     "status",
     "opens_at",
-    "closes_at",
+    *DEADLINE_FIELDS,
     "source_url",
     "verified_at",
     "notes",
@@ -103,10 +105,29 @@ def _validate_authored_programme_slugs(
 
 
 def _authored_edition_values(entry: Mapping[str, Any]) -> dict[str, Any]:
+    deadline = entry.get("closes_at")
+    source = entry.get("closes_source_text")
+    closes_at = _parse_datetime(deadline)
+    precision = entry.get("closes_precision")
+    zone = entry.get("closes_timezone")
+    if source and closes_at is None:
+        parsed = parse_calendar_date(source, year=entry["year"])
+        closes_at, precision, zone = parsed.end, parsed.precision or "unknown", parsed.timezone
+        if closes_at and entry["status"] == "expected":
+            local = (
+                parsed.start
+                if parsed.precision != "minute"
+                else parsed.end.astimezone(ZoneInfo(zone))
+            )
+            closes_at = month_date(local.year, local.month, end=True)
+            precision, zone = "month", IST_NAME
     return {
         "status": entry["status"],
         "opens_at": _parse_datetime(entry.get("opens_at")),
-        "closes_at": _parse_datetime(entry.get("closes_at")),
+        "closes_at": closes_at,
+        "closes_precision": precision,
+        "closes_timezone": zone,
+        "closes_source_text": source or deadline,
         "source_url": entry.get("source_url"),
         "verified_at": _parse_datetime(entry.get("verified_at")),
         "notes": entry.get("notes"),

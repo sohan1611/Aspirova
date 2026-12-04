@@ -1,10 +1,13 @@
 import { CalendarDays, ExternalLink, Timer } from "lucide-react";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
+import DeadlineTime from "@/components/calendar/DeadlineTime";
+import { deadlineDate } from "@/lib/calendar";
+import { formatDateUtc } from "@/lib/date";
 import CompanyFavicon from "@/components/CompanyFavicon";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { formatProgrammeCategory, getProgrammeStatusDisplay, programmePath } from "@/lib/programmes";
+import { formatProgrammeCategory, getProgrammeStatusDisplay, programmeClosingPrecision, programmePath } from "@/lib/programmes";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import type { ProgrammeListItem } from "@/lib/types";
 
@@ -12,9 +15,15 @@ export default function ProgrammeCard({ programme }: { programme: ProgrammeListI
   const status = getProgrammeStatusDisplay(programme.current_edition, programme.typical_window);
   const open = status.tone === "primary";
   const officialUrl = safeExternalUrl(programme.url);
-  const closesAt = programme.current_edition?.closes_at;
-  const remaining = closesAt ? new Date(closesAt).getTime() - new Date().getTime() : 0;
-  const days = Math.ceil(remaining / 86_400_000);
+  const edition = programme.current_edition;
+  const precision = programmeClosingPrecision(edition);
+  const closesAt = edition?.closes_at;
+  const zone = edition?.closes_timezone ?? undefined;
+  const now = new Date();
+  const closingDay = closesAt && (precision === "day" || precision === "minute")
+    ? deadlineDate(closesAt, zone) : null;
+  const days = closingDay ? (Date.parse(closingDay) - Date.parse(deadlineDate(now, zone))) / 86_400_000 : null;
+  // Cached cards close on the reader's clock once the deadline passes (REL-04).
   const deadline = open ? closesAt : null;
   const path = programmePath(programme.slug);
   const initials = programme.name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join("").toUpperCase();
@@ -43,7 +52,14 @@ export default function ProgrammeCard({ programme }: { programme: ProgrammeListI
       <div className="mt-5 border-t border-border pt-4">
         <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground"><CalendarDays className="size-3.5" aria-hidden="true" />Application window</p>
         <p className="mt-2 text-sm leading-6"><DeadlineSwitch deadline={deadline} expired="Closed">{status.text.charAt(0).toUpperCase() + status.text.slice(1)}</DeadlineSwitch></p>
-        {remaining > 0 && <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground"><Timer className="size-4" aria-hidden="true" /><DeadlineSwitch deadline={deadline} expired="Deadline passed">Closes in {days} {days === 1 ? "day" : "days"}</DeadlineSwitch></p>}
+        {closingDay && closesAt && <p className="mt-2 text-sm text-muted-foreground">
+          <Timer className="mr-1 inline size-4" aria-hidden="true" />
+          <DeadlineSwitch deadline={deadline} expired="Deadline passed">
+            Closes {formatDateUtc(closingDay)}
+            {precision === "minute" && <> at <DeadlineTime deadline={closesAt} timezone={zone} /></>}
+            {days !== null && days >= 0 && Date.parse(closesAt) > now.getTime() && ` · ${days === 0 ? "today" : `${days} ${days === 1 ? "day" : "days"} left`}`}
+          </DeadlineSwitch>
+        </p>}
       </div>
       <p className="mt-3 line-clamp-2 text-sm leading-6 text-muted-foreground">{programme.description?.trim() || "Programme details vary by annual edition; verify dates and eligibility on the official page."}</p>
       <div className="mt-auto pt-5">

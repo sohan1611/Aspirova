@@ -1,3 +1,4 @@
+import type { DeadlinePrecision } from "./calendar";
 import { formatDate } from "@/lib/date";
 import { isDeadlinePast } from "@/lib/deadline";
 import type { ProgrammeEditionItem } from "@/lib/types";
@@ -25,6 +26,13 @@ export type ProgrammeStatusTone = "primary" | "neutral";
 export interface ProgrammeStatusDisplay {
   text: string;
   tone: ProgrammeStatusTone;
+}
+
+export function programmeClosingPrecision(edition: ProgrammeEditionItem | null | undefined): DeadlinePrecision | null {
+  if (!edition?.closes_at) return null;
+  if (edition.notes?.includes("calendar_deadline_rolling") && !edition.notes.includes("calendar_exact_closes_at")) return null;
+  if (edition.status === "expected") return "month";
+  return edition.closes_precision ?? "day";
 }
 
 function cleanText(value: string | null | undefined): string | null {

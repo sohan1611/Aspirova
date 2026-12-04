@@ -1,4 +1,4 @@
-import { categoryColour, categoryLabel, dateLabel, itemDate, keyDatesText, monthRange, monthsInRange, timelineWindow } from "@/lib/hiringCalendar";
+import { categoryColour, categoryLabel, closingDay, dateLabel, keyDatesText, monthRange, monthsInRange, timelineWindow } from "@/lib/hiringCalendar";
 import type { CalendarItem, RecurringRow } from "@/lib/hiringCalendar";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
 import { applicationDeadline, CALENDAR_FOCUS, StatusBadge } from "./CalendarItem";
@@ -58,7 +58,7 @@ export default function Timeline({ items, recurring, range, today, onSelect }: {
                   const closed = occurrence.edition.status === "closed";
                   const marker = span.deadline !== null && span.deadline >= 0;
                   const deadlineOnly = !occurrence.edition.opens_at && marker;
-                  const markerDay = occurrence.edition.closes_at ? itemDate(occurrence.edition.closes_at) : null;
+                  const markerDay = closingDay(occurrence.edition);
                   const markerPosition = marker && markerDay
                     ? ((span.deadline! - span.start + Number(markerDay.slice(8)) / Number(monthRange(markerDay.slice(0, 7)).to.slice(8))) / (span.end - span.start + 1)) * 100 : 0;
                   return <button key={occurrence.id} type="button" onClick={() => onSelect(occurrence)} aria-label={`${occurrence.programme.name}, ${keyDatesText(occurrence)}`}

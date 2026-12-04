@@ -247,6 +247,8 @@ export interface ProgrammeEditionItem {
   status: ProgrammeEditionStatus;
   opens_at: string | null;
   closes_at: string | null;
+  closes_precision?: import("./calendar").DeadlinePrecision | null;
+  closes_timezone?: string | null;
   source_url: string | null;
   verified_at: string | null;
   notes: string | null;
