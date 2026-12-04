@@ -323,13 +323,13 @@ def test_budget_sends_closures_before_newest_openings(
         db_session,
         company,
         name="budget-newest-open",
-        first_seen_at=now + timedelta(days=4000),
+        first_seen_at=now + timedelta(minutes=50),
     )
     older_open = _opportunity(
         db_session,
         company,
         name="budget-older-open",
-        first_seen_at=now + timedelta(days=3999),
+        first_seen_at=now + timedelta(minutes=49),
     )
     sender = FakeSender([FakeResponse(200), FakeResponse(200)])
 
@@ -362,13 +362,13 @@ def test_only_http_200_writes_a_notification(
         db_session,
         company,
         name="http-500",
-        first_seen_at=now + timedelta(days=5000),
+        first_seen_at=now + timedelta(minutes=50),
     )
     succeeded = _opportunity(
         db_session,
         company,
         name="http-200",
-        first_seen_at=now + timedelta(days=4999),
+        first_seen_at=now + timedelta(minutes=49),
     )
     sender = FakeSender([FakeResponse(500, "temporary failure"), FakeResponse(200)])
 
