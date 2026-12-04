@@ -43,6 +43,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from core import models
 from core.listing_safety import without_manual_override, without_safety_flag
 from core.db import make_engine
+from pipeline.revalidate import notify_opportunity_catalog
 
 # Sources whose crawl enumerates the complete open inventory, so absence really
 # is evidence. Keep this in step with FULL_INVENTORY_SOURCES in
@@ -200,6 +201,8 @@ def main() -> None:
         if args.apply:
             reopened = reopen(session, since=args.since)
             session.commit()
+            if reopened:
+                notify_opportunity_catalog()
             print(f"rows reopened: {reopened}", flush=True)
         else:
             session.rollback()

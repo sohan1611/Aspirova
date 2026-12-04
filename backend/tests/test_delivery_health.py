@@ -336,12 +336,15 @@ def test_signed_endpoint_admin_auth_and_public_output(delivery_db, monkeypatch):
         response = client.get(
             "/admin/delivery", headers={"Authorization": "Bearer fake-admin-token"}
         )
-        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        assert (
+            response.status_code == 200 and response.headers["Cache-Control"] == "private, no-store"
+        )
         assert user.email not in response.text and "Private body" not in response.text
         assert "resend_api_key" not in response.text
         assert response.json()["suppression_count"] == 1
         assert client.get("/admin/delivery").status_code == 401
-        assert client.get("/admin/delivery/view").status_code == 200
+        assert client.get("/admin/delivery/view").status_code == 401
+        assert client.get("/delivery-health").status_code == 200
         assert_one_sent(db, fake)
     finally:
         app.dependency_overrides.clear()

@@ -103,6 +103,33 @@ _LONG_CACHE_PREFIXES = (
 _LONG_CACHE_CONTROL = "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400"
 _STATS_CACHE_CONTROL = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
 _READ_CACHE_CONTROL = "public, max-age=120, s-maxage=900, stale-while-revalidate=3600"
+_PRIVATE_CACHE_CONTROL = "private, no-store"
+
+_PRIVATE_PREFIXES = (
+    "/account",
+    "/admin",
+    "/bookmarks",
+    "/copilot",
+    "/delivery-health",
+    "/dream-companies",
+    "/email/webhook",
+    "/home/desk",
+    "/notifications",
+    "/payments",
+    "/referral",
+    "/reports",
+    "/resume",
+    "/saved-searches",
+)
+
+
+def _private_request(request: Request) -> bool:
+    path = request.url.path
+    return (
+        "authorization" in request.headers
+        or (path.startswith("/calendar/") and path.rstrip("/") != "/calendar/coverage")
+        or any(path == prefix or path.startswith(prefix + "/") for prefix in _PRIVATE_PREFIXES)
+    )
 
 
 def client_ip(request: Request) -> str:
@@ -128,7 +155,10 @@ def _is_cacheable(path: str) -> bool:
     # Watch subroutes are private; coverage is public and uses /calendar's TTL.
     if path.startswith("/calendar/") and path != "/calendar/coverage":
         return False
-    return any(path == prefix or path.startswith(prefix) for prefix in _CACHEABLE_PREFIXES)
+    return any(
+        path.rstrip("/") == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/")
+        for prefix in _CACHEABLE_PREFIXES
+    )
 
 
 def _declared_query_param_names(route: APIRoute) -> set[str] | None:
@@ -246,8 +276,20 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
     the failure mode that sent every public request to Postgres on 2026-08-18."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if request.method != "GET" or not _is_cacheable(request.url.path):
+        if (
+            request.method != "GET"
+            or _private_request(request)
+            or not _is_cacheable(request.url.path)
+        ):
             return await call_next(request)
+
+        # Next caches its own public snapshots. On regeneration it must read
+        # the origin, since our L1/L2 entries may predate the write that caused
+        # the invalidation. This is a public read with the same rate limits.
+        if request.headers.get("X-Aspirova-Snapshot") == "1":
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
 
         settings = get_settings()
         redis = get_redis() if settings.read_cache_l2_enabled else None
@@ -281,7 +323,18 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
             )
 
         response = await call_next(request)
-        if response.status_code != 200:
+        varied_headers = {
+            name.strip().lower() for name in response.headers.get("vary", "").split(",")
+        }
+        if "set-cookie" in response.headers or varied_headers.intersection(
+            {"authorization", "cookie", "*"}
+        ):
+            response.headers["Cache-Control"] = _PRIVATE_CACHE_CONTROL
+            return response
+        if response.status_code != 200 or any(
+            directive in response.headers.get("cache-control", "").lower()
+            for directive in ("private", "no-store", "no-cache")
+        ):
             return response
 
         body = b"".join([chunk async for chunk in response.body_iterator])
@@ -296,6 +349,16 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
             media_type=response.media_type or "application/json",
             headers=headers,
         )
+
+
+class PrivateCacheMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        response = await call_next(request)
+        if _private_request(request):
+            response.headers["Cache-Control"] = _PRIVATE_CACHE_CONTROL
+            if _is_cacheable(request.url.path) or request.url.path.rstrip("/") == "/reports":
+                response.headers.add_vary_header("Authorization")
+        return response
 
 
 class TimingMiddleware(BaseHTTPMiddleware):

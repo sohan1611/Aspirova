@@ -12,6 +12,7 @@ from core.db import make_engine
 from core.models import Opportunity
 from core.listing_safety import without_manual_override, without_safety_flag
 from pipeline.retirement import ROLLING_WINDOW_TTL_DAYS, meta_without_closed_reason
+from pipeline.revalidate import notify_opportunity_catalog
 
 
 @dataclass
@@ -118,6 +119,8 @@ def main(argv: list[str] | None = None) -> None:
             )
             if args.apply:
                 session.commit()
+                if result.reopened:
+                    notify_opportunity_catalog()
             else:
                 session.rollback()
             print(f"REOPEN TTL: candidates found: {result.candidates}", flush=True)

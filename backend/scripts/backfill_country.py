@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.db import make_engine
 from pipeline.location_country import derive_country
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 # Maintenance timeout for the batch job: the API-side statement_timeout
@@ -49,19 +50,23 @@ def backfill_country(
             if country is not None:
                 country_by_id[opportunity_id] = country
 
+        changed_slugs: list[str] = []
         if country_by_id:
-            result = session.execute(
+            changed_slugs = session.scalars(
                 update(models.Opportunity)
                 .where(
                     models.Opportunity.id.in_(country_by_id),
                     models.Opportunity.country.is_(None),
                 )
                 .values(country=case(country_by_id, value=models.Opportunity.id))
-            )
-            updated_count += result.rowcount
+                .returning(models.Opportunity.slug)
+            ).all()
+            updated_count += len(changed_slugs)
 
         if commit_each_batch:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
 
         last_id = rows[-1].id
 

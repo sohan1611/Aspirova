@@ -44,6 +44,20 @@ def test_identical_signatures_have_no_event():
     assert programme_change(signature, item, now=NOW) is None
 
 
+def test_precision_change_at_same_instant_is_a_deadline_change():
+    item = programme(status="announced")
+    edition = item.editions[0]
+    edition.closes_at = datetime(2027, 3, 20, 17, tzinfo=IST)
+    before = programme_signature(item, now=NOW)
+    assert programme_state(item, now=NOW)["windows"][0]["closes_precision"] == "day"
+    edition.closes_precision = "minute"
+    edition.closes_timezone = "Asia/Kolkata"
+    change = programme_change(before, item, now=NOW)
+    assert change["event"] == "deadline_changed"
+    assert change["closes_precision"] == "minute"
+    assert change["closes_at"] == "2027-03-20T11:30+00:00"
+
+
 def test_tentative_month_shift_has_no_event():
     item = programme()
     before = programme_signature(item, now=NOW)

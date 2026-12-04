@@ -87,6 +87,14 @@ def test_sitemap_opportunities_returns_active_slug_shape(
         is_hidden=True,
         last_seen_at=seen_at,
     )
+    past_deadline = models.Opportunity(
+        slug=f"sitemap-test-past-deadline-{suffix}",
+        title="Sitemap test elapsed deadline",
+        apply_url=f"https://example.com/sitemap/past-deadline/{suffix}",
+        status="active",
+        deadline=datetime.now(UTC) - timedelta(days=1),
+        last_seen_at=seen_at,
+    )
     unknown_posted_at = models.Opportunity(
         slug=f"sitemap-test-null-posted-at-{suffix}",
         title="Sitemap test null posted_at",
@@ -95,7 +103,9 @@ def test_sitemap_opportunities_returns_active_slug_shape(
         posted_at=None,
         last_seen_at=seen_at,
     )
-    db_session.add_all([active_a, active_b, inactive, stale, closed, hidden, unknown_posted_at])
+    db_session.add_all(
+        [active_a, active_b, inactive, stale, closed, hidden, past_deadline, unknown_posted_at]
+    )
     db_session.flush()
 
     eligibility_filters = sitemap._eligible_sitemap_opportunity_filters()
@@ -124,6 +134,7 @@ def test_sitemap_opportunities_returns_active_slug_shape(
     assert inactive.slug not in slugs
     assert stale.slug not in slugs
     assert closed.slug not in slugs
+    assert past_deadline.slug not in slugs
     assert hidden.slug not in slugs
 
     count_response = client.get("/sitemap-opportunities/count")

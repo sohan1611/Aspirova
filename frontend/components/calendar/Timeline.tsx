@@ -1,6 +1,7 @@
-import { categoryColour, categoryLabel, dateLabel, itemDate, keyDatesText, monthRange, monthsInRange, timelineWindow } from "@/lib/hiringCalendar";
+import { categoryColour, categoryLabel, closingDay, dateLabel, keyDatesText, monthRange, monthsInRange, timelineWindow } from "@/lib/hiringCalendar";
 import type { CalendarItem, RecurringRow } from "@/lib/hiringCalendar";
-import { CALENDAR_FOCUS, StatusBadge } from "./CalendarItem";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
+import { applicationDeadline, CALENDAR_FOCUS, StatusBadge } from "./CalendarItem";
 
 export default function Timeline({ items, recurring, range, today, onSelect }: {
   items: CalendarItem[]; recurring: RecurringRow[]; range: { from: string; to: string }; today: string; onSelect: (item: CalendarItem) => void;
@@ -57,7 +58,7 @@ export default function Timeline({ items, recurring, range, today, onSelect }: {
                   const closed = occurrence.edition.status === "closed";
                   const marker = span.deadline !== null && span.deadline >= 0;
                   const deadlineOnly = !occurrence.edition.opens_at && marker;
-                  const markerDay = occurrence.edition.closes_at ? itemDate(occurrence.edition.closes_at) : null;
+                  const markerDay = closingDay(occurrence.edition);
                   const markerPosition = marker && markerDay
                     ? ((span.deadline! - span.start + Number(markerDay.slice(8)) / Number(monthRange(markerDay.slice(0, 7)).to.slice(8))) / (span.end - span.start + 1)) * 100 : 0;
                   return <button key={occurrence.id} type="button" onClick={() => onSelect(occurrence)} aria-label={`${occurrence.programme.name}, ${keyDatesText(occurrence)}`}
@@ -68,7 +69,7 @@ export default function Timeline({ items, recurring, range, today, onSelect }: {
                       borderRightStyle: span.rolling ? "none" : undefined,
                     }}
                     className={`relative z-10 mx-0.5 flex min-h-11 min-w-0 items-center rounded-md border px-2 text-left text-xs ${tentative ? "border-dashed text-muted-foreground" : closed ? "text-muted-foreground" : "text-foreground"} ${CALENDAR_FOCUS}`}>
-                    <span className={deadlineOnly ? "sr-only" : "truncate"}>{deadlineOnly ? "Deadline" : span.rolling ? "Rolling · apply early" : tentative ? "Tentative" : occurrence.is_open_now ? "Open now" : "Registration"}</span>
+                    <span className={deadlineOnly ? "sr-only" : "truncate"}><DeadlineSwitch deadline={deadlineOnly ? null : applicationDeadline(occurrence)} expired="Closed">{deadlineOnly ? "Deadline" : span.rolling ? "Rolling · apply early" : tentative ? "Tentative" : occurrence.is_open_now ? "Open now" : closed ? "Closed" : "Registration"}</DeadlineSwitch></span>
                     {marker && <span className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-sm" style={{ left: `${Math.min(97, markerPosition)}%`, color: closed ? "var(--muted-foreground)" : colour }} aria-hidden="true">◆</span>}
                   </button>;
                 })}

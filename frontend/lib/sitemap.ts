@@ -1,6 +1,8 @@
+import { snapshotHeaders } from "./listingFetch";
+
 const SITE_URL = "https://www.aspirova.org";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const REVALIDATE_SECONDS = 86400;
+const REVALIDATE_SECONDS = 600;
 const FALLBACK_OPPORTUNITY_SITEMAP_COUNT = 8;
 const SPARE_OPPORTUNITY_SITEMAPS = 2;
 
@@ -63,7 +65,7 @@ function isSitemapOpportunityCount(value: unknown): value is SitemapOpportunityC
 export async function getOpportunitySitemapIds(): Promise<OpportunitySitemapId[]> {
   try {
     const response = await fetch(sitemapApiUrl("/sitemap-opportunities/count"), {
-      next: { revalidate: REVALIDATE_SECONDS },
+      headers: snapshotHeaders(), next: { revalidate: REVALIDATE_SECONDS, tags: ["opportunity-sitemap"] },
     });
     if (!response.ok) {
       throw new Error(`Failed to load sitemap opportunity count: ${response.status}`);
@@ -86,7 +88,7 @@ export async function fetchSitemapOpportunities(
 ): Promise<SitemapOpportunity[]> {
   const response = await fetch(
     sitemapApiUrl(`/sitemap-opportunities?page=${page}`),
-    { next: { revalidate: REVALIDATE_SECONDS } },
+    { headers: snapshotHeaders(), next: { revalidate: REVALIDATE_SECONDS, tags: ["opportunity-sitemap"] } },
   );
   if (!response.ok) {
     throw new Error(`Failed to load sitemap opportunities: ${response.status}`);

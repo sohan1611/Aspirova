@@ -3,17 +3,21 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CompanyFavicon from "@/components/CompanyFavicon";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
+import DeadlineTime from "@/components/calendar/DeadlineTime";
+import { deadlineDate } from "@/lib/calendar";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getProgramme } from "@/lib/api";
-import { formatDate } from "@/lib/date";
+import { formatDate, formatDateUtc } from "@/lib/date";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   formatProgrammeCategory,
   getProgrammeStatusDisplay,
+  programmeClosingPrecision,
 } from "@/lib/programmes";
 import type { ProgrammeDetail, ProgrammeEditionItem } from "@/lib/types";
 
@@ -69,11 +73,18 @@ function statusClass(tone: "primary" | "neutral"): string {
     : "border-border bg-secondary/50 text-muted-foreground";
 }
 
-function dateRangeLabel(edition: ProgrammeEditionItem): string | null {
+function dateRangeLabel(edition: ProgrammeEditionItem) {
   const opens = edition.opens_at ? `Opens ${formatDate(edition.opens_at)}` : null;
-  const closes = edition.closes_at ? `Closes ${formatDate(edition.closes_at)}` : null;
-  if (opens && closes) return `${opens} - ${closes}`;
-  return opens ?? closes;
+  const precision = programmeClosingPrecision(edition);
+  const cutoff = edition.closes_at;
+  if (!cutoff || !precision) return opens;
+  const day = deadlineDate(cutoff, edition.closes_timezone ?? undefined);
+  const tentative = precision === "month" || precision === "unknown";
+  return <>
+    {opens && `${opens} · `}
+    {tentative ? `Expected deadline ${new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(day))}` : `Closes ${formatDateUtc(day)}`}
+    {precision === "minute" && <> at <DeadlineTime deadline={cutoff} timezone={edition.closes_timezone} /></>}
+  </>;
 }
 
 function EditionRow({
@@ -81,7 +92,6 @@ function EditionRow({
 }: {
   edition: ProgrammeEditionItem;
 }) {
-  const status = getProgrammeStatusDisplay(edition, null);
   const range = dateRangeLabel(edition);
   const editionSourceUrl = safeExternalUrl(edition.source_url);
 
@@ -91,13 +101,7 @@ function EditionRow({
         <h3 className="tnum font-serif text-xl font-semibold text-foreground">
           {edition.year}
         </h3>
-        <span
-          className={`inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium ${statusClass(
-            status.tone,
-          )}`}
-        >
-          {status.text}
-        </span>
+        <EditionStatus edition={edition} typicalWindow={null} />
       </div>
       {range && (
         <p className="tnum mt-3 flex items-center gap-2 text-sm text-muted-foreground">
@@ -119,6 +123,18 @@ function EditionRow({
       )}
     </li>
   );
+}
+
+function EditionStatus({ edition, typicalWindow }: {
+  edition: ProgrammeEditionItem | null | undefined;
+  typicalWindow: string | null;
+}) {
+  const status = getProgrammeStatusDisplay(edition, typicalWindow);
+  const classes = "inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium";
+  return <DeadlineSwitch deadline={status.tone === "primary" ? edition?.closes_at : null}
+    expired={<span className={`${classes} ${statusClass("neutral")}`}>Closed</span>}>
+    <span className={`${classes} ${statusClass(status.tone)}`}>{status.text}</span>
+  </DeadlineSwitch>;
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
@@ -158,7 +174,8 @@ export default async function ProgrammePage({ params }: PageProps) {
     programme.current_edition,
     programme.typical_window,
   );
-  const isOpen = programme.current_edition?.status === "open";
+  const isOpen = status.tone === "primary";
+  const deadline = isOpen ? programme.current_edition?.closes_at : null;
   const currentSourceUrl = safeExternalUrl(programme.current_edition?.source_url);
   const officialUrl = safeExternalUrl(programme.url) ?? undefined;
   const showEditionSource =
@@ -205,12 +222,8 @@ export default async function ProgrammePage({ params }: PageProps) {
             )}
           </div>
 
-          <div
-            className={`mt-6 inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium ${statusClass(
-              status.tone,
-            )}`}
-          >
-            {status.text}
+          <div className="mt-6">
+            <EditionStatus edition={programme.current_edition} typicalWindow={programme.typical_window} />
           </div>
         </header>
 
@@ -226,7 +239,7 @@ export default async function ProgrammePage({ params }: PageProps) {
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {isOpen ? "Official application page" : "Official programme page"}
+                  <DeadlineSwitch deadline={deadline} expired="Official programme page">{isOpen ? "Official application page" : "Official programme page"}</DeadlineSwitch>
                   <ExternalLink className="size-4" aria-hidden="true" />
                   <span className="sr-only"> (opens in a new tab)</span>
                 </a>

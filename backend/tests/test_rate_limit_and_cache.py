@@ -563,7 +563,8 @@ def test_auth_path_does_not_get_public_cache_control(monkeypatch) -> None:
     response = client.get("/account/me")
 
     assert response.status_code in {401, 403}
-    assert "Cache-Control" not in response.headers
+    # SAFE-10: user routes are never public; private, no-store keeps them out of shared caches.
+    assert response.headers["Cache-Control"] == "private, no-store"
     assert fake._ttls == {}
 
 

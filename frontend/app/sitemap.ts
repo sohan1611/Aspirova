@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { BROWSE_PAGES } from "@/lib/browse";
+import { snapshotHeaders } from "@/lib/listingFetch";
 import { sitemapApiUrl, sitemapSiteUrl } from "@/lib/sitemap";
 
 const STATIC_ROUTES = [
@@ -50,7 +51,7 @@ function staticEntries(): MetadataRoute.Sitemap {
 
 async function fetchSitemapCompanies(): Promise<SitemapCompany[]> {
   const response = await fetch(sitemapApiUrl("/sitemap-companies"), {
-    next: { revalidate: 86400 },
+    headers: snapshotHeaders(), next: { revalidate: 86400, tags: ["sitemap"] },
   });
   if (!response.ok) {
     throw new Error(`Failed to load sitemap companies: ${response.status}`);
@@ -71,7 +72,7 @@ async function fetchSitemapProgrammes(): Promise<SitemapProgramme[]> {
     });
     const response = await fetch(
       sitemapApiUrl(`/programmes?${search.toString()}`),
-      { next: { revalidate: 86400 } },
+      { headers: snapshotHeaders(), next: { revalidate: 86400, tags: ["sitemap"] } },
     );
     if (!response.ok) {
       throw new Error(`Failed to load sitemap programmes: ${response.status}`);

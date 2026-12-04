@@ -1,6 +1,6 @@
 import { appendEligibilityParams, assertEligibilityFacts, type EligibilityParams } from "./eligibility";
 import type { HomeDesk } from "./home";
-import { fetchListing, type ListingSnapshot } from "./listingFetch";
+import { fetchListing, snapshotHeaders, type ListingSnapshot } from "./listingFetch";
 import { appendRoleSignalParams, type RoleSignalParams } from "./roleSignalQuery";
 import type {
   AccountMe,
@@ -397,7 +397,9 @@ export async function getOpportunity(
   revalidateSeconds = 604800,
 ): Promise<OpportunityDetail | null> {
   const res = await fetch(`${API_URL}/opportunity/${encodeURIComponent(slug)}`,
-    revalidateSeconds === 0 ? { cache: "no-store" } : { next: { revalidate: revalidateSeconds } },
+    revalidateSeconds === 0
+      ? { cache: "no-store", headers: snapshotHeaders() }
+      : { headers: snapshotHeaders(), next: { revalidate: revalidateSeconds, tags: ["opportunity"] } },
   );
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to load opportunity: ${res.status}`);
@@ -428,7 +430,8 @@ export async function getProgrammes(
 // This fetch revalidate caps its route's ISR window; lowering it silently shortens page cache lifetime.
 export async function getProgramme(slug: string): Promise<ProgrammeDetail | null> {
   const res = await fetch(`${API_URL}/programme/${encodeURIComponent(slug)}`, {
-    next: { revalidate: 604800 },
+    headers: snapshotHeaders(),
+    next: { revalidate: 604800, tags: ["programme"] },
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to load programme: ${res.status}`);
@@ -699,7 +702,7 @@ export async function askCopilot(
 }
 
 export async function getPlans(): Promise<PlanPublic[]> {
-  const res = await fetch(`${API_URL}/plans`, { next: { revalidate: 300 } });
+  const res = await fetch(`${API_URL}/plans`, { headers: snapshotHeaders(), next: { revalidate: 300, tags: ["plans"] } });
   if (!res.ok) throw new Error(`Failed to load plans: ${res.status}`);
   return res.json();
 }

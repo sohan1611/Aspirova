@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from core import models
 from core.db import make_engine
 from core.summarise import summarise_description
+from pipeline.revalidate import notify_changed, notify_opportunity_catalog
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -90,6 +91,7 @@ def _matching_batches(
                 .options(
                     load_only(
                         models.Opportunity.id,
+                        models.Opportunity.slug,
                         models.Opportunity.title,
                         models.Opportunity.description_raw,
                         models.Opportunity.summary,
@@ -152,6 +154,7 @@ def backfill_summaries(
     sample: list[SummarySample] = []
 
     for opportunities in _matching_batches(session, limit=limit, batch_size=batch_size):
+        changed_slugs: list[str] = []
         for opportunity in opportunities:
             examined += 1
             summary = summarise_description(
@@ -178,11 +181,14 @@ def backfill_summaries(
 
             if apply:
                 opportunity.summary = summary
+                changed_slugs.append(opportunity.slug)
                 opportunity.meta = meta
                 updated += 1
 
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
 
     if not apply:
         session.rollback()
@@ -253,6 +259,8 @@ def prune_boilerplate(session: Session, *, apply: bool) -> tuple[int, int]:
                 .execution_options(synchronize_session=False)
             )
         session.commit()
+        if affected:
+            notify_opportunity_catalog()
     return len(found), affected
 
 

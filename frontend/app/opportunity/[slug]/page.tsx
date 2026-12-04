@@ -11,6 +11,7 @@ import AddToCalendar from "@/components/AddToCalendar";
 import BookmarkButton from "@/components/BookmarkButton";
 import CompanyFavicon from "@/components/CompanyFavicon";
 import DeadlineBox from "@/components/DeadlineBox";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
 import RecordOpportunityView from "@/components/RecordOpportunityView";
 import ReportIssueDialog from "@/components/ReportIssueDialog";
 import ListingCorrections from "@/components/ListingCorrections";
@@ -38,6 +39,7 @@ import {
 } from "@/lib/competition";
 import {
   closedDeadlineLabel,
+  deadlineRevalidateSeconds,
   estimatedClosedDeadlineLabel,
   hasExpiringDeadline,
   isDeadlinePast,
@@ -136,7 +138,7 @@ export default async function OpportunityPage({ params }: PageProps) {
   const expires = hasExpiringDeadline(opportunity.category);
   const closedByDeadline =
     expires && !!opportunity.deadline && isDeadlinePast(opportunity.deadline);
-  const closed = withdrawn || isListingClosed(
+  const closed = withdrawn || opportunity.status === "expired" || isListingClosed(
     opportunity.closed_at,
     opportunity.deadline,
     opportunity.category,
@@ -165,11 +167,16 @@ export default async function OpportunityPage({ params }: PageProps) {
   const apply = describeApply(opportunity.destination, opportunity.company?.name, destinationFacts(opportunity.destination_facts));
   const verification = describeVerification(opportunity.destination, opportunity.company?.name, destinationFacts(opportunity.destination_facts));
   const verifyLabel = verification.buttonLabel;
-  const closedCaption = opportunity.closed_at
+  const expiryLabel = opportunity.deadline_confidence === "explicit"
+    ? closedDeadlineLabel(opportunity.category)
+    : estimatedClosedDeadlineLabel(opportunity.category);
+  const expiryCaption = opportunity.deadline_confidence === "explicit"
+    ? `This deadline has passed. ${verification.closedCaption}`
+    : `This estimated deadline may be wrong. ${verification.closedCaption}`;
+  const closedCaption = opportunity.closed_at || opportunity.status === "expired"
     ? `The source listing appears to be closed. ${verification.closedCaption}`
-    : estimated
-      ? `This estimated deadline may be wrong. ${verification.closedCaption}`
-      : `This deadline has passed. ${verification.closedCaption}`;
+    : expiryCaption;
+  const applicationDeadline = expires && !closed ? opportunity.deadline : null;
   const sourceDate = listingTimestamp(opportunity.posted_at) === null ? null : opportunity.posted_at;
   const lastSeenDate = listingTimestamp(opportunity.last_seen_at) === null ? null : opportunity.last_seen_at;
   const postingLabel = sourceDateLabel(opportunity.posted_at_kind);
@@ -199,7 +206,8 @@ export default async function OpportunityPage({ params }: PageProps) {
   let similarOpportunities: OpportunityListItem[] = [];
 
   try {
-    similarOpportunities = await getSimilarOpportunities(slug, 6, revalidate);
+    // The recommendation snapshot participates in the route's ISR minimum.
+    similarOpportunities = await getSimilarOpportunities(slug, 6, deadlineRevalidateSeconds(applicationDeadline, revalidate));
   } catch {
     // Related opportunities are non-essential to the detail page.
   }
@@ -322,7 +330,9 @@ export default async function OpportunityPage({ params }: PageProps) {
                 <TrackerStageNotice slug={opportunity.slug} />
                 <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
                   <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-3 sm:contents">
-                    {withdrawn ? (
+                    <DeadlineSwitch deadline={applicationDeadline} expired={
+                      <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{expiryLabel}</span>
+                    }>{withdrawn ? (
                       <span className="inline-flex min-h-11 items-center font-medium text-destructive">Listing withdrawn</span>
                     ) : closed ? (
                       <div className="flex flex-wrap items-center gap-3">
@@ -340,7 +350,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                       </div>
                     ) : (
                       <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" className={SOURCE_LINK_CLASSES}>{withoutArrow(apply.buttonLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
-                    )}
+                    )}</DeadlineSwitch>
                     <BookmarkButton slug={opportunity.slug} />
                   </div>
                   <ShareButton slug={opportunity.slug} title={opportunity.title} />
@@ -349,7 +359,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                 <DestinationLabel facts={opportunity.destination_facts} destination={opportunity.destination} />
                 <FreshnessLabel item={opportunity} />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <p className="max-w-lg text-xs leading-5 text-muted-foreground">{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</p>
+                  <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={expiryCaption}>{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</DeadlineSwitch></p>
                   <ReportIssueDialog opportunitySlug={opportunity.slug} />
                 </div>
               </section>

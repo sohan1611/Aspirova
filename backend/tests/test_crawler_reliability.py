@@ -1035,6 +1035,7 @@ def test_aggregator_deadline_commits_completed_work_and_returns_partial(monkeypa
         "errors": 0,
         "status": "partial",
         "changed_slugs": 0,
+        "programme_company_changed": False,
         "stopped_early": True,
         "coverage": {
             "fetched": 3,

@@ -82,6 +82,7 @@ export async function uploadResumePdf(userId: string, file: File): Promise<strin
     .storage.from(RESUME_BUCKET)
     .upload(path, file, {
       upsert: true,
+      cacheControl: "0",
       contentType: "application/pdf",
     });
 

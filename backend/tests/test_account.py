@@ -484,7 +484,7 @@ def test_account_export_without_optional_data(client, user) -> None:
     response = client.get("/account/export")
 
     assert response.status_code == 200
-    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Cache-Control"] == "private, no-store"
     payload = response.json()
     assert datetime.fromisoformat(payload["exported_at"].replace("Z", "+00:00"))
     assert payload["account"]["email"] == user.email
@@ -575,7 +575,7 @@ def test_account_exports_are_user_scoped_and_omit_internal_fields(
         app.dependency_overrides[get_current_user] = lambda: owner
         response = client.get("/account/export")
         assert response.status_code == 200
-        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Cache-Control"] == "private, no-store"
         payload = response.json()
         assert payload["account"] == {
             key: getattr(owner, key)

@@ -1,9 +1,10 @@
 "use client";
 
 import { useDeferredValue } from "react";
-import { isListingClosed } from "@/lib/deadline";
+import { hasExpiringDeadline } from "@/lib/deadline";
 import { deadlineTone, DEADLINE_TONE_SURFACE, DEADLINE_TONE_TEXT } from "@/lib/deadlineTone";
 import { useHydrated } from "@/lib/useHydrated";
+import { useDeadlinePassed } from "@/lib/useDeadlinePassed";
 
 interface RelativeDeadlineProps {
   deadline: string | null;
@@ -42,7 +43,7 @@ export default function RelativeDeadline({
   // on phones across twenty cards.
   const hydrated = useDeferredValue(useHydrated(), false);
   // Keep text, icons, and styling stable until hydration has completed.
-  const closed = hydrated ? isListingClosed(closedAt, deadline, category) : !!closedAt;
+  const closed = useDeadlinePassed(hasExpiringDeadline(category) ? deadline : null, !!closedAt);
   const now = hydrated ? new Date() : null;
   const tone = now && !closed && deadline ? deadlineTone(deadline, now) : null;
   const relative = now && deadline && (tone === "imminent" || tone === "near")

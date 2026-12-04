@@ -1,6 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 
 import { PAGINATED_LANDING_PATHS, REVALIDATABLE_LIST_PATHS } from "@/lib/landing";
 
@@ -12,9 +12,24 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 // List paths are matched by exact membership, never interpolated. The caller only
 // ever gets to pick from this set, so a compromised or buggy crawler cannot
 // invalidate arbitrary routes - the same reasoning as SLUG_PATTERN above.
-const ALLOWED_PATHS: ReadonlySet<string> = new Set(REVALIDATABLE_LIST_PATHS);
+const EXTRA_PATHS = new Map<string, { patterns?: string[]; tags?: string[]; indirect?: boolean }>([
+  ["/", { tags: ["feed", "trending", "stats"] }],
+  ["/jobs", { patterns: ["/jobs/in/[place]", "/jobs/role/[role]"] }],
+  ["/internships", { patterns: ["/internships/in/[place]", "/internships/role/[role]"] }],
+  ["/companies", { patterns: ["/companies/(directory)/page/[n]", "/companies/[slug]", "/companies/[slug]/page/[n]"], tags: ["companies", "company"] }],
+  ["/calendar", { tags: ["calendar"] }],
+  ["/programmes", { tags: ["programmes"] }],
+  ["/research", {}],
+  ["/programme/[slug]", { patterns: ["/programme/[slug]"], tags: ["programme"], indirect: true }],
+  ["/opportunity/[slug]", { patterns: ["/opportunity/[slug]", "/opportunity/[slug]/opengraph-image"], tags: ["opportunity"], indirect: true }],
+  ["/opportunity/sitemap", { tags: ["opportunity-sitemap"], indirect: true }],
+  ["/sitemap.xml", { tags: ["sitemap"] }],
+  ["/pricing", { tags: ["plans"] }],
+]);
+const ALLOWED_PATHS: ReadonlySet<string> = new Set([...REVALIDATABLE_LIST_PATHS, ...EXTRA_PATHS.keys()]);
 // Only these have a /page/[n] segment to invalidate alongside the base path.
 const PAGINATED_PATHS: ReadonlySet<string> = new Set(PAGINATED_LANDING_PATHS);
+const NO_STORE = { "Cache-Control": "private, no-store" };
 
 function isAuthorized(request: Request, secret: string): boolean {
   const authorization = request.headers.get("authorization");
@@ -23,24 +38,20 @@ function isAuthorized(request: Request, secret: string): boolean {
     return false;
   }
 
-  const suppliedSecret = Buffer.from(authorization.slice("Bearer ".length));
-  const expectedSecret = Buffer.from(secret);
-
-  return (
-    suppliedSecret.length === expectedSecret.length &&
-    timingSafeEqual(suppliedSecret, expectedSecret)
-  );
+  const suppliedSecret = createHash("sha256").update(authorization.slice("Bearer ".length)).digest();
+  const expectedSecret = createHash("sha256").update(secret).digest();
+  return timingSafeEqual(suppliedSecret, expectedSecret);
 }
 
 export async function POST(request: Request) {
   const secret = process.env.REVALIDATE_SECRET;
 
   if (!secret) {
-    return Response.json({ error: "Revalidation is not configured" }, { status: 503 });
+    return Response.json({ error: "Revalidation is not configured" }, { status: 503, headers: NO_STORE });
   }
 
   if (!isAuthorized(request, secret)) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
+    return new Response(null, { status: 401, headers: NO_STORE });
   }
 
   let body: unknown;
@@ -48,11 +59,11 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return Response.json({ error: "Invalid request body" }, { status: 400 });
+    return Response.json({ error: "Invalid request body" }, { status: 400, headers: NO_STORE });
   }
 
   if (typeof body !== "object" || body === null) {
-    return Response.json({ error: "Invalid request body" }, { status: 400 });
+    return Response.json({ error: "Invalid request body" }, { status: 400, headers: NO_STORE });
   }
 
   // `slugs` stays optional so an existing slugs-only caller is unaffected, and
@@ -61,7 +72,7 @@ export async function POST(request: Request) {
   const rawPaths = "paths" in body && Array.isArray(body.paths) ? body.paths : null;
 
   if (rawSlugs === null && rawPaths === null) {
-    return Response.json({ error: "Invalid request body" }, { status: 400 });
+    return Response.json({ error: "Invalid request body" }, { status: 400, headers: NO_STORE });
   }
 
   const uniqueSlugs = new Set<string>();
@@ -88,10 +99,14 @@ export async function POST(request: Request) {
 
   for (const slug of uniqueSlugs) {
     revalidatePath(`/opportunity/${slug}`);
+    revalidatePath(`/opportunity/${slug}/opengraph-image`);
   }
 
   for (const path of uniquePaths) {
-    revalidatePath(path);
+    const extra = EXTRA_PATHS.get(path);
+    if (!extra?.indirect) revalidatePath(path);
+    for (const pattern of extra?.patterns ?? []) revalidatePath(pattern, "page");
+    for (const tag of extra?.tags ?? []) revalidateTag(tag, { expire: 0 });
 
     // Revalidating "/jobs" does not touch "/jobs/page/2" - a dynamic segment has
     // to be invalidated by its route pattern. Without this the paginated pages
@@ -108,5 +123,5 @@ export async function POST(request: Request) {
     paths: uniquePaths.size,
     // Legacy response field counts opportunity entries marked for revalidation.
     purged: uniqueSlugs.size,
-  });
+  }, { headers: NO_STORE });
 }

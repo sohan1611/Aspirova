@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, func, inspect, select, update
 from sqlalchemy.orm import Session
 
 from core import models
@@ -70,7 +70,7 @@ from pipeline.retirement import (
     meta_without_closed_reason,
     reopen_government_extension,
 )
-from pipeline.revalidate import notify_changed
+from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 from core.freshness import age_stale_expression, verification_stale_expression
 from scripts.match_prestige import match_prestige
 
@@ -1073,7 +1073,8 @@ def crawl_company_board(
                 models.RawListing.source_id == source_id,
                 models.RawListing.external_id.in_(board_external_ids),
             )
-            _note_freshness_recoveries(session, seen, changed_slugs)
+            recovered_slugs = set() if changed_slugs is not None else None
+            _note_freshness_recoveries(session, seen, recovered_slugs)
             session.execute(
                 update(models.Opportunity)
                 .where(
@@ -1093,6 +1094,8 @@ def crawl_company_board(
             state.last_crawled_at = datetime.now(timezone.utc)
             _reopen_seen_inventory_listings(session, seen)
             session.commit()
+            if recovered_slugs:
+                run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:unchanged-committed")
             try:
                 _record_crawl_run(
@@ -1270,10 +1273,11 @@ def crawl_company_board(
         # Seen timestamps can include linked opportunities outside this company.
         # Keep those writes in the same rollback/reload boundary as listing batches.
         try:
+            recovered_slugs = set() if changed_slugs is not None else None
             if seen_opportunity_ids:
                 ids = list(seen_opportunity_ids)
                 for i in range(0, len(ids), 5000):
-                    _note_freshness_recoveries(session, ids[i : i + 5000], changed_slugs)
+                    _note_freshness_recoveries(session, ids[i : i + 5000], recovered_slugs)
                     session.execute(
                         update(models.Opportunity)
                         .where(models.Opportunity.id.in_(ids[i : i + 5000]))
@@ -1296,6 +1300,8 @@ def crawl_company_board(
                 state.last_crawled_at = datetime.now(timezone.utc)
 
             session.commit()
+            if recovered_slugs:
+                run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:finished")
         except Exception as exc:
             # Not a listing: the seen-stamp / fingerprint write itself failed.
@@ -1450,6 +1456,7 @@ def crawl_aggregator(
         "errors": 0,
         "status": "success",
         "changed_slugs": 0,
+        "programme_company_changed": False,
         "stopped_early": False,
         "coverage": _coverage_record(
             fetched=0,
@@ -1545,6 +1552,7 @@ def crawl_aggregator(
             and state is not None
             and state.last_content_hash == fingerprint
         ):
+            recovered_slugs = set() if changed_slugs is not None else None
             if raw_listings:
                 # Match the ATS unchanged path, refreshing returned raw IDs only.
                 external_ids = [raw.external_id for raw in raw_listings]
@@ -1553,7 +1561,7 @@ def crawl_aggregator(
                         models.RawListing.source_id == source_id,
                         models.RawListing.external_id.in_(external_ids[start : start + 5000]),
                     )
-                    _note_freshness_recoveries(session, seen, changed_slugs)
+                    _note_freshness_recoveries(session, seen, recovered_slugs)
                     session.execute(
                         update(models.Opportunity)
                         .where(models.Opportunity.id.in_(seen))
@@ -1565,6 +1573,8 @@ def crawl_aggregator(
                         _reopen_seen_inventory_listings(session, seen)
             state.last_crawled_at = datetime.now(timezone.utc)
             session.commit()
+            if recovered_slugs:
+                run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:unchanged-committed")
             try:
                 _record_crawl_run(
@@ -1606,6 +1616,7 @@ def crawl_aggregator(
         since_last_commit = 0
         pending_new_opps = 0
         pending_changed_slugs: set[str] = set()
+        pending_programme_company_change = False
 
         for raw in raw_listings:
             if stop_now():
@@ -1620,6 +1631,24 @@ def crawl_aggregator(
                     normalized.company_domain,
                     logo_hint_url=normalized.company_logo_url,
                 )
+                company_state = inspect(company, raiseerr=False)
+                if company_state is not None and company_state.attrs.domain.history.has_changes():
+                    pending_changed_slugs.update(
+                        session.scalars(
+                            select(models.Opportunity.slug).where(
+                                models.Opportunity.company_id == company.id
+                            )
+                        )
+                    )
+                    if not pending_programme_company_change:
+                        pending_programme_company_change = (
+                            session.scalar(
+                                select(models.Programme.id)
+                                .where(models.Programme.company_id == company.id)
+                                .limit(1)
+                            )
+                            is not None
+                        )
                 if shared_raw_by_external_id is None:
                     shared_raw_by_external_id = load_source_raw_listings(session, source_id)
                 if company.id not in board_states:
@@ -1662,6 +1691,9 @@ def crawl_aggregator(
                     run_changed_slugs.update(pending_changed_slugs)
                     committed_changed_slugs.update(pending_changed_slugs)
                     pending_changed_slugs.clear()
+                    if pending_programme_company_change:
+                        result["programme_company_changed"] = True
+                    pending_programme_company_change = False
                     result["changed_slugs"] = len(committed_changed_slugs)
                     result["new_opps"] += pending_new_opps
                     since_last_commit = 0
@@ -1682,6 +1714,7 @@ def crawl_aggregator(
                 since_last_commit = 0
                 pending_new_opps = 0
                 pending_changed_slugs.clear()
+                pending_programme_company_change = False
                 result["errors"] += 1
                 _emit(
                     f"    listing error ({raw.external_id}): {type(exc).__name__}: {exc}",
@@ -1693,6 +1726,8 @@ def crawl_aggregator(
             run_changed_slugs.update(pending_changed_slugs)
             committed_changed_slugs.update(pending_changed_slugs)
             pending_changed_slugs.clear()
+            if pending_programme_company_change:
+                result["programme_company_changed"] = True
             result["changed_slugs"] = len(committed_changed_slugs)
             result["new_opps"] += pending_new_opps
 
@@ -1701,9 +1736,10 @@ def crawl_aggregator(
         # so the UPDATE matches nothing - which is why the ATS path does not
         # clear this set on rollback either.
         if seen_opportunity_ids:
+            recovered_slugs = set() if changed_slugs is not None else None
             seen_ids = list(seen_opportunity_ids)
             for start in range(0, len(seen_ids), 5000):
-                _note_freshness_recoveries(session, seen_ids[start : start + 5000], changed_slugs)
+                _note_freshness_recoveries(session, seen_ids[start : start + 5000], recovered_slugs)
                 session.execute(
                     update(models.Opportunity)
                     .where(models.Opportunity.id.in_(seen_ids[start : start + 5000]))
@@ -1718,6 +1754,8 @@ def crawl_aggregator(
                 for start in range(0, len(seen_ids), 5000):
                     _reopen_seen_rolling_listings(session, seen_ids[start : start + 5000])
             session.commit()
+            if recovered_slugs:
+                run_changed_slugs.update(recovered_slugs)
 
         if stop_now():
             stopped_early = True
@@ -1890,6 +1928,7 @@ def run_tier(
         should_stop = _STOP_REQUESTED.is_set
 
     changed_slugs: set[str] = set()
+    programme_company_changed = False
     truncations: list[_TruncationEvent] = []
     coverage_by_source: dict[str, list[dict[str, Any]]] = {}
 
@@ -2213,6 +2252,7 @@ def run_tier(
                     pass
                 _emit(f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}")
                 continue
+            programme_company_changed |= bool(result.get("programme_company_changed"))
             _emit(f"{adapter_key} (aggregator): {result}")
             watchdog.beat(f"{adapter_key}:source-finished")
             coverage = result.get("coverage")
@@ -2228,7 +2268,10 @@ def run_tier(
                 )
 
     _refresh_prestige_matches(engine)
-    notify_changed(changed_slugs)
+    if programme_company_changed:
+        notify_changed(changed_slugs, paths=PROGRAMME_PATHS)
+    else:
+        notify_changed(changed_slugs)
     watchdog.beat(f"{group}:revalidation-notified")
     _print_coverage_summary(coverage_by_source)
     _print_truncation_summary(truncations)

@@ -16,6 +16,7 @@ from core import models
 from core.db import make_engine
 from crawlers.unstop import unstop_role_fields
 from pipeline.location_country import derive_country
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 PREVIEW_LIMIT = 10
@@ -89,6 +90,7 @@ def backfill_unstop_fields(session: Session, *, apply: bool = False) -> dict[str
         ).all()
         if not rows:
             break
+        changed_slugs: list[str] = []
         for row in rows:
             counts["scanned"] += 1
             if not isinstance(row.payload, dict):
@@ -116,14 +118,18 @@ def backfill_unstop_fields(session: Session, *, apply: bool = False) -> dict[str
                 print(json.dumps({"slug": row.slug, "before": before, "after": after}))
                 samples += 1
             if apply:
-                session.execute(
+                result = session.execute(
                     update(models.Opportunity)
                     .where(models.Opportunity.id == row.id)
                     .values(**after)
                 )
+                if result.rowcount:
+                    changed_slugs.append(row.slug)
         last_id = rows[-1].id
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
     if not apply:
         session.rollback()
     for name, count in counts.items():

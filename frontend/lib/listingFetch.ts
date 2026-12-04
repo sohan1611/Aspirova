@@ -5,11 +5,15 @@ import { listJson } from "./listState";
 export type ListingSnapshot<T> = T & { loadedAt: number; expiresAt: number };
 type Shape = "page" | "array" | "object" | "calendar" | "company";
 
+export function snapshotHeaders(): HeadersInit | undefined {
+  return typeof window === "undefined" ? { "X-Aspirova-Snapshot": "1" } : undefined;
+}
+
 /** Cache parsed successes only: malformed 200 bodies must not poison ISR. */
 export async function fetchListing<T>(url: string, seconds = 300, shape: Shape = "page", signal?: AbortSignal, cacheScope?: string): Promise<ListingSnapshot<T>> {
   const load = async () => {
     const timeout = AbortSignal.timeout(20_000);
-    const response = await fetch(url, { cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const response = await fetch(url, { cache: "no-store", headers: snapshotHeaders(), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (shape === "company" && response.status === 404) return { data: null, loadedAt: Date.now() };
     const data = await listJson<T>(response);
     if (!data || (shape === "array" ? !Array.isArray(data) : typeof data !== "object")) throw new Error("Invalid listing response");
@@ -30,7 +34,7 @@ export async function fetchListing<T>(url: string, seconds = 300, shape: Shape =
   // boundary, preserving its last good HTML. Errors never create a cache entry.
   // Date-sensitive readers can scope a snapshot to their cutoff within a bucket.
   const snapshot = typeof window === "undefined" && seconds > 0
-    ? await unstable_cache(load, ["validated-list-v1", url, String(Math.floor(Date.now() / (seconds * 1000))), ...(cacheScope === undefined ? [] : [cacheScope])], { revalidate: seconds })()
+    ? await unstable_cache(load, ["validated-list-v2", url, String(Math.floor(Date.now() / (seconds * 1000))), ...(cacheScope === undefined ? [] : [cacheScope])], { revalidate: seconds, tags: [new URL(url).pathname.split("/")[1]] })()
     : await load();
   return (snapshot.data === null ? null : Object.assign(snapshot.data as object, {
     loadedAt: snapshot.loadedAt,

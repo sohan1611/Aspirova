@@ -29,6 +29,8 @@ export interface DeskDeadline {
   title: string;
   deadline: string;
   confidence: "explicit";
+  closes_precision?: import("./calendar").DeadlinePrecision | null;
+  closes_timezone?: string | null;
 }
 
 export interface DeskBlock<T> {

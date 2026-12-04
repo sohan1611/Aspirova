@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.models import Plan
+from pipeline.revalidate import notify_changed
 
 FREE_FEATURES = {
     "dream_companies_limit": 1,
@@ -80,6 +81,8 @@ def seed() -> None:
                 updated += 1
 
         session.commit()
+        if created or updated:
+            notify_changed((), landing=False, paths=("/pricing",))
         print(f"plans: {created} created, {updated} updated")
 
 

@@ -511,8 +511,8 @@ def test_cli_dry_run_and_post_commit_delivery(
         lambda slugs: callbacks.append(("refresh", slugs)) or {"status": "test"},
     )
 
-    def notify(slugs, *, landing):
-        assert landing is False
+    def notify(slugs, *, landing=True):
+        assert landing
         callbacks.append(("revalidate", slugs))
         return {"status": "test"}
 

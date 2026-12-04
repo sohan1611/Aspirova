@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.models import Company, Source
+from pipeline.revalidate import COMPANY_PATHS, notify_changed
 
 
 def main() -> None:
@@ -19,6 +20,8 @@ def main() -> None:
             source.legal_status = "ok"
 
         session.commit()
+        if company_created:
+            notify_changed((), paths=COMPANY_PATHS)
 
         created_count = int(source_created) + int(company_created)
         present_count = 2 - created_count

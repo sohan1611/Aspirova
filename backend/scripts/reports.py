@@ -536,7 +536,7 @@ def main(argv: list[str] | None = None) -> None:
                             )
                         ):
                             result["api_refresh"] = refresh_api_details([slug])
-                            result["revalidation"] = notify_changed([slug], landing=False)
+                            result["revalidation"] = notify_changed([slug])
                             if result["revalidation"]["status"] == "unconfigured":
                                 print(LOCAL_REVALIDATION_WARNING)
                         if args.command == "resolve" and changed:

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from pipeline.enrich import enrich_pending
+from pipeline.revalidate import notify_changed
 
 
 def main() -> None:
@@ -14,9 +15,14 @@ def main() -> None:
     args = parser.parse_args()
 
     engine = make_engine()
-    with Session(engine) as session:
-        result = enrich_pending(session, limit=args.limit)
-        print(f"opportunity enrichment: {result}", flush=True)
+    changed_slugs: set[str] = set()
+    try:
+        with Session(engine) as session:
+            result = enrich_pending(session, limit=args.limit, changed_slugs=changed_slugs)
+            print(f"opportunity enrichment: {result}", flush=True)
+    finally:
+        if changed_slugs:
+            notify_changed(changed_slugs)
 
 
 if __name__ == "__main__":

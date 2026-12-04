@@ -699,8 +699,10 @@ def run_db(
     if not args.dry_run:
         # Existing production programmes predate the nullable link. Backfill in
         # the write worker so API requests stay read-only. Dry runs never seed.
-        link_organiser_companies(session)
+        linked = link_organiser_companies(session)
         session.commit()
+        if linked:
+            revalidate.notify_changed((), paths=revalidate.PROGRAMME_PATHS)
     selected = select_companies(session, args, overrides)
     boards = load_company_boards(session)
     guard = GenericGuard()
@@ -762,6 +764,7 @@ def run_db(
 
         if args.dry_run:
             new_url = "(would store)" if result.found else old_url
+            new_domain = domain
             session.rollback()
         else:
             try:
@@ -770,6 +773,7 @@ def run_db(
                     session.flush()
                 session.commit()
                 new_url = company.logo_url
+                new_domain = company.domain
             except Exception as exc:
                 # Upload or write failed: leave the row untouched so the next run retries it.
                 session.rollback()
@@ -778,8 +782,9 @@ def run_db(
                     error=True,
                 )
                 new_url = old_url
+                new_domain = domain
         outcomes[company_id] = result
-        if old_url != new_url:
+        if (old_url, domain) != (new_url, new_domain):
             changed.add(company_id)
         prefix = "Would change" if args.dry_run else "Processed"
         print(
@@ -808,11 +813,9 @@ def run_db(
                 result.cached_url = None
         if changed:
             slugs = session.scalars(
-                select(Opportunity.slug).where(
-                    Opportunity.company_id.in_(changed), *active_filters()
-                )
+                select(Opportunity.slug).where(Opportunity.company_id.in_(changed))
             ).all()
-            revalidate.notify_changed(slugs)
+            revalidate.notify_changed(slugs, paths=revalidate.PROGRAMME_PATHS)
     print_summary(list(outcomes.values()), started)
     print_missing(session)
     session.rollback()
@@ -890,10 +893,10 @@ def run_renormalize(
         outcomes.append(result)
     if changed:
         slugs = session.scalars(
-            select(Opportunity.slug).where(Opportunity.company_id.in_(changed), *active_filters())
+            select(Opportunity.slug).where(Opportunity.company_id.in_(changed))
         ).all()
         session.rollback()
-        revalidate.notify_changed(slugs)
+        revalidate.notify_changed(slugs, paths=revalidate.PROGRAMME_PATHS)
     print_summary(outcomes, started)
     session.rollback()
     return outcomes

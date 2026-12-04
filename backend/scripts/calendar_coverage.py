@@ -7,6 +7,7 @@ from core.calendar_public import build_calendar, default_calendar_window
 from core.hiring_calendar import (
     CALENDAR_META,
     DATA_DIR,
+    IST_NAME,
     ROWS,
     ROLLING_KINDS,
     at_day,
@@ -28,6 +29,7 @@ def authored_programmes(*, today: date) -> list:
         window = source_window(slug)
         year, status = meta["cycle_year"], window["status"]
         opening, closing = window["opens_at"], window["closes_at"]
+        precision, zone = window["closes_precision"], window["closes_timezone"]
         editions = []
         while True:
             editions.append(
@@ -36,13 +38,18 @@ def authored_programmes(*, today: date) -> list:
                     status=status,
                     opens_at=opening,
                     closes_at=closing,
+                    closes_precision=precision,
+                    closes_timezone=zone,
                     notes=window["notes"],
                 )
             )
-            if year >= 9999 or not projection_needed(year, status, opening, closing, at_day(today)):
+            if year >= 9999 or not projection_needed(
+                year, status, opening, closing, at_day(today), closes_timezone=zone
+            ):
                 break
             year, status = year + 1, "expected"
-            opening, closing = projected_boundaries(opening, closing)
+            opening, closing = projected_boundaries(opening, closing, zone)
+            precision, zone = ("month", IST_NAME) if closing else (None, None)
         row = ROWS[meta["row_id"]]
         result.append(
             Programme(

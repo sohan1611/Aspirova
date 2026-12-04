@@ -18,7 +18,7 @@ export default function MonthGrid({ items, range, today, onSelect, onOutsideMont
   const pendingFocus = useRef(false);
   const cells = calendarDays(month);
   const monthItems = monthPrecisionItems(items, month);
-  const entries = useMemo(() => items.flatMap(registrationEvents).filter((event) => event.precision === "day"), [items]);
+  const entries = useMemo(() => items.flatMap(registrationEvents).filter((event) => event.precision !== "month"), [items]);
   const dayEvents = entries.filter((event) => event.from === selectedDay);
 
   useEffect(() => {

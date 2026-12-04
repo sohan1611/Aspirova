@@ -1,4 +1,5 @@
 import type { ProgrammeListItem } from "@/lib/types";
+import { deadlineDate } from "./calendar";
 
 export type ProgrammeWindow = {
   kind: "confirmed" | "typical";
@@ -32,10 +33,11 @@ export function programmeWindow(programme: Pick<ProgrammeListItem, "current_edit
     const closes = edition.closes_at ? new Date(edition.closes_at) : opens;
     if (!Number.isFinite(opens.getTime()) || !Number.isFinite(closes.getTime()) || closes < opens) return null;
     const start = opens.getUTCMonth() + 1;
-    const end = closes.getUTCMonth() + 1;
+    const end = edition.closes_timezone
+      ? Number(deadlineDate(closes, edition.closes_timezone).slice(5, 7)) : closes.getUTCMonth() + 1;
     const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(opens);
     return {
-      kind: "confirmed",
+      kind: edition.status === "expected" ? "typical" : "confirmed",
       segments: segments(start, end),
       label: edition.status === "open" ? "Open now" : edition.status === "announced" ? `${opens.getTime() < now.getTime() ? "Opened" : "Opens"} ${date}` : edition.status === "closed" ? "Closed" : edition.status.replace(/_/g, " "),
       status: edition.status,
