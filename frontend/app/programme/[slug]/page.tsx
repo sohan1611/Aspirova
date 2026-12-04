@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { getProgramme } from "@/lib/api";
 import { formatDate, formatDateUtc } from "@/lib/date";
 import { safeExternalUrl } from "@/lib/safeUrl";
+import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   formatProgrammeCategory,
   getProgrammeStatusDisplay,
@@ -64,10 +65,6 @@ function buildProgrammeJsonLd(
   }
 
   return jsonLd;
-}
-
-function serializeJsonLd(value: Record<string, unknown>): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
 function statusClass(tone: "primary" | "neutral"): string {

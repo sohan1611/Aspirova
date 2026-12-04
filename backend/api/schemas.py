@@ -279,6 +279,13 @@ class NotificationItem(BaseModel):
 class NotificationsResponse(BaseModel):
     items: list[NotificationItem]
     unread: int
+    next_cursor: str | None = None
+
+
+class MarkNotificationsReadRequest(BaseModel):
+    ids: list[Annotated[int, Field(strict=True, gt=0, lt=2**63)]] | None = Field(
+        default=None, max_length=100
+    )
 
 
 class BookmarkStatusUpdate(BaseModel):

@@ -231,17 +231,18 @@ def _cache_control_header(path: str) -> str:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Per-IP limits on the public read routes (sec 11.4). Bookmark writes
+    """Per-IP limits on the public read routes and CSP reporting. Bookmark writes
     are limited separately, per-user, via a route dependency in
     api/bookmarks.py - that needs the *authenticated* user, which only
     exists after FastAPI's dependency injection has already run, so it
     cannot be enforced at this ASGI layer."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if request.method != "GET":
-            return await call_next(request)
-
-        match = _match_rate_limit(request.url.path)
+        match = None
+        if request.method == "GET":
+            match = _match_rate_limit(request.url.path)
+        elif request.method == "POST" and request.url.path == "/csp-report":
+            match = ("csp_report", "rate_limit_ip_csp_report_per_minute")
         if match is None:
             return await call_next(request)
 

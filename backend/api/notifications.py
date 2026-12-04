@@ -1,19 +1,22 @@
 """Authenticated in-app notification center endpoints."""
 
+import base64
+import json
 import logging
 import uuid
+from datetime import datetime, timezone
 from html import escape
 from typing import Literal
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import DateTime, func, literal, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.deps import get_db
-from api.schemas import NotificationItem, NotificationsResponse
+from api.schemas import MarkNotificationsReadRequest, NotificationItem, NotificationsResponse
 from core import models
 from core.unsubscribe import verify_token
 from pipeline.programme_watch_notifications import programme_watch_copy
@@ -68,40 +71,69 @@ def _delivered_notification_filter():
     )
 
 
+def _encode_cursor(created_at: datetime, notification_id: int) -> str:
+    payload = json.dumps([created_at.isoformat(), notification_id], separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, int]:
+    try:
+        raw_timestamp, notification_id = json.loads(
+            base64.b64decode(cursor, altchars=b"-_", validate=True)
+        )
+        created_at = datetime.fromisoformat(raw_timestamp)
+        if created_at.tzinfo is None or type(notification_id) is not int:
+            raise ValueError
+        if not 0 < notification_id < 2**63:
+            raise ValueError
+        return created_at, notification_id
+    except (TypeError, ValueError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid notification cursor") from None
+
+
 @router.get("/notifications", response_model=NotificationsResponse)
 def list_notifications(
     limit: int = Query(30, ge=1, le=100),
+    before: str | None = Query(None, max_length=128),
+    unread_only: bool = False,
+    category: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> NotificationsResponse:
-    delivered = _delivered_notification_filter()
-    # A distinct label: the joined opportunities/companies rows also expose a
-    # `created_at`, so an unqualified `created_at` in ORDER BY is ambiguous.
-    created_at = func.coalesce(models.Notification.sent_at, func.now()).label(
-        "notification_created_at"
+    cursor = _decode_cursor(before) if before is not None else None
+    # Legacy sent rows can lack sent_at. A fixed fallback keeps their position
+    # stable across requests, with the primary key breaking timestamp ties.
+    created_at = func.coalesce(
+        models.Notification.sent_at,
+        literal(datetime(1970, 1, 1, tzinfo=timezone.utc), type_=DateTime(timezone=True)),
     )
-    rows = db.execute(
-        select(models.Notification, models.Opportunity, models.Company, created_at)
+    query = (
+        select(
+            models.Notification,
+            models.Opportunity,
+            models.Company,
+            created_at.label("notification_created_at"),
+        )
         .select_from(models.Notification)
         .outerjoin(
             models.Opportunity,
             models.Notification.opportunity_id == models.Opportunity.id,
         )
         .outerjoin(models.Company, models.Opportunity.company_id == models.Company.id)
-        .where(models.Notification.user_id == user.id, delivered)
-        .order_by(created_at.desc(), models.Notification.id.desc())
-        .limit(limit)
-    ).all()
-    unread = db.scalar(
-        select(func.count(models.Notification.id)).where(
-            models.Notification.user_id == user.id,
-            delivered,
-            models.Notification.read_at.is_(None),
-        )
+        .where(models.Notification.user_id == user.id, _delivered_notification_filter())
     )
+    if unread_only:
+        query = query.where(models.Notification.read_at.is_(None))
+    if category is not None:
+        query = query.where(models.Notification.type == category)
+    if cursor is not None:
+        query = query.where(tuple_(created_at, models.Notification.id) < tuple_(*cursor))
+    rows = db.execute(
+        query.order_by(created_at.desc(), models.Notification.id.desc()).limit(limit + 1)
+    ).all()
 
     items = []
-    for notification, opportunity, company, notification_created_at in rows:
+    for notification, opportunity, company, notification_created_at in rows[:limit]:
         opportunity_title = opportunity.title if opportunity else None
         company_name = company.name if company else None
         meta = notification.meta if isinstance(notification.meta, dict) else {}
@@ -125,7 +157,21 @@ def list_notifications(
             )
         )
 
-    return NotificationsResponse(items=items, unread=unread or 0)
+    next_cursor = _encode_cursor(items[-1].created_at, items[-1].id) if len(rows) > limit else None
+    return NotificationsResponse(
+        items=items, unread=_unread_count(db, user.id), next_cursor=next_cursor
+    )
+
+
+def _unread_count(db: Session, user_id: uuid.UUID) -> int:
+    unread = db.scalar(
+        select(func.count(models.Notification.id)).where(
+            models.Notification.user_id == user_id,
+            _delivered_notification_filter(),
+            models.Notification.read_at.is_(None),
+        )
+    )
+    return unread or 0
 
 
 @router.get("/notifications/unread-count", response_model=dict[str, int])
@@ -133,22 +179,16 @@ def get_unread_count(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict[str, int]:
-    unread = db.scalar(
-        select(func.count(models.Notification.id)).where(
-            models.Notification.user_id == user.id,
-            _delivered_notification_filter(),
-            models.Notification.read_at.is_(None),
-        )
-    )
-    return {"unread": unread or 0}
+    return {"unread": _unread_count(db, user.id)}
 
 
 @router.post("/notifications/read", response_model=dict[str, int])
 def mark_notifications_read(
+    body: MarkNotificationsReadRequest | None = None,
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict[str, int]:
-    db.execute(
+    statement = (
         update(models.Notification)
         .where(
             models.Notification.user_id == user.id,
@@ -156,15 +196,18 @@ def mark_notifications_read(
         )
         .values(read_at=func.now())
     )
+    if body is not None and body.ids is not None:
+        statement = statement.where(models.Notification.id.in_(body.ids))
+    result = db.execute(statement)
+    unread = _unread_count(db, user.id)
     db.commit()
-    return {"unread": 0}
+    return {"unread": unread, "changed": result.rowcount}
 
 
 _UNSUB_DONE = "You've been unsubscribed."
 _UNSUB_INVALID = "This unsubscribe link didn't work."
 _UNSUB_INVALID_DETAIL = (
-    "It may be from an older email. You can turn off any Aspirova email from your "
-    "account settings."
+    "It may be from an older email. You can turn off any Aspirova email from your account settings."
 )
 _UNSUB_CONFIRM = "Stop receiving these emails?"
 _UNSUB_CONFIRM_DETAIL = "You can re-enable this any time in your Aspirova account settings."
@@ -280,9 +323,7 @@ def _unsubscribe_detail(preference_key: str) -> str:
         "instant_alerts": "company alerts",
         "weekly_report": "the weekly career report",
     }.get(preference_key, "these emails")
-    return (
-        f"You won't get {list_name} any more. " "You can turn it back on in your account settings."
-    )
+    return f"You won't get {list_name} any more. You can turn it back on in your account settings."
 
 
 @router.post("/notifications/unsubscribe")

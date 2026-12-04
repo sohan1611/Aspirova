@@ -2,7 +2,7 @@
 
 import { Bell } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +17,11 @@ import {
   markNotificationsRead,
 } from "@/lib/api";
 import { formatDate } from "@/lib/date";
+import {
+  NOTIFICATIONS_READ_EVENT,
+  notifyNotificationsRead,
+  type NotificationsReadDetail,
+} from "@/lib/notificationEvents";
 import type { NotificationItem } from "@/lib/types";
 import { useSession } from "@/lib/useSession";
 
@@ -99,7 +104,7 @@ function NotificationPreview({
   return <div className={className}>{content}</div>;
 }
 
-function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
+function SignedInNotificationBell({ accessToken, userId }: { accessToken: string; userId: string }) {
   const [open, setOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifications, setNotifications] = useState<NotificationItem[] | null>(null);
@@ -107,11 +112,29 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
   const [loadError, setLoadError] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
   const notificationRequestRef = useRef(0);
-  const markingReadRef = useRef(false);
+  const openRef = useRef(false);
+
+  const loadNotifications = useCallback(() => {
+    const requestId = ++notificationRequestRef.current;
+    setLoadingNotifications(true);
+    setLoadError(false);
+
+    void getNotifications(accessToken, { limit: PREVIEW_LIMIT })
+      .then(({ items }) => {
+        if (notificationRequestRef.current === requestId) setNotifications(items);
+      })
+      .catch(() => {
+        if (notificationRequestRef.current === requestId) setLoadError(true);
+      })
+      .finally(() => {
+        if (notificationRequestRef.current === requestId) setLoadingNotifications(false);
+      });
+  }, [accessToken]);
 
   useEffect(() => {
     let cancelled = false;
     let interval: number | undefined;
+    let unreadRequestId = 0;
 
     const stopPolling = () => {
       if (interval !== undefined) {
@@ -121,9 +144,10 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
     };
 
     const refreshUnreadCount = async () => {
+      const requestId = ++unreadRequestId;
       try {
         const { unread } = await getUnreadCount(accessToken);
-        if (!cancelled && !markingReadRef.current) {
+        if (!cancelled && unreadRequestId === requestId) {
           setUnreadCount(unread);
         }
       } catch (error) {
@@ -143,6 +167,15 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
       }
     };
 
+    function handleRead(event: Event) {
+      const detail = (event as CustomEvent<NotificationsReadDetail>).detail;
+      if (detail.userId !== userId) return;
+      setUnreadCount(detail.unread);
+      void refreshUnreadCount();
+      if (openRef.current) loadNotifications();
+    }
+
+    window.addEventListener(NOTIFICATIONS_READ_EVENT, handleRead);
     void refreshUnreadCount();
     interval = window.setInterval(() => {
       void refreshUnreadCount();
@@ -150,74 +183,29 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
 
     return () => {
       cancelled = true;
+      window.removeEventListener(NOTIFICATIONS_READ_EVENT, handleRead);
       stopPolling();
     };
-  }, [accessToken]);
-
-  function loadNotifications(markedReadOptimistically = false) {
-    const requestId = notificationRequestRef.current + 1;
-    notificationRequestRef.current = requestId;
-    setLoadingNotifications(true);
-    setLoadError(false);
-
-    void getNotifications(accessToken)
-      .then((response) => {
-        if (notificationRequestRef.current !== requestId) return;
-
-        setNotifications(
-          markedReadOptimistically
-            ? response.items.map((notification) => ({ ...notification, read: true }))
-            : response.items,
-        );
-        setUnreadCount(markedReadOptimistically ? 0 : response.unread);
-      })
-      .catch(() => {
-        if (notificationRequestRef.current !== requestId) return;
-        setLoadError(true);
-      })
-      .finally(() => {
-        if (notificationRequestRef.current === requestId) {
-          setLoadingNotifications(false);
-        }
-      });
-  }
+  }, [accessToken, loadNotifications, userId]);
 
   function handleMarkAllRead() {
-    if (markingReadRef.current) return;
-
-    markingReadRef.current = true;
     setMarkingRead(true);
-    setUnreadCount(0);
-    setNotifications((current) =>
-      current?.map((notification) => ({ ...notification, read: true })) ?? current,
-    );
-
     void markNotificationsRead(accessToken)
-      .then(({ unread }) => {
-        setUnreadCount(unread);
-      })
-      .catch(() => {
-        loadNotifications();
-      })
-      .finally(() => {
-        markingReadRef.current = false;
-        setMarkingRead(false);
-      });
+      .then(({ unread }) => notifyNotificationsRead({ userId, unread }))
+      .catch(() => setLoadError(true))
+      .finally(() => setMarkingRead(false));
   }
 
   function handleOpenChange(nextOpen: boolean) {
+    openRef.current = nextOpen;
     setOpen(nextOpen);
-
-    if (!nextOpen) return;
-
-    loadNotifications(true);
-    handleMarkAllRead();
+    if (nextOpen) loadNotifications();
   }
 
   const unreadLabel = `${unreadCount} unread ${
     unreadCount === 1 ? "notification" : "notifications"
   }`;
-  const previewItems = notifications?.slice(0, PREVIEW_LIMIT) ?? [];
+  const previewItems = notifications ?? [];
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -276,7 +264,7 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
               <NotificationPreview
                 key={notification.id}
                 notification={notification}
-                onNavigate={() => setOpen(false)}
+                onNavigate={() => handleOpenChange(false)}
               />
             ))
           )}
@@ -285,7 +273,7 @@ function SignedInNotificationBell({ accessToken }: { accessToken: string }) {
         <div className="border-t border-border p-2">
           <Link
             href="/notifications"
-            onClick={() => setOpen(false)}
+            onClick={() => handleOpenChange(false)}
             className="block rounded-md px-3 py-2 text-center text-sm font-medium text-primary transition-colors duration-200 ease-premium hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
           >
             View all
@@ -301,5 +289,5 @@ export default function NotificationBell() {
 
   if (!session) return null;
 
-  return <SignedInNotificationBell key={session.user.id} accessToken={session.access_token} />;
+  return <SignedInNotificationBell key={session.user.id} userId={session.user.id} accessToken={session.access_token} />;
 }

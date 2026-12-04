@@ -25,6 +25,24 @@ export function sitemapSiteUrl(path = ""): string {
   return `${SITE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+export function buildSitemapIndex(paths: readonly string[]): string {
+  const entries = paths.map((path) => {
+    const location = sitemapSiteUrl(path)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+    return `  <sitemap><loc>${location}</loc></sitemap>`;
+  });
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...entries,
+    "</sitemapindex>",
+  ].join("\n");
+}
+
 export function sitemapApiUrl(path: string): string {
   return `${API_URL.replace(/\/$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }

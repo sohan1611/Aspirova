@@ -28,6 +28,6 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
         disallow: "/style",
       },
     ],
-    sitemap: [sitemapSiteUrl("/sitemap.xml"), ...opportunitySitemaps],
+    sitemap: [sitemapSiteUrl("/sitemap-index.xml"), sitemapSiteUrl("/sitemap.xml"), ...opportunitySitemaps],
   };
 }

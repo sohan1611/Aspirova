@@ -561,8 +561,16 @@ export async function setSavedSearchAlerts(
   return updateSavedSearch(accessToken, id, { alerts_enabled: enabled });
 }
 
-export async function getNotifications(accessToken: string): Promise<NotificationsResponse> {
-  const res = await fetch(`${API_URL}/notifications`, {
+export async function getNotifications(
+  accessToken: string,
+  { before, unreadOnly, limit }: { before?: string; unreadOnly?: boolean; limit?: number } = {},
+): Promise<NotificationsResponse> {
+  const params = new URLSearchParams();
+  if (before) params.set("before", before);
+  if (unreadOnly) params.set("unread_only", "true");
+  if (limit !== undefined) params.set("limit", String(limit));
+  const query = params.toString();
+  const res = await fetch(`${API_URL}/notifications${query ? `?${query}` : ""}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
   });
@@ -581,10 +589,16 @@ export async function getUnreadCount(accessToken: string): Promise<{ unread: num
   return res.json();
 }
 
-export async function markNotificationsRead(accessToken: string): Promise<{ unread: number }> {
+export async function markNotificationsRead(
+  accessToken: string,
+  ids?: number[],
+): Promise<{ unread: number; changed: number }> {
   const res = await fetch(`${API_URL}/notifications/read`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: ids === undefined
+      ? { Authorization: `Bearer ${accessToken}` }
+      : { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: ids === undefined ? undefined : JSON.stringify({ ids }),
   });
   if (!res.ok) throw new Error(`Failed to mark notifications as read: ${res.status}`);
   return res.json();
