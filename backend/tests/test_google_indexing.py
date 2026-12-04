@@ -57,7 +57,8 @@ def _opportunity(
     first_seen_at: datetime | None = None,
 ) -> models.Opportunity:
     suffix = uuid.uuid4().hex
-    seen_at = first_seen_at or datetime.now(timezone.utc) + timedelta(days=3650)
+    # Newer than the CI corpus, yet inside the 1 h future-skew JobPosting allows.
+    seen_at = first_seen_at or datetime.now(timezone.utc) + timedelta(minutes=30)
     opportunity = models.Opportunity(
         slug=f"google-indexing-{name}-{suffix}",
         company_id=company.id,
