@@ -5,6 +5,7 @@ seed_plans.py) rather than mocking, matching the rest of the suite."""
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,7 +34,7 @@ def test_list_plans_returns_seeded_plans() -> None:
 
     plans = response.json()
     keys = {p["key"] for p in plans}
-    assert {"free", "pro_lite_monthly", "pro_monthly", "pro_annual"} <= keys
+    assert {"free", "pro_monthly", "pro_annual"} <= keys
     assert keys.isdisjoint(RETIRED_PLAN_KEYS)
 
     pro_annual = next(p for p in plans if p["key"] == "pro_annual")
@@ -42,15 +43,19 @@ def test_list_plans_returns_seeded_plans() -> None:
     assert pro_annual["features"]["copilot"] is True
 
 
-def test_retired_plan_stays_seeded_but_is_not_offered(engine) -> None:
-    retired_seed = next(plan for plan in PLANS if plan[0] == "pro_lite_annual")
-    assert retired_seed[1:3] == (39900, "annual")
+@pytest.mark.parametrize(
+    "key, price, billing",
+    [("pro_lite_annual", 39900, "annual"), ("pro_lite_monthly", 3900, "monthly")],
+)
+def test_retired_plan_stays_seeded_but_is_not_offered(engine, key, price, billing) -> None:
+    retired_seed = next(plan for plan in PLANS if plan[0] == key)
+    assert retired_seed[1:3] == (price, billing)
     with Session(engine) as db:
-        retired = db.scalar(select(models.Plan).where(models.Plan.key == "pro_lite_annual"))
+        retired = db.scalar(select(models.Plan).where(models.Plan.key == key))
         assert retired is not None
-        assert retired.price_paise == 39900
-        assert retired.billing == "annual"
+        assert retired.price_paise == price
+        assert retired.billing == billing
 
     response = client.get("/plans")
     assert response.status_code == 200
-    assert "pro_lite_annual" not in {plan["key"] for plan in response.json()}
+    assert key not in {plan["key"] for plan in response.json()}

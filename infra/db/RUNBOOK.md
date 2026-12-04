@@ -179,10 +179,18 @@ as a test. Arrange a recurring operational run so pending cleanup is not forgott
 
 `scripts/backup_db.py` retains 7 daily backups and the 4 newest weekly backups
 for both the app DB and Supabase Auth. DigitalOcean keeps 7 daily droplet backups.
-Rotation depends on successful backup runs. The final archive
-`archive/supabase-final-2026-11-02.dump` is outside automatic retention and has no
-configured expiry; do not promise users that every backup expires within a fixed
-number of days. An archive expiry policy still needs an architect/owner ruling.
+Rotation depends on successful backup runs. The one-off migration archive taken
+on 2 November 2026 (`archive/supabase-final-2026-11-02.dump`) is scheduled for
+permanent deletion on 1 February 2027 under SAFE-09. The R2 backups bucket has
+an enabled Object Lifecycle Rule, "SAFE-09 delete Supabase migration archive on
+2027-02-01", scoped to that exact key as its prefix (not all of `archive/`) with
+a fixed deletion date of `2027-02-01`; set and verified 2026-12-04. The bucket's
+default multipart-abort rule stays alongside it. The R2 lifecycle API replaces
+the whole rule list, so read the rules first and send them all back when editing.
+To cancel before that date, open the bucket in the Cloudflare dashboard, go to
+**Settings → Object Lifecycle Rules**, delete the SAFE-09 rule and confirm it is
+gone. Deletion cannot be undone once R2 applies it (asynchronously, on or soon
+after that date). [R2 object lifecycle documentation](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
 
 Before restoring an older backup into service, preserve the current tombstone IDs
 and deletion times securely and reapply their purges to the restored DB before
@@ -204,6 +212,29 @@ Razorpay subscription within its period and grace window that is not scheduled
 to cancel. Complimentary/manual subscriptions without a Razorpay ID and periods
 ended beyond grace do not block deletion. Confirmation mail is attempted only
 after the purge transaction commits, using the address captured before erasure.
+
+## Monthly restore drill (SAFE-14)
+
+**Actions → Postgres Restore Drill → Run workflow** starts a manual drill. Leave
+`key` blank to pick the newest `daily/aspirova-YYYY-MM-DD.dump` by LastModified.
+An explicit key can select a known app dump from `daily/`, `weekly/`, or the
+one-off migration archive while it exists. The schedule runs at 04:00 UTC on
+the first of each month, after the nightly backup. Run this drill only in GitHub
+Actions.
+
+The job downloads the selected object from R2 and restores it into disposable
+Postgres 17 with pgvector. The job summary records the key, LastModified, backup
+age, download and restore times, and total elapsed time. A successful drill
+checks error-free `pg_restore`, the repo's single Alembic head, all ORM tables,
+required rows, and disjoint live and tombstoned accounts. Only opportunity and
+company counts are public. No dump or query results are uploaded. The drill
+checks the snapshot's tombstones. A real recovery also needs the current
+tombstones and the reapplication procedure above.
+
+The recovery objectives are RTO ≤ 30 minutes and RPO ≤ 26 hours. Use total drill
+time and backup age as evidence. Timing values are report-only, so an older
+manual backup can still pass the integrity checks if its schema matches. A failed
+restore or check fails the job. The Actions job has a 30-minute timeout.
 
 ## Cutover record — 2026-10-21
 

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.models import Plan
+from core.plans import RETIRED_PLAN_KEYS
 from pipeline.revalidate import notify_changed
 
 FREE_FEATURES = {
@@ -74,7 +75,9 @@ def seed() -> None:
                     Plan(key=key, price_paise=price_paise, billing=billing, features=features)
                 )
                 created += 1
-            else:
+            elif key not in RETIRED_PLAN_KEYS:
+                # Existing retired rows retain subscriber pricing, features and
+                # provider IDs. Availability is enforced by RETIRED_PLAN_KEYS.
                 plan.price_paise = price_paise
                 plan.billing = billing
                 plan.features = features

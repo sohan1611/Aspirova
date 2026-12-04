@@ -10,7 +10,7 @@ const FALLBACK_PLANS = planCatalogFallback as PlanPublic[];
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Compare Aspirova Free, Pro Lite and Pro. Paid plans include company alerts after each daily crawl, a weekly report and more room to follow companies.",
+    "Compare Aspirova Free and Pro. At ₹49/month or ₹499/year, Pro includes company alerts after each daily crawl, a weekly report and more room to follow companies.",
 };
 
 export default async function PricingPage() {
@@ -35,9 +35,9 @@ export default async function PricingPage() {
           Simple, honest pricing
         </h1>
         <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">
-          Browse the feed for free. Pro Lite and Pro include company alerts after each daily crawl
-          that finds a matching role, with no one-email-per-day cap. Paid plans also include a
-          weekly report and let you follow more companies.
+          Browse the feed for free. Pro includes company alerts after each daily crawl that finds a
+          matching role, with no one-email-per-day cap. Pro also includes a weekly report and lets
+          you follow more companies.
         </p>
       </header>
 

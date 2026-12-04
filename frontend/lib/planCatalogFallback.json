@@ -16,22 +16,6 @@
     }
   },
   {
-    "key": "pro_lite_monthly",
-    "price_paise": 3900,
-    "billing": "monthly",
-    "features": {
-      "dream_companies_limit": 5,
-      "instant_alerts": true,
-      "weekly_report": true,
-      "hidden_opps": true,
-      "unlimited_bookmarks": true,
-      "daily_digest": true,
-      "copilot": false,
-      "resume_match": false,
-      "prediction": false
-    }
-  },
-  {
     "key": "pro_monthly",
     "price_paise": 4900,
     "billing": "monthly",

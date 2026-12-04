@@ -426,6 +426,8 @@ def verify_upgrade_payment(
     target_plan = db.get(models.Plan, upgrade.to_plan_id)
     if target_plan is None:
         raise RuntimeError(f"subscription upgrade {upgrade.id} has missing referenced records")
+    if target_plan.key in RETIRED_PLAN_KEYS:
+        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
 
     upgrade.razorpay_payment_id = request.razorpay_payment_id
     upgrade.status = "paid"
@@ -441,6 +443,8 @@ def create_subscription_upgrade(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict:
+    if plan_key in RETIRED_PLAN_KEYS:
+        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
     raise HTTPException(
         status_code=409,
         detail=PLAN_CHANGE_POLICY_DETAIL,
@@ -509,6 +513,8 @@ def verify_annual_switch_payment(
     target_plan = db.get(models.Plan, upgrade.to_plan_id)
     if target_plan is None:
         raise RuntimeError(f"subscription upgrade {upgrade.id} has missing referenced records")
+    if target_plan.key in RETIRED_PLAN_KEYS:
+        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
 
     upgrade.razorpay_payment_id = request.razorpay_payment_id
     upgrade.status = "paid"
@@ -524,6 +530,8 @@ def create_annual_switch(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict:
+    if plan_key in RETIRED_PLAN_KEYS:
+        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
     raise HTTPException(
         status_code=409,
         detail=PLAN_CHANGE_POLICY_DETAIL,
