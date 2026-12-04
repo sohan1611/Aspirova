@@ -78,6 +78,20 @@ The workflow runs every six hours at minute 17 UTC, on manual dispatch, and afte
 a successful Cloudflare deploy. GitHub's failed-workflow notifications are the
 alert. See the [release and rollback runbook](../frontend/RELEASE.md).
 
+## Public accessibility audit
+
+The [GitHub Actions audit](../.github/workflows/a11y-audit.yml) runs on Linux on
+Mondays at 03:30 UTC, on manual dispatch, and on pull requests that change the
+audit or its workflow. It checks 14 public pages with axe-core 4.10.3 at five
+viewport sizes, including 640×400 as the 200% zoom equivalent of 1280×800.
+The report also records overflow, targets under 24 CSS pixels, reduced-motion
+animations, and the first 15 keyboard focus stops on the home page.
+
+Read the run summary and download `a11y-report.json` from the workflow artifact.
+With Chromium installed, run `uv run python -m a11y.audit` from `smoke/` with
+`AXE_PATH` set to the installed `axe.min.js`. Findings are report-only by default.
+Pass `--fail-on critical` or `--fail-on serious` to fail at that impact or higher.
+
 ## Calendar coverage
 
 The coverage check compares `/calendar/coverage` to the actual source-row count in

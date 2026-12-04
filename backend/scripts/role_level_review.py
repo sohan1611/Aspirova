@@ -137,7 +137,7 @@ def write_benchmark(db: Session, output: TextIO) -> list[dict]:
                 select(models.Opportunity)
                 .options(*opportunity_list_load_options())
                 .where(*filters, predicate)
-                .order_by(*_search_ordering("student", relevance, True))
+                .order_by(*_search_ordering("student", relevance, True, q=query))
                 .limit(20)
             )
             .unique()

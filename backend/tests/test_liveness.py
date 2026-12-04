@@ -208,6 +208,65 @@ def test_liveness_status_code_classification_is_conservative() -> None:
 
 
 @pytest.mark.parametrize(
+    "status,body",
+    [
+        (404, ""),
+        (410, ""),
+        (200, "<main><h1>Job expired</h1></main>"),
+        (200, "<main><p>This job is no longer <strong>available</strong>.</p></main>"),
+    ],
+)
+def test_jobicy_removal_closes_on_first_check(status, body):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(status, text=body)
+
+    url = "https://jobicy.com/jobs/162520-product-marketing"
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert fetch_url_liveness_status(url, client) == "closed"
+    assert [str(request.url) for request in requests] == [url]
+
+
+def test_expired_copy_on_jobicy_redirect_to_jobs_index_does_not_close():
+    def respond(request):
+        if request.url.path == "/jobs":
+            return httpx.Response(200, text="<p>This job is no longer available.</p>")
+        return httpx.Response(302, headers={"Location": "/jobs"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert (
+            fetch_url_liveness_status("https://jobicy.com/jobs/162520-product-marketing", client)
+            != "closed"
+        )
+
+
+def test_jobicy_410_closes_without_reading_the_error_body():
+    class StalledBody(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.ReadTimeout("error body timed out")
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(410, stream=StalledBody()))
+    with httpx.Client(transport=transport) as client:
+        assert (
+            fetch_url_liveness_status("https://jobicy.com/jobs/162520-product-marketing", client)
+            == "closed"
+        )
+
+
+def test_jobicy_expired_copy_in_a_script_does_not_close_a_posting():
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, text='<script>const msg = "Job expired";</script>')
+    )
+    with httpx.Client(transport=transport) as client:
+        assert (
+            fetch_url_liveness_status("https://jobicy.com/jobs/162520-product-marketing", client)
+            == "alive"
+        )
+
+
+@pytest.mark.parametrize(
     "host,query,expected",
     [
         ("job-boards.greenhouse.io", "error=true", "closed"),

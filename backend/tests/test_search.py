@@ -301,6 +301,80 @@ def test_student_search_opt_out_preserves_relevance_ordering(client, role_level_
     assert {item["slug"] for item in items[:5]} == {row.slug for row in rows[25:]}
 
 
+@pytest.fixture
+def match_strength_rows(db_session):
+    suffix = uuid.uuid4().hex
+    company = models.Company(slug=f"search-strength-{suffix}", name="Indigo Labs")
+    rows = {}
+    for key, category, title, description in (
+        ("hackathon", "hackathon", "Build Together", "A hackathon and coding contest"),
+        (
+            "body",
+            "internship",
+            "Sales Intern",
+            "Help promote the Smart India Hackathon and contest",
+        ),
+        ("title", "job", "Smart India Hackathon Coordinator", "Event operations"),
+        ("intern", "internship", "Design Intern", "Work with our design team"),
+        ("job", "job", "Design Assistant", "Help the design team"),
+    ):
+        rows[key] = models.Opportunity(
+            slug=f"search-strength-{key}-{suffix}",
+            title=title,
+            description_raw=description,
+            company=company,
+            category=category,
+            apply_url=f"https://example.com/{suffix}/{key}",
+            status="active",
+            last_seen_at=datetime.now(UTC),
+        )
+    db_session.add_all([company, *rows.values()])
+    db_session.flush()
+    return company, rows
+
+
+@pytest.mark.parametrize(
+    "query,first,second",
+    [
+        ("hackathon", "hackathon", "body"),
+        ("CONTESTS", "hackathon", "body"),
+        ("smart india hackathon", "title", "body"),
+        ("indigo design", "intern", "job"),
+    ],
+)
+def test_default_search_ranks_strong_matches_before_weak_ones(
+    client, match_strength_rows, query, first, second
+):
+    company, rows = match_strength_rows
+    params = {"q": query, "company": company.slug}
+    response = client.get("/search", params=params)
+    assert response.status_code == 200
+    body = response.json()
+    slugs = [item["slug"] for item in body["items"]]
+    assert slugs.index(rows[first].slug) < slugs.index(rows[second].slug)
+    unranked = client.get("/search", params={**params, "students": "false"}).json()
+    assert body["total"] == unranked["total"]
+    assert set(slugs) == {item["slug"] for item in unranked["items"]}
+
+
+def test_student_ordering_without_query_still_prioritizes_internships(
+    db_session, match_strength_rows
+):
+    from sqlalchemy import case, select
+
+    from api.search import _search_ordering
+
+    _, rows = match_strength_rows
+    body, title = rows["body"], rows["title"]
+    relevance = case((models.Opportunity.id == title.id, 1), else_=0)
+    ordered_ids = db_session.scalars(
+        select(models.Opportunity.id)
+        .where(models.Opportunity.id.in_([body.id, title.id]))
+        .order_by(*_search_ordering("student", relevance, student_first=True))
+    ).all()
+    assert ordered_ids == [body.id, title.id]
+
+
 def test_student_search_keeps_experienced_only_matches(
     client, db_session, role_level_rows, monkeypatch
 ):
