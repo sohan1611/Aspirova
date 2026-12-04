@@ -105,6 +105,7 @@ export default function OpportunityCard({ item }: { item: OpportunityListItem })
   const freshness = (
     <ListingFreshness
       postedAt={item.posted_at}
+      postedAtKind={item.posted_at_kind}
       lastSeenAt={item.last_seen_at}
       absoluteText={absoluteDate(item.posted_at ?? item.last_seen_at)}
     />

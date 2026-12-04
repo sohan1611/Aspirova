@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from core.adapters import NormalizedListing, RawListing, SourceAdapter
+from core.posting_dates import first_date_value, posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -101,7 +102,6 @@ class WorkableAdapter(SourceAdapter):
         job = raw.raw_payload
         location = _location_from_job(job)
         location_text = location or ""
-        published_at = _parse_date(job.get("published_on") or job.get("created_at"))
 
         return NormalizedListing(
             source_slug=self.source_slug,
@@ -114,7 +114,11 @@ class WorkableAdapter(SourceAdapter):
             apply_url=job.get("application_url") or job.get("url") or job.get("shortlink"),
             source_url=raw.source_url,
             description_raw=extract_text(job.get("description") or ""),
-            posted_at=published_at,
+            **posting_date_fields(
+                self.source_slug,
+                first_date_value(job.get("published_on"), job.get("created_at")),
+                _parse_date,
+            ),
             deadline=None,
             deadline_confidence="unknown",
         )

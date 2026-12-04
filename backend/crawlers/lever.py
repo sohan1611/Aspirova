@@ -16,6 +16,7 @@ from typing import Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings, content_hash
 from pipeline.normalize import classify_category
 
@@ -92,11 +93,6 @@ class LeverAdapter:
         location = categories.get("location")
         workplace_type = posting.get("workplaceType")
 
-        posted_at: datetime | None = None
-        created_at_ms = posting.get("createdAt")
-        if created_at_ms:
-            posted_at = datetime.fromtimestamp(created_at_ms / 1000, tz=timezone.utc)
-
         return NormalizedListing(
             source_slug=self.source_slug,
             external_id=raw.external_id,
@@ -108,7 +104,11 @@ class LeverAdapter:
             category=classify_category(title),
             description_raw=posting.get("descriptionPlain") or "",
             apply_url=posting["hostedUrl"],
-            posted_at=posted_at,
+            **posting_date_fields(
+                self.source_slug,
+                posting.get("createdAt"),
+                lambda milliseconds: datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc),
+            ),
             deadline=None,
             deadline_confidence="unknown",
         )

@@ -15,6 +15,7 @@ OPPORTUNITY_LIST_COLUMNS = (
     models.Opportunity.country,
     models.Opportunity.is_remote,
     models.Opportunity.posted_at,
+    models.Opportunity.posted_at_kind,
     models.Opportunity.deadline,
     models.Opportunity.closed_at,
     models.Opportunity.meta,

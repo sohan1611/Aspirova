@@ -146,6 +146,7 @@ class Opportunity(Base):
     summary: Mapped[str | None] = mapped_column(Text)
     apply_url: Mapped[str] = mapped_column(Text, nullable=False)
     posted_at: Mapped[datetime | None] = mapped_column()
+    posted_at_kind: Mapped[str | None] = mapped_column(Text)
     deadline: Mapped[datetime | None] = mapped_column()
     closed_at: Mapped[datetime | None] = mapped_column()
     meta: Mapped[dict | None] = mapped_column(JSONB)
@@ -170,6 +171,10 @@ class Opportunity(Base):
     company: Mapped["Company | None"] = relationship(back_populates="opportunities")
 
     __table_args__ = (
+        CheckConstraint(
+            "posted_at_kind IN ('published', 'updated', 'first_seen', 'unknown')",
+            name="ck_opportunities_posted_at_kind",
+        ),
         Index("ix_opportunities_search_tsv", "search_tsv", postgresql_using="gin"),
         Index("ix_opportunities_skills", "skills", postgresql_using="gin"),
         Index(

@@ -14,6 +14,7 @@ from core.freshness import is_stale as freshness_is_stale, last_verified, cadenc
 from core.destination import DestinationKind, classify_destination
 from core.listing_safety import safety_flag
 from core.listing_corrections import public_corrections, public_listing_meta
+from core.posting_dates import PostedAtKind
 from core.role_level import RoleLevel, RoleLevelSource, classify_role_level
 
 
@@ -69,6 +70,7 @@ class OpportunityListItem(BaseModel):
     closed_at: datetime | None
     deadline_confidence: str
     posted_at: datetime | None
+    posted_at_kind: PostedAtKind | None = None
     last_seen_at: datetime
     is_hidden: bool
     summary: str | None = None
@@ -116,6 +118,7 @@ class OpportunityListItem(BaseModel):
             closed_at=o.closed_at,
             deadline_confidence=o.deadline_confidence,
             posted_at=o.posted_at,
+            posted_at_kind=o.posted_at_kind,
             last_seen_at=o.last_seen_at,
             is_hidden=o.is_hidden,
             summary=o.summary,
@@ -472,6 +475,7 @@ class OpportunityDetail(OpportunityListItem):
             closed_at=o.closed_at,
             deadline_confidence=o.deadline_confidence,
             posted_at=o.posted_at,
+            posted_at_kind=o.posted_at_kind,
             last_seen_at=o.last_seen_at,
             is_hidden=o.is_hidden,
             meta=public_listing_meta(o.meta),

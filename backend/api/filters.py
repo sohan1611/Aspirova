@@ -186,8 +186,18 @@ def student_rank_expression(
     return case(*clauses, else_=rank) if clauses else rank
 
 
+def source_publication_date():
+    opportunity = models.Opportunity
+    return case(
+        (
+            or_(opportunity.posted_at_kind.is_(None), opportunity.posted_at_kind == "published"),
+            opportunity.posted_at,
+        )
+    )
+
+
 def effective_posted_at():
-    return func.coalesce(models.Opportunity.posted_at, models.Opportunity.first_seen_at)
+    return func.coalesce(source_publication_date(), models.Opportunity.first_seen_at)
 
 
 def pay_rank_expression():

@@ -12,21 +12,23 @@ import json
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Protocol
 from urllib.parse import quote
 
 import httpx
 from google.auth.transport.requests import Request
 from google.oauth2.service_account import Credentials
-from sqlalchemy import exists, func, not_, or_, select
+from sqlalchemy import and_, exists, func, not_, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import Select
 
-from api.filters import deadline_passed, exclude_stale_opportunities
+from api.filters import deadline_passed, exclude_stale_opportunities, source_publication_date
 from core import models
 from core.config import get_settings
 from core.db import make_engine
+from core.posting_dates import MIN_POSTED_AT
 
 INDEXING_ENDPOINT = "https://indexing.googleapis.com/v3/urlNotifications:publish"
 INDEXING_SCOPE = "https://www.googleapis.com/auth/indexing"
@@ -76,6 +78,15 @@ class IndexingResult:
         return 0
 
 
+def _has_job_posting_date():
+    date = source_publication_date()
+    return and_(
+        date.is_not(None),
+        date >= MIN_POSTED_AT,
+        date <= func.now() + timedelta(hours=1),
+    )
+
+
 def _opened_candidate_query() -> Select[tuple[int, str]]:
     already_opened = exists(
         select(models.GoogleIndexingNotification.id).where(
@@ -90,7 +101,7 @@ def _opened_candidate_query() -> Select[tuple[int, str]]:
             models.Opportunity.category.in_(("job", "internship")),
             models.Opportunity.status == "active",
             models.Opportunity.closed_at.is_(None),
-            models.Opportunity.posted_at.is_not(None),
+            _has_job_posting_date(),
             not_(deadline_passed()),
             exclude_stale_opportunities(),
             models.Opportunity.is_hidden.is_not(True),
@@ -122,7 +133,7 @@ def _closed_candidate_query() -> Select[tuple[int, str]]:
             or_(
                 models.Opportunity.status == "withdrawn",
                 models.Opportunity.closed_at.is_not(None),
-                models.Opportunity.posted_at.is_(None),
+                not_(_has_job_posting_date()),
                 deadline_passed(),
                 models.Opportunity.is_hidden.is_(True),
                 not_(exclude_stale_opportunities()),

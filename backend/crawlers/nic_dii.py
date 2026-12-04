@@ -87,7 +87,7 @@ class NicDiiAdapter(GovernmentAdapter):
                 "description": f"{announcement}. Application Submission by Interns: {window}.",
                 "deadline": iso(due),
                 "confidence": "explicit",
-                "posted_at": iso(parse_date(activities.get("Launch Date"))),
+                "posted_at": activities.get("Launch Date") or None,
                 "meta": {
                     "original_dates": activities,
                     "inline_dates": constants,

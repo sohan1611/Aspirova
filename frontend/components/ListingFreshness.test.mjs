@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { testModuleLoader } from "../scripts/test-module.mjs";
+
+const now = "2026-12-04T12:00:00Z";
+class TestDate extends Date {
+  static now() { return Date.parse(now); }
+}
+
+function render(postedAt, postedAtKind, hydrated = true) {
+  const load = testModuleLoader({
+    react: { ...React, useDeferredValue: value => value },
+    "@/lib/useHydrated": { useHydrated: () => hydrated },
+    "@/components/ui/badge": { Badge: ({ children }) => React.createElement("b", null, children) },
+  }, { Date: TestDate });
+  const ListingFreshness = load("components/ListingFreshness.tsx").default;
+  return renderToStaticMarkup(React.createElement(ListingFreshness, {
+    postedAt, postedAtKind, lastSeenAt: "2026-12-03T12:00:00Z", absoluteText: "4 Dec 2026",
+  }));
+}
+
+test("an old listing edited today is Updated without New", () => {
+  const markup = render(now, "updated");
+  assert.match(markup, />Updated today<\/time>/);
+  assert.doesNotMatch(markup, />New</);
+});
+
+test("a future date outside the clock-skew allowance is absolute without New", () => {
+  const markup = render("2026-12-04T13:00:01Z", "published");
+  assert.match(markup, />Posted 4 Dec 2026<\/time>/);
+  assert.doesNotMatch(markup, /today|>New</);
+});
+
+test("an invalid date falls back to last seen without New", () => {
+  const markup = render("not-a-date", "published");
+  assert.match(markup, /dateTime="2026-12-03T12:00:00Z"/i);
+  assert.match(markup, />Seen 3 Dec(?: 2026)?<\/time>/);
+  assert.doesNotMatch(markup, /today|not-a-date|>New</);
+});
+
+test("a three-day-old post shows New once hydrated", () => {
+  for (const kind of ["published", null]) {
+    const markup = render("2026-12-01T12:00:00Z", kind);
+    assert.match(markup, />Posted 3d ago<\/time>/);
+    assert.match(markup, />New</);
+  }
+  assert.doesNotMatch(render("2026-12-01T12:00:00Z", "published", false), /ago|>New</);
+});

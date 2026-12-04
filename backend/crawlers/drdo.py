@@ -65,7 +65,7 @@ class DrdoAdapter(GovernmentAdapter):
                     "description": title + ". " + field("desc"),
                     "deadline": iso(due),
                     "confidence": "inferred" if due else "unknown",
-                    "posted_at": iso(parse_date(dates["date-publish-content"])),
+                    "posted_at": dates["date-publish-content"] or None,
                     "meta": {
                         "advertisement_number": ad,
                         "original_dates": dates,

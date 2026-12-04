@@ -123,7 +123,7 @@ class IsroAdapter(GovernmentAdapter):
             record["company"] = f"ISRO – {centre}" if centre else record["company"]
             record["location"] = field("Location").rsplit("/", 1)[-1].strip() or None
             record["deadline"] = iso(due)
-            record["posted_at"] = iso(parse_date(field("Advertisement Date")))
+            record["posted_at"] = field("Advertisement Date") or None
             record["description"] = (
                 record["title"] + ". " + "; ".join(f"{k}: {v}" for k, v in labelled.items())
             )

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { test } from "node:test";
 import ts from "typescript";
 import * as descriptionBlocks from "./descriptionBlocks.ts";
+import * as listingDates from "./listingDates.ts";
 import { isListingClosed } from "./deadline.ts";
 
 // Resolve the builder's extensionless TS import using the actual shared helper.
@@ -17,6 +18,7 @@ vm.runInNewContext(source, {
   module: loaded,
   exports: loaded.exports,
   require: (name) => {
+    if (name === "./listingDates") return listingDates;
     assert.equal(name, "./descriptionBlocks");
     return descriptionBlocks;
   },
@@ -75,6 +77,12 @@ test("sourced posting date and existing JobPosting fields are preserved", () => 
 test("missing or blank posting dates omit markup despite a first-seen date", () => {
   for (const posted_at of [null, undefined, "", "   "]) {
     assert.equal(build({ posted_at }), null);
+  }
+});
+
+test("edits, discovery dates, and dates with unknown provenance omit markup", () => {
+  for (const posted_at_kind of ["updated", "first_seen", "unknown"]) {
+    assert.equal(build({ posted_at_kind }), null);
   }
 });
 

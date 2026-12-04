@@ -15,6 +15,7 @@ from typing import Any, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from core.domains import http_url
 from crawlers.common import (
     USER_AGENT,
@@ -155,7 +156,7 @@ class JobicyAdapter:
                 _as_text(job.get("jobDescription") or job.get("jobExcerpt"))
             ),
             apply_url=raw.source_url,
-            posted_at=_parse_datetime(job.get("pubDate")),
+            **posting_date_fields(self.source_slug, job.get("pubDate"), _parse_datetime),
             deadline=None,
             meta={
                 "platform": "jobicy",

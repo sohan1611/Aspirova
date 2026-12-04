@@ -5,6 +5,7 @@ No network access required - fetch() uses stubbed responses.
 """
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,19 @@ def _raw_listing_for(job: dict) -> RawListing:
         content_hash=_content_hash(job),
         raw_payload=job,
     )
+
+
+@pytest.mark.parametrize(
+    ("has_first_published", "field", "kind"),
+    [(True, "first_published", "published"), (False, "updated_at", "updated")],
+)
+def test_posting_date_provenance(adapter, fixture_jobs, has_first_published, field, kind):
+    job = dict(fixture_jobs[0])
+    if not has_first_published:
+        job.pop("first_published")
+    listing = adapter.parse(_raw_listing_for(job))
+    assert listing.posted_at == datetime.fromisoformat(job[field])
+    assert listing.posted_at_kind == kind
 
 
 class StubResponse:

@@ -1,4 +1,5 @@
 import { descriptionBlocksToHtml, type DescriptionBlock } from "./descriptionBlocks";
+import { isPublicationKind, listingAgeInDays, listingTimestamp } from "./listingDates";
 import type { OpportunityDetail } from "./types";
 
 function nonEmpty(value: string | null | undefined): string | undefined {
@@ -22,6 +23,7 @@ export function buildJobPostingJsonLd(
     opportunity.is_stale ||
     opportunity.freshness === "stale" ||
     opportunity.is_hidden ||
+    !isPublicationKind(opportunity.posted_at_kind) ||
     opportunity.is_remote === null
   ) {
     return null;
@@ -31,9 +33,11 @@ export function buildJobPostingJsonLd(
   const description = descriptionBlocksToHtml(descriptionBlocks);
   const companyName = nonEmpty(opportunity.company?.name);
   const datePosted = nonEmpty(opportunity.posted_at);
+  const postedTimestamp = listingTimestamp(datePosted);
   const country = nonEmpty(opportunity.country);
 
-  if (!title || !description || !companyName || !datePosted || !country) {
+  if (!title || !description || !companyName || !datePosted || !country ||
+      postedTimestamp === null || listingAgeInDays(postedTimestamp) === null) {
     return null;
   }
 

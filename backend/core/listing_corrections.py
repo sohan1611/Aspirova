@@ -42,5 +42,5 @@ def public_listing_meta(meta: dict | None) -> dict | None:
     return {
         key: value
         for key, value in meta.items()
-        if key not in {"corrections", "deadline_override", "company_override"}
+        if key not in {"corrections", "deadline_override", "company_override", "raw_posted_at"}
     } or None

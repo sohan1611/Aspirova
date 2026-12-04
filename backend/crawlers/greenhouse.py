@@ -4,12 +4,12 @@ token, covers every Greenhouse company (Doc 04 sec 11) - board tokens are
 DATA (companies.ats_board_id), never hardcoded here.
 """
 
-from datetime import datetime
 from typing import Literal
 
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import first_date_value, posting_date_fields
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings
 from crawlers.common import content_hash as _content_hash
 from crawlers.common import extract_text as _extract_text
@@ -92,9 +92,7 @@ class GreenhouseAdapter:
         description_raw = _extract_text(job.get("content"))
         title = job["title"]
 
-        posted_at: datetime | None = None
-        if job.get("updated_at"):
-            posted_at = datetime.fromisoformat(job["updated_at"])
+        published = first_date_value(job.get("first_published"))
 
         return NormalizedListing(
             source_slug=self.source_slug,
@@ -107,7 +105,11 @@ class GreenhouseAdapter:
             category=classify_category(title),
             description_raw=description_raw,
             apply_url=job["absolute_url"],
-            posted_at=posted_at,
+            **posting_date_fields(
+                self.source_slug,
+                published if published is not None else job.get("updated_at"),
+                kind="published" if published is not None else "updated",
+            ),
             deadline=None,
             deadline_confidence="unknown",
         )

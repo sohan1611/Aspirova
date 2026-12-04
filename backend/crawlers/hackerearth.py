@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import first_date_value, posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -126,7 +127,11 @@ class HackerEarthAdapter:
             category=_category(challenge_type),
             description_raw=extract_text(_as_text(event.get("description"))),
             apply_url=raw.source_url,
-            posted_at=_parse_datetime(event.get("start_timestamp") or event.get("start_time")),
+            **posting_date_fields(
+                self.source_slug,
+                first_date_value(event.get("start_timestamp"), event.get("start_time")),
+                _parse_datetime,
+            ),
             deadline=deadline,
             meta={
                 "platform": "hackerearth",

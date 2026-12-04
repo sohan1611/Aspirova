@@ -8,6 +8,7 @@ from typing import Any, Callable, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY, is_eligible_experienced_only
 from core.domains import http_url
 from crawlers.common import (
@@ -367,7 +368,9 @@ class UnstopAdapter:
             category=category,
             description_raw=extract_text(_as_text(opportunity.get("details"))),
             apply_url=apply_url,
-            posted_at=_parse_approved_date(opportunity.get("approved_date")),
+            **posting_date_fields(
+                self.source_slug, opportunity.get("approved_date"), _parse_approved_date
+            ),
             deadline=deadline,
             meta=meta,
             deadline_confidence="explicit" if deadline is not None else "unknown",
