@@ -4,34 +4,45 @@ on:
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
-  deployment_status:
+    inputs:
+      expected_sha:
+        description: Full release commit SHA to verify
+        type: string
+        required: false
+      verify_rate_limit:
+        description: Also run the opt-in rate-limit check
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      expected_sha:
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: prod-smoke
+  # Standalone runs cannot displace a pending release gate.
+  group: prod-smoke-${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:
   smoke:
-    if: >-
-      github.event_name != 'deployment_status' ||
-      (github.event.deployment_status.state == 'success' &&
-       github.event.deployment.environment == 'Production')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: smoke
     env:
       SMOKE_SITE_URL: https://www.aspirova.org
       SMOKE_API_URL: https://aspirova-api.onrender.com
+      SMOKE_EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # A deployment event can arrive after the branch has advanced.
-          ref: ${{ github.event.deployment.sha || github.sha }}
+          ref: ${{ inputs.expected_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -42,7 +53,10 @@ jobs:
       - name: Install Chromium
         run: uv run playwright install --with-deps chromium
       - name: Run anonymous production checks
-        run: uv run pytest -v
+        run: uv run pytest -m "not ratelimit" -v
+      - name: Verify the rate limit on request
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_rate_limit
+        run: uv run pytest -m ratelimit -v -s
       - name: Upload failure evidence
         if: failure()
         uses: actions/upload-artifact@v4
@@ -51,3 +65,9 @@ jobs:
           path: smoke/artifacts/
           if-no-files-found: warn
           retention-days: 7
+      - name: Print rollback guidance
+        if: failure()
+        run: |
+          echo 'See frontend/RELEASE.md for release triage and manual rollback.'
+          echo 'From frontend/ with a Cloudflare API token, run npx wrangler deployments list'
+          echo 'Then run npx wrangler rollback <version-id> for the last known-good version.'

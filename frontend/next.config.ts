@@ -41,6 +41,10 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=(), browsing-topics=()",
           },
+          {
+            key: "X-Aspirova-Release",
+            value: process.env.ASPIROVA_RELEASE_SHA || "dev",
+          },
         ],
       },
     ];
