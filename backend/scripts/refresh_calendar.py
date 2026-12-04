@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session, selectinload
 from core.db import make_engine
 from core.calendar_reconciliation import reconcile_calendar
 from core.hiring_calendar import (
+    DEADLINE_FIELDS,
     IST,
+    IST_NAME,
     calendar_metadata,
+    hard_closing,
     has_rolling_deadline,
     month_date,
     official_status,
@@ -21,7 +24,10 @@ from core.hiring_calendar import (
     projection_needed,
 )
 from core.models import Programme, ProgrammeEdition
-from pipeline.programme_verification import CalendarPageFetcher, extract_official_calendar_dates
+from pipeline.programme_verification import (
+    CalendarPageFetcher,
+    extract_official_calendar_boundaries,
+)
 from scripts.import_calendar import import_calendar
 
 logger = logging.getLogger(__name__)
@@ -35,39 +41,46 @@ def apply_page(
     cycle_start: datetime,
     deadline_rolling: bool = False,
 ) -> bool:
-    before = (edition.status, edition.opens_at, edition.closes_at)
+    tracked = ("status", "opens_at", *DEADLINE_FIELDS)
+    before = tuple(getattr(edition, field) for field in tracked)
     if html:
-        found = extract_official_calendar_dates(
+        found = extract_official_calendar_boundaries(
             html, cycle_year=edition.year, cycle_start=cycle_start
         )
-        opening = found.get("opens_at", None if edition.status == "expected" else edition.opens_at)
-        closing = found.get(
-            "closes_at",
-            None if edition.status == "expected" or deadline_rolling else edition.closes_at,
+        new_opening, new_closing = found.get("opens_at"), found.get("closes_at")
+        expected = edition.status == "expected"
+        opening = new_opening.start if new_opening else None if expected else edition.opens_at
+        closing = (
+            new_closing.end
+            if new_closing
+            else None if expected or deadline_rolling else edition.closes_at
         )
         if found and (opening is None or closing is None or opening <= closing):
             # An expected boundary remains tentative unless this page verifies
             # it too. Do not silently promote the other historical boundary.
-            if edition.status == "expected":
-                edition.opens_at = found.get("opens_at")
-                edition.closes_at = found.get("closes_at")
+            edition.opens_at, edition.closes_at = opening, closing
+            if expected:
                 edition.status = "announced"
-            else:
-                edition.opens_at, edition.closes_at = opening, closing
+            if new_closing or expected:
+                edition.closes_precision = new_closing.precision if new_closing else None
+                edition.closes_timezone = new_closing.timezone if new_closing else None
+                edition.closes_source_text = new_closing.source_text if new_closing else None
             notes = edition.notes or ""
             for field in found:
                 marker = f"calendar_exact_{field}"
                 if marker not in notes:
                     notes += f"\n{marker}"
             edition.notes = notes.strip()
-            if deadline_rolling and "closes_at" not in found and edition.opens_at is not None:
+            if deadline_rolling and not new_closing and edition.opens_at is not None:
                 opening = edition.opens_at.astimezone(IST)
                 edition.closes_at = month_date(opening.year, opening.month, end=True)
-    actual_closing = edition.closes_at
+                edition.closes_precision = "month"
+                edition.closes_timezone = IST_NAME
+    actual_closing = hard_closing(edition.closes_at, edition.closes_precision)
     if deadline_rolling and "calendar_exact_closes_at" not in (edition.notes or ""):
         actual_closing = None
     edition.status = official_status(edition.status, edition.opens_at, actual_closing, now)
-    return before != (edition.status, edition.opens_at, edition.closes_at)
+    return before != tuple(getattr(edition, field) for field in tracked)
 
 
 def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) -> bool:
@@ -75,7 +88,9 @@ def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) 
         edition.year, edition.status, edition.opens_at, edition.closes_at, now
     ):
         return False
-    opening, closing = projected_boundaries(edition.opens_at, edition.closes_at)
+    opening, closing = projected_boundaries(
+        edition.opens_at, edition.closes_at, edition.closes_timezone
+    )
     notes = "Projected next cycle from historical months. Verify the new official call."
     if "calendar_deadline_rolling" in (edition.notes or "") and "calendar_exact_closes_at" not in (
         edition.notes or ""
@@ -89,6 +104,8 @@ def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) 
             status="expected",
             opens_at=opening,
             closes_at=closing,
+            closes_precision="month" if closing else None,
+            closes_timezone=IST_NAME if closing else None,
             source_url=edition.source_url,
             notes=notes,
         )

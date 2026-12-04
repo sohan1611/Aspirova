@@ -12,6 +12,7 @@ from api.filters import ROLE_TERMS
 from core import models
 from core.freshness import is_stale as freshness_is_stale, last_verified, cadence, freshness_reason
 from core.destination import DestinationKind, classify_destination
+from core.hiring_calendar import DeadlinePrecision
 from core.listing_safety import safety_flag
 from core.listing_corrections import public_corrections, public_listing_meta
 from core.posting_dates import PostedAtKind
@@ -142,6 +143,8 @@ class ProgrammeEditionItem(BaseModel):
     status: str
     opens_at: datetime | None
     closes_at: datetime | None
+    closes_precision: DeadlinePrecision | None = None
+    closes_timezone: str | None = None
     source_url: str | None
     verified_at: datetime | None
     notes: str | None
@@ -154,6 +157,8 @@ class ProgrammeEditionItem(BaseModel):
             status=edition.status,
             opens_at=edition.opens_at,
             closes_at=edition.closes_at,
+            closes_precision=edition.closes_precision,
+            closes_timezone=edition.closes_timezone,
             source_url=edition.source_url,
             verified_at=edition.verified_at,
             notes=edition.notes,

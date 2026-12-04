@@ -11,6 +11,7 @@ from core.hiring_calendar import (
     DATA_DIR,
     IST,
     ROWS,
+    at_day,
     calendar_metadata,
     has_rolling_deadline,
 )
@@ -23,6 +24,20 @@ from scripts.refresh_calendar import apply_page, refresh_calendar, roll_forward
 FIXTURES = Path(__file__).parent / "fixtures" / "calendar"
 
 
+def test_page_refresh_captures_exact_deadline_and_wording():
+    edition = ProgrammeEdition(year=2027, status="expected")
+    raw = "March 20, 2027 at 23:59 PT"
+    html = f"<p>Application deadline: {raw}.</p>"
+    now = datetime(2027, 1, 5, tzinfo=IST)
+    assert apply_page(edition, html, now=now, cycle_start=now)
+    assert edition.status == "announced"
+    assert edition.closes_at == datetime.fromisoformat("2027-03-21T06:59Z")
+    assert edition.closes_precision == "minute"
+    assert edition.closes_timezone == "America/Los_Angeles"
+    assert edition.closes_source_text == raw
+    assert not apply_page(edition, html, now=now, cycle_start=now)
+
+
 @pytest.fixture
 def db_session(engine):
     with engine.connect() as connection:
@@ -33,6 +48,28 @@ def db_session(engine):
         finally:
             session.close()
             transaction.rollback()
+
+
+def test_import_backfills_zoned_curated_cutoff_on_legacy_date(db_session, monkeypatch):
+    slug = "oist-research-internship"
+    meta = CALENDAR_META[slug]
+    row = ROWS[meta["row_id"]]
+    raw = "15 April 2027 (official, JST)"
+    monkeypatch.setitem(row, "registration_deadline", raw)
+    _import_row(db_session, slug, meta)
+    item = db_session.scalar(select(Programme).where(Programme.slug == slug))
+    edition = item.editions[0]
+    edition.closes_at = at_day(edition.closes_at.date(), end=True)
+    edition.closes_precision = edition.closes_timezone = edition.closes_source_text = None
+    db_session.flush()
+
+    _import_row(db_session, slug, meta)
+    assert edition.closes_at == datetime.fromisoformat("2027-04-15T14:59:59.999999Z")
+    assert (edition.closes_precision, edition.closes_timezone, edition.closes_source_text) == (
+        "day",
+        "Asia/Tokyo",
+        raw,
+    )
 
 
 def test_import_idempotent_matches_registry_and_preserves_refresh(db_session):

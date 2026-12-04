@@ -1,4 +1,5 @@
 import { fetchListing } from "./listingFetch";
+import { deadlineDate, deadlineTimeLabel, type DeadlineEvent, type DeadlinePrecision } from "./calendar";
 export type CalendarView = "list" | "timeline" | "grid";
 export type CalendarPeriod = "next12" | "next30" | "next90" | "month" | "custom" | `year-${number}`;
 
@@ -36,7 +37,8 @@ export interface CalendarItem {
     opens_at: string | null;
     closes_at: string | null;
     opens_precision: "day" | "month" | null;
-    closes_precision: "day" | "month" | null;
+    closes_precision: DeadlinePrecision | null;
+    closes_timezone?: string | null;
     opens_until: string | null;
     closes_from: string | null;
     basis: "official" | "tentative";
@@ -266,6 +268,10 @@ export function itemDate(value: string): string {
   return todayIST(new Date(value));
 }
 
+export function closingDay(edition: CalendarItem["edition"]): string | null {
+  return edition.closes_at ? deadlineDate(edition.closes_at, edition.closes_timezone ?? undefined) : null;
+}
+
 export function openingInMonth(item: CalendarItem, month: string): boolean {
   if (!item.edition.opens_at) return false;
   const first = itemDate(item.edition.opens_at).slice(0, 7);
@@ -309,9 +315,15 @@ export function windowText(item: Pick<CalendarItem, "edition"> & { metadata?: Pi
   const openingEnd = edition.opens_until && edition.opens_at &&
     itemDate(edition.opens_until).slice(0, 7) !== itemDate(edition.opens_at).slice(0, 7)
     ? ` – ${dateLabel(edition.opens_until, "month")}` : "";
-  const deadline = boundary(edition.closes_at, edition.closes_from, edition.closes_precision);
+  const day = closingDay(edition);
+  const tentative = edition.closes_precision === "month" || edition.closes_precision === "unknown";
+  const deadline = day && edition.closes_at && edition.closes_precision
+    ? tentative
+      ? boundary(edition.closes_at, edition.closes_from, "month")
+      : `${dateLabel(`${day}T12:00:00Z`)}${edition.closes_precision === "minute" ? ` at ${deadlineTimeLabel(edition.closes_at, edition.closes_timezone ?? undefined)}` : ""}`
+    : null;
   const deadlineText = item.metadata?.deadline_rolling
-    ? "Deadline: rolling — apply early" : deadline && `Deadline ${deadline}`;
+    ? "Deadline: rolling — apply early" : deadline && `${tentative ? "Expected deadline" : "Deadline"} ${deadline}`;
   return [opening && `Opens ${opening}${openingEnd}`, deadlineText].filter(Boolean).join(" · ") ||
     "Timing depends on the individual vacancy, institution or lab.";
 }
@@ -321,7 +333,7 @@ export interface RegistrationEvent {
   kind: "opens" | "closes";
   from: string;
   to: string;
-  precision: "day" | "month";
+  precision: "minute" | "day" | "month";
   label: string;
 }
 
@@ -335,16 +347,18 @@ export function registrationEvents(item: CalendarItem): RegistrationEvent[] {
     { kind: "opens" as const, value: edition.opens_at, other: edition.opens_until, precision: edition.opens_precision },
     { kind: "closes" as const, value: edition.closes_at, other: edition.closes_from, precision: edition.closes_precision },
   ];
-  return boundaries.flatMap(({ kind, value, other, precision }) => {
-    if (!value || !precision || (kind === "closes" && item.metadata.deadline_rolling)) return [];
-    const day = itemDate(value);
-    const otherDay = precision === "month" && other ? itemDate(other) : day;
+  return boundaries.flatMap(({ kind, value, other, precision: storedPrecision }) => {
+    if (!value || !storedPrecision || (kind === "closes" && item.metadata.deadline_rolling)) return [];
+    const zone = kind === "closes" ? edition.closes_timezone ?? undefined : undefined;
+    const precision = storedPrecision === "unknown" ? "month" : storedPrecision;
+    const day = deadlineDate(value, zone);
+    const otherDay = precision === "month" && other ? deadlineDate(other, zone) : day;
     const from = kind === "closes" ? otherDay : day;
     const to = kind === "closes" ? day : otherDay;
     const suffix = precision === "month" && from.slice(0, 7) !== to.slice(0, 7) ? `–${shortDate(to, "month")}` : "";
     return [{
       item, kind, from, to, precision,
-      label: `${edition.basis === "tentative" ? "~" : ""}${shortDate(from, precision)}${suffix}`
+      label: `${edition.basis === "tentative" || kind === "closes" && precision === "month" ? "~" : ""}${shortDate(from, precision === "month" ? "month" : "day")}${suffix}${precision === "minute" ? ` at ${deadlineTimeLabel(value, zone)}` : ""}`
     }];
   });
 }
@@ -355,7 +369,8 @@ export function keyDatesText(item: CalendarItem, events = registrationEvents(ite
     return `${opening ? `Opens ${opening.label} · ` : ""}deadline rolling, apply early`;
   }
   if (!events.length) return "Registration dates vary by vacancy or programme";
-  return `${events.map((event) => `Registration ${event.kind} ${event.label}`).join(" · ")} · ${item.edition.basis}`;
+  return `${events.map((event) => event.kind === "closes" && event.precision === "month"
+    ? `Expected deadline ${event.label}` : `Registration ${event.kind} ${event.label}`).join(" · ")} · ${item.edition.basis}`;
 }
 
 export function monthsInRange(range: { from: string; to: string }): string[] {
@@ -409,8 +424,8 @@ export function collapseRecurrences(items: CalendarItem[], today: string): { dat
     }
     const ordered = [...occurrences].sort((left, right) => {
       if (left.is_open_now !== right.is_open_now) return left.is_open_now ? -1 : 1;
-      const leftDay = left.edition.closes_at ? itemDate(left.edition.closes_at) : "9999";
-      const rightDay = right.edition.closes_at ? itemDate(right.edition.closes_at) : "9999";
+      const leftDay = closingDay(left.edition) ?? "9999";
+      const rightDay = closingDay(right.edition) ?? "9999";
       if ((leftDay >= today) !== (rightDay >= today)) return leftDay >= today ? -1 : 1;
       return leftDay.localeCompare(rightDay);
     });
@@ -421,9 +436,12 @@ export function collapseRecurrences(items: CalendarItem[], today: string): { dat
   return { dated, recurring };
 }
 
-export function daysUntilDeadline(item: CalendarItem, today: string): number | null {
-  if (item.metadata.deadline_rolling || !item.edition.closes_at || item.edition.closes_precision !== "day") return null;
-  return Math.round((Date.parse(itemDate(item.edition.closes_at)) - Date.parse(today)) / 86_400_000);
+export function daysUntilDeadline(item: CalendarItem, today: string, now = new Date()): number | null {
+  const day = officialDeadline(item) && closingDay(item.edition);
+  if (!day) return null;
+  const zone = item.edition.closes_timezone;
+  const officialToday = zone && today === todayIST(now) ? deadlineDate(now, zone) : today;
+  return (Date.parse(day) - Date.parse(officialToday)) / 86_400_000;
 }
 
 export function isClosingSoon(item: CalendarItem, today: string): boolean {
@@ -432,11 +450,13 @@ export function isClosingSoon(item: CalendarItem, today: string): boolean {
 }
 
 export function selectOpenNow(items: CalendarItem[], today: string): CalendarItem[] {
-  const ordered = items.filter((item) => item.is_open_now && (daysUntilDeadline(item, today) ?? 0) >= 0)
+  const now = new Date();
+  const ordered = items.filter((item) => item.is_open_now && (daysUntilDeadline(item, today, now) ?? 0) >= 0)
     .sort((left, right) => {
-      const leftDeadline = !left.metadata.deadline_rolling && left.edition.closes_at ? Date.parse(left.edition.closes_at) : Infinity;
-      const rightDeadline = !right.metadata.deadline_rolling && right.edition.closes_at ? Date.parse(right.edition.closes_at) : Infinity;
-      return leftDeadline - rightDeadline || left.programme.name.localeCompare(right.programme.name);
+      const leftDeadline = officialDeadline(left);
+      const rightDeadline = officialDeadline(right);
+      return (leftDeadline ? Date.parse(leftDeadline) : Infinity) - (rightDeadline ? Date.parse(rightDeadline) : Infinity)
+        || left.programme.name.localeCompare(right.programme.name);
     });
   return ordered.filter((item, index) => ordered.findIndex((other) => other.programme.slug === item.programme.slug) === index);
 }
@@ -461,36 +481,55 @@ export function howToApply(item: CalendarItem, hasOfficialLink = Boolean(item.pr
 }
 
 export function officialDeadline(item: CalendarItem): string | null {
-  return item.edition.basis === "official" && item.edition.closes_precision === "day" && !item.metadata.deadline_rolling
+  return item.edition.basis === "official" && (item.edition.closes_precision === "day" || item.edition.closes_precision === "minute") && !item.metadata.deadline_rolling
     ? item.edition.closes_at : null;
+}
+
+export function calendarDeadlineEvent(item: CalendarItem, url: string): DeadlineEvent | null {
+  const { edition } = item;
+  if (item.metadata.deadline_rolling) return null;
+  const official = officialDeadline(item);
+  const deadline = official ?? edition.closes_from ?? edition.closes_at;
+  if (!deadline) return null;
+  return {
+    slug: item.id.replace(/:/g, "-"),
+    title: item.programme.name,
+    deadline,
+    url,
+    estimated: false,
+    precision: official ? edition.closes_precision ?? "day" : edition.closes_precision === "unknown" ? "unknown" : "month",
+    timezone: edition.closes_timezone,
+  };
 }
 
 export function monthPrecisionItems(items: CalendarItem[], month: string): CalendarItem[] {
   return items.filter((item) => {
-    const { opens_at, closes_at, opens_precision, closes_precision } = item.edition;
-    if (opens_precision !== "month" && closes_precision !== "month") return false;
-    const from = opens_at ? itemDate(opens_at).slice(0, 7) : closes_at ? itemDate(closes_at).slice(0, 7) : "9999";
-    const to = item.metadata.deadline_rolling ? "9999" : closes_at ? itemDate(closes_at).slice(0, 7) : item.edition.opens_until ? itemDate(item.edition.opens_until).slice(0, 7) : from;
+    const { opens_at, opens_precision, closes_precision } = item.edition;
+    if (opens_precision !== "month" && closes_precision !== "month" && closes_precision !== "unknown") return false;
+    const end = closingDay(item.edition)?.slice(0, 7);
+    const from = opens_at ? itemDate(opens_at).slice(0, 7) : end ?? "9999";
+    const to = item.metadata.deadline_rolling ? "9999" : end ?? (item.edition.opens_until ? itemDate(item.edition.opens_until).slice(0, 7) : from);
     return from <= month && to >= month;
   });
 }
 
 export function timelineWindow(item: CalendarItem, months: string[]): { start: number; end: number; rolling: boolean; deadline: number | null } | null {
   if (!months.length) return null;
-  const { opens_at, closes_at } = item.edition;
-  const startMonth = opens_at ? itemDate(opens_at).slice(0, 7) : !item.metadata.deadline_rolling && closes_at ? itemDate(closes_at).slice(0, 7) : null;
+  const { opens_at } = item.edition;
+  const closingMonth = closingDay(item.edition)?.slice(0, 7);
+  const startMonth = opens_at ? itemDate(opens_at).slice(0, 7) : !item.metadata.deadline_rolling ? closingMonth : null;
   if (!startMonth) return null;
   const rolling = item.metadata.deadline_rolling;
-  const endMonth = rolling ? months[months.length - 1] : closes_at ? itemDate(closes_at).slice(0, 7) : item.edition.opens_until ? itemDate(item.edition.opens_until).slice(0, 7) : startMonth;
+  const endMonth = rolling ? months[months.length - 1] : closingMonth ?? (item.edition.opens_until ? itemDate(item.edition.opens_until).slice(0, 7) : startMonth);
   if (startMonth > months[months.length - 1] || endMonth < months[0]) return null;
   const start = Math.max(0, months.findIndex((month) => month >= startMonth));
   const last = months.findLastIndex((month) => month <= endMonth);
   const deadline = officialDeadline(item);
-  return { start, end: Math.max(start, last), rolling, deadline: deadline ? months.indexOf(itemDate(deadline).slice(0, 7)) : null };
+  return { start, end: Math.max(start, last), rolling, deadline: deadline && closingMonth ? months.indexOf(closingMonth) : null };
 }
 
 export function eventsOnDay(items: CalendarItem[], day: string): RegistrationEvent[] {
-  return items.flatMap(registrationEvents).filter((event) => event.precision === "day" && event.from === day);
+  return items.flatMap(registrationEvents).filter((event) => event.precision !== "month" && event.from === day);
 }
 
 export async function fetchCalendar(query: CalendarQuery, options?: RequestInit, revalidateSeconds = 3600): Promise<CalendarResponse> {

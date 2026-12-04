@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from html import escape
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -217,12 +218,18 @@ def mark_programme_watch_updates_emailed(
 
 
 def programme_watch_copy(meta: dict) -> tuple[str, str]:
-    label = EVENT_LABELS.get(meta.get("event"), "Programme window updated")
+    event = meta.get("event")
+    label = EVENT_LABELS.get(event, "Programme window updated")
+    if event in {"deadline_set", "deadline_changed"}:
+        if meta.get("closes_precision") == "month":
+            label = "Expected deadline updated"
+        elif meta.get("closes_precision") == "unknown":
+            label = "Deadline timing unconfirmed"
     name = meta.get("programme_name") or "A programme you watch"
     return label, f"{name}: {label.lower()}. Check the official page for details."
 
 
-def _date_label(value: str | None, precision: str | None) -> str | None:
+def _date_label(value: str | None, precision: str | None, zone: str | None = None) -> str | None:
     if not value:
         return None
     if precision == "month":
@@ -231,6 +238,10 @@ def _date_label(value: str | None, precision: str | None) -> str | None:
     if precision == "day":
         parsed = date.fromisoformat(value)
         return f"{parsed.day} {parsed:%b %Y}"
+    if precision == "minute":
+        cutoff = datetime.fromisoformat(value).astimezone(ZoneInfo(zone or "UTC"))
+        abbreviation = "AoE" if zone == "Etc/GMT+12" else cutoff.tzname()
+        return f"{cutoff.day} {cutoff:%b %Y at %H:%M} {abbreviation}"
     return "Date not confirmed"
 
 
@@ -245,9 +256,12 @@ def render_programme_watch_updates(updates: list[ProgrammeWatchUpdate]) -> tuple
         _, message = programme_watch_copy(meta)
         dates = []
         for key, label in (("opens_at", "Opens"), ("closes_at", "Deadline")):
-            value = _date_label(meta.get(key), meta.get(key.replace("_at", "_precision")))
+            precision = meta.get(key.replace("_at", "_precision"))
+            value = _date_label(meta.get(key), precision, meta.get(key.replace("_at", "_timezone")))
             if value:
-                dates.append(f"{label}: {value}")
+                dates.append(
+                    f"{'Expected deadline' if key == 'closes_at' and precision == 'month' else label}: {value}"
+                )
         if meta.get("event") == "deadline_changed" and meta.get("closes_at") is None:
             dates.append("Deadline: Not announced")
         dates_text = " · ".join(dates)

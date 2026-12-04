@@ -6,7 +6,7 @@ The job flags records for human review. It never promotes an edition to open.
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -14,6 +14,7 @@ from time import monotonic
 from time import sleep
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
+from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
@@ -21,6 +22,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from core import models
+from core.hiring_calendar import CALENDAR_DAY_RE, IST, ParsedDate, parse_calendar_date
 from crawlers.common import USER_AGENT
 from pipeline.liveness import (
     DEFAULT_CONCURRENCY,
@@ -140,63 +142,56 @@ class CalendarPageFetcher:
         return "inconclusive", None
 
 
-def extract_official_calendar_dates(
+def extract_official_calendar_boundaries(
     html: str, *, cycle_year: int, cycle_start: datetime
-) -> dict[str, datetime]:
-    """Require date + application wording in one small block and cycle evidence.
-
-    Multiple candidate dates for one boundary are ambiguous and stay untouched.
-    Month-only dates, relative dates and pages from another edition never qualify.
-    """
-    from core.hiring_calendar import IST, at_day, parse_calendar_date
-
+) -> dict[str, ParsedDate]:
+    """Require unambiguous date, application wording and cycle evidence in one block."""
     soup = BeautifulSoup(html, "html.parser")
     for element in soup(["script", "style", "nav", "footer", "header"]):
         element.decompose()
-    month_pattern = "|".join(_MONTH_ALIASES)
-    date_pattern = (
-        rf"(?:\d{{1,2}}\s+(?:{month_pattern})\s+\d{{4}}|"
-        rf"(?:{month_pattern})\s+\d{{1,2}}(?:,)?\s+\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}})"
-    )
     pattern = re.compile(
         r"\b(?P<word>last date|deadline|apply by|applications?\s+(?:open|opens|close|closes)|registration\s+closes)"
-        r"\b\s*(?:for applications?\s*)?(?:on|is|by|:|-)?\s*(?P<date>" + date_pattern + r")\b",
+        r"\b\s*(?:for applications?\s*)?(?:on|is|by|:|-)?\s*(?P<date>"
+        + CALENDAR_DAY_RE.pattern
+        + r")",
         re.I,
     )
-    candidates: dict[str, set[datetime]] = {"opens_at": set(), "closes_at": set()}
-    blocks = soup.find_all(["p", "li", "tr", "dd", "h1", "h2", "h3"])
-    if not blocks:
-        blocks = [soup]
+    candidates: dict[str, dict[tuple, ParsedDate]] = {"opens_at": {}, "closes_at": {}}
+    blocks = soup.find_all(["p", "li", "tr", "dd", "h1", "h2", "h3"]) or [soup]
     for block in blocks:
         text = block.get_text(" ", strip=True)
         if len(text) > 1200 or not re.search(rf"\b{cycle_year}\b", text):
             continue
         for match in pattern.finditer(text):
-            field_name = (
-                "opens_at" if re.search(r"\bopens?\b", match["word"], re.I) else "closes_at"
-            )
-            raw = match["date"]
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
-                try:
-                    value = at_day(
-                        datetime.fromisoformat(raw).date(), end=field_name == "closes_at"
-                    )
-                except ValueError:
-                    continue
-            else:
-                raw = re.sub(
-                    rf"^({month_pattern})\s+(\d{{1,2}}),?\s+(\d{{4}})$",
-                    r"\2 \1 \3",
-                    raw,
-                    flags=re.I,
-                )
-                parsed = parse_calendar_date(raw)
-                value = parsed.start if field_name == "opens_at" else parsed.end
-            if value is not None and cycle_start <= value <= datetime(
-                cycle_year, 12, 31, 23, 59, 59, 999999, tzinfo=IST
-            ):
-                candidates[field_name].add(value)
-    return {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1}
+            if re.search(
+                r"\b(?:expected|tentative)\b\s*$", text[: match.start()], re.I
+            ) or re.match(r"\s*,?\s*\(?\s*(?:expected|tentative)\b", text[match.end() :], re.I):
+                continue
+            field = "opens_at" if re.search(r"\bopens?\b", match["word"], re.I) else "closes_at"
+            parsed = parse_calendar_date(match["date"])
+            value = parsed.start if field == "opens_at" else parsed.end
+            if value is None or parsed.precision not in {"day", "minute"}:
+                continue
+            local_day = value.astimezone(
+                ZoneInfo(parsed.timezone) if parsed.timezone else IST
+            ).date()
+            if cycle_start.astimezone(IST).date() <= local_day <= date(cycle_year, 12, 31):
+                key = (value.astimezone(UTC), parsed.precision, parsed.timezone)
+                candidates[field].setdefault(key, parsed)
+    return {
+        key: next(iter(values.values())) for key, values in candidates.items() if len(values) == 1
+    }
+
+
+def extract_official_calendar_dates(
+    html: str, *, cycle_year: int, cycle_start: datetime
+) -> dict[str, datetime]:
+    return {
+        field: parsed.start if field == "opens_at" else parsed.end
+        for field, parsed in extract_official_calendar_boundaries(
+            html, cycle_year=cycle_year, cycle_start=cycle_start
+        ).items()
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +454,8 @@ def _select_overdue_close_items(
             models.Programme.is_active.is_(True),
             models.ProgrammeEdition.status.in_(("open", "announced")),
             models.ProgrammeEdition.closes_at.is_not(None),
+            models.ProgrammeEdition.closes_precision.is_distinct_from("month"),
+            models.ProgrammeEdition.closes_precision.is_distinct_from("unknown"),
             models.ProgrammeEdition.closes_at < now,
         )
         .order_by(
@@ -486,6 +483,8 @@ def _close_overdue_editions(session: Session, *, edition_ids: list[int], now: da
             models.ProgrammeEdition.id.in_(edition_ids),
             models.ProgrammeEdition.status.in_(("open", "announced")),
             models.ProgrammeEdition.closes_at.is_not(None),
+            models.ProgrammeEdition.closes_precision.is_distinct_from("month"),
+            models.ProgrammeEdition.closes_precision.is_distinct_from("unknown"),
             models.ProgrammeEdition.closes_at < now,
         )
         .values(status="closed", verified_at=now)

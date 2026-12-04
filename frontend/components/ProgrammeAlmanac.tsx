@@ -1,7 +1,8 @@
 import { TrendingUp } from "lucide-react";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
 import CompanyFavicon from "@/components/CompanyFavicon";
-import { programmePath } from "@/lib/programmes";
+import { programmeClosingPrecision, programmePath } from "@/lib/programmes";
+import { deadlineDate, deadlineTimeLabel } from "@/lib/calendar";
 import { programmeWindow } from "@/lib/programmeWindow";
 import type { ProgrammeListItem } from "@/lib/types";
 
@@ -18,9 +19,14 @@ function confirmedDateRange(programme: ProgrammeListItem): string {
   const edition = programme.current_edition;
   if (!edition?.opens_at) return "";
   const opens = CONFIRMED_DATE.format(new Date(edition.opens_at));
-  return edition.closes_at
-    ? `${opens} to ${CONFIRMED_DATE.format(new Date(edition.closes_at))}`
-    : `${opens}; closing date not announced`;
+  const precision = programmeClosingPrecision(edition);
+  if (!edition.closes_at || (precision !== "day" && precision !== "minute")) {
+    return `${opens} · Check the official page for the cutoff`;
+  }
+  const zone = edition.closes_timezone ?? undefined;
+  const closes = CONFIRMED_DATE.format(new Date(deadlineDate(edition.closes_at, zone)));
+  const time = precision === "minute" ? ` at ${deadlineTimeLabel(edition.closes_at, zone)}` : "";
+  return `${opens} to ${closes}${time}`;
 }
 
 export default function ProgrammeAlmanac({ programmes }: { programmes: ProgrammeListItem[] }) {
