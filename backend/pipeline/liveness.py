@@ -1,8 +1,8 @@
 """Bounded destination checks, verification refresh and recent-closure rescue.
 
 The scheduled worker uses source cadence, including dated and rolling feeds.
-Legacy callers keep the undated-only queue. Only 404/410 and the existing
-Greenhouse soft-404 rule close rows; unknown checks never reset verification.
+Legacy callers keep the undated-only queue. HTTP 404/410 and explicit
+Greenhouse or Jobicy removal pages close rows.
 """
 
 from collections import Counter, defaultdict, deque
@@ -120,11 +120,13 @@ Check = tuple[LivenessCandidate, CheckStatus, dict | None]
 class LivenessSourceCounts:
     scanned: int = 0
     closed: int = 0
+    not_applied: int = 0
     alive: int = 0
     inconclusive: int = 0
     reopened: int = 0
     skipped: int = 0
     reasons: Counter[str] = field(default_factory=Counter)
+    not_applied_reasons: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass
@@ -843,6 +845,34 @@ def _mark_closed(
     return int(result.rowcount or 0)
 
 
+def _closure_rejection_reasons(
+    session: Session, expected_urls: dict[int, str], detected_at: datetime
+) -> dict[int, str]:
+    if not expected_urls:
+        return {}
+    opportunity = models.Opportunity
+    reason = case(
+        (opportunity.status != "active", "inactive"),
+        (opportunity.closed_at.is_not(None), "already_closed"),
+        (without_safety_flag().is_not(True), "safety_flag"),
+        (without_manual_override().is_not(True), "manual_override"),
+        (
+            tuple_(opportunity.id, opportunity.apply_url).not_in(list(expected_urls.items())),
+            "url_changed",
+        ),
+        (opportunity.last_seen_at > detected_at, "seen_after_scan"),
+        else_="guard_no_match",
+    )
+    reasons = dict(
+        session.execute(
+            select(opportunity.id, reason).where(opportunity.id.in_(expected_urls))
+        ).all()
+    )
+    return {
+        opportunity_id: reasons.get(opportunity_id, "missing") for opportunity_id in expected_urls
+    }
+
+
 def _stamp_checked(session: Session, opportunity_ids: list[int], detected_at: datetime) -> None:
     # JSONB merge preserves summary_source and other metadata. Neither meta nor
     # closed_at changes text columns guarded by migration e5a9c2f1b6d3, so the
@@ -1056,6 +1086,7 @@ def check_listing_liveness(
                 if status != "skipped" and observation is not None
             }
             gone_ids = [candidate.id for candidate, status in checks if status == "closed"]
+            rejected_closures: dict[int, str] = {}
             if apply and checks:
                 closed_ids: set[int] = set()
                 reopened_ids: set[int] = set()
@@ -1069,12 +1100,18 @@ def check_listing_liveness(
                     rescue=rescue,
                     confirmed_ids=reopened_ids,
                 )
+                expected_urls = {c.id: c.apply_url for c, status in checks if status == "closed"}
                 _mark_closed(
                     session,
                     opportunity_ids=gone_ids,
                     detected_at=detected_at,
-                    expected_urls={c.id: c.apply_url for c, status in checks if status == "closed"},
+                    expected_urls=expected_urls,
                     confirmed_ids=closed_ids,
+                )
+                rejected_closures = _closure_rejection_reasons(
+                    session,
+                    {key: url for key, url in expected_urls.items() if key not in closed_ids},
+                    detected_at,
                 )
                 if commit_each_batch:
                     session.commit()
@@ -1092,19 +1129,24 @@ def check_listing_liveness(
             for candidate, status, observation in batch:
                 source = candidate.source if candidate.source in SOURCE_CADENCE else "other"
                 counts = result.by_source[source]
-                reason = _inconclusive_reason(observation) if status == "inconclusive" else None
                 for total in (result, counts):
                     if status == "skipped":
                         total.skipped += 1
                         total.reasons[observation["failure_reason"]] += 1
                         continue
                     total.scanned += 1
-                    total.closed += candidate.id in closed_ids
                     total.reopened += candidate.id in reopened_ids
-                    total.alive += status == "alive"
-                    if reason is not None:
+                    if status == "alive":
+                        total.alive += 1
+                    elif status == "closed":
+                        if candidate.id in closed_ids:
+                            total.closed += 1
+                        else:
+                            total.not_applied += 1
+                            total.not_applied_reasons[rejected_closures[candidate.id]] += 1
+                    else:
                         total.inconclusive += 1
-                        total.reasons[reason] += 1
+                        total.reasons[_inconclusive_reason(observation)] += 1
 
     for counts in sweep_counts.values():
         result.workday_list.update(counts)

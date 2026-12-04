@@ -273,6 +273,33 @@ def test_shared_cluster_backoff_keeps_other_work_running(signal, monkeypatch, mo
     )
 
 
+def test_every_scanned_verdict_is_counted_per_source(monkeypatch):
+    candidates = [
+        liveness.LivenessCandidate(index, f"https://example.com/{index}", source="jobicy")
+        for index in range(4)
+    ]
+    verdicts = dict(
+        zip((row.apply_url for row in candidates), ("alive", "closed", "closed", "inconclusive"))
+    )
+    monkeypatch.setattr(liveness, "_select_candidates", lambda *a, **k: candidates)
+    monkeypatch.setattr(liveness, "_stamp_checked", lambda *a: None)
+    monkeypatch.setattr(liveness, "_store_observations", lambda *a: None)
+    monkeypatch.setattr(liveness, "_reopen_verified", lambda *a, **k: None)
+    monkeypatch.setattr(liveness, "_mark_closed", lambda *a, **k: k["confirmed_ids"].add(1))
+    monkeypatch.setattr(liveness, "_closure_rejection_reasons", lambda *a: {2: "url_changed"})
+    result = liveness.check_listing_liveness(
+        None, apply=True, checker=verdicts.__getitem__, commit_each_batch=False
+    )
+    for counts in (result, result.by_source["jobicy"]):
+        assert counts.alive == counts.closed == counts.not_applied == counts.inconclusive == 1
+        assert (
+            counts.scanned
+            == counts.alive + counts.closed + counts.not_applied + counts.inconclusive
+        )
+        assert counts.reasons == {"other": 1}
+        assert counts.not_applied_reasons == {"url_changed": 1}
+
+
 @pytest.mark.parametrize("apply", [True, False])
 def test_source_totals_and_all_reason_buckets_in_cli(
     engine,
@@ -365,21 +392,27 @@ def test_source_totals_and_all_reason_buckets_in_cli(
             assert [(row.meta, row.destination_facts, row.closed_at) for row in rows] == before
             assert not notified
 
-    assert lines[:7] == [
+    assert lines[:8] == [
         f"mode: {'apply' if apply else 'dry-run'}",
         "listings scanned: 13",
         f"listings closed: {1 if apply else 2}",
         "listings alive: 2",
         f"listings reopened: {int(apply)}",
         "listings inconclusive: 9",
+        f"closed verdicts not applied: {int(apply)}",
         "time budget exhausted: no",
     ]
     assert (
         f"LIVENESS SOURCE amazon: scanned=2 alive=1 closed={int(not apply)} "
-        f"reopened={int(apply)} inconclusive=0"
+        f"reopened={int(apply)} inconclusive=0 not_applied={int(apply)}"
     ) in lines
-    assert "LIVENESS SOURCE workday: scanned=10 alive=0 closed=1 reopened=0 inconclusive=9" in lines
-    assert "LIVENESS SOURCE other: scanned=1 alive=1 closed=0 reopened=0 inconclusive=0" in lines
+    assert ("LIVENESS CLOSED NOT APPLIED amazon: seen_after_scan=1" in lines) is apply
+    assert (
+        "LIVENESS SOURCE workday: scanned=10 alive=0 closed=1 reopened=0 inconclusive=9 not_applied=0"
+    ) in lines
+    assert (
+        "LIVENESS SOURCE other: scanned=1 alive=1 closed=0 reopened=0 inconclusive=0 not_applied=0"
+    ) in lines
     assert (
         "LIVENESS INCONCLUSIVE workday: timeout=1 403=1 429=1 5xx=1 other_4xx=1 "
         "parse_or_shape=1 redirect=1 lock_or_budget=1 other=1"

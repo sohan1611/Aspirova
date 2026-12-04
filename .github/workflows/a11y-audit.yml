@@ -1,0 +1,49 @@
+name: Public accessibility audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * 1"
+  pull_request:
+    paths:
+      - "smoke/a11y/**"
+      - ".github/workflows/a11y-audit.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-a11y-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: smoke
+    env:
+      SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install smoke dependencies
+        run: uv sync
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+      - name: Install axe-core
+        run: npm install --no-save --prefix "$RUNNER_TEMP/axe" axe-core@4.10.3
+      - name: Audit public pages
+        run: AXE_PATH="$RUNNER_TEMP/axe/node_modules/axe-core/axe.min.js" uv run python -m a11y.audit
+      - name: Upload accessibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-report
+          path: smoke/artifacts/a11y-report.json
+          if-no-files-found: warn

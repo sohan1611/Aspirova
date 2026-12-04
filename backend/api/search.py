@@ -12,8 +12,10 @@ materialise every match before returning the requested page, and it directly
 distinguishes true zero-match queries from out-of-range pages.
 """
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
@@ -45,6 +47,17 @@ from core import models
 router = APIRouter()
 
 TRIGRAM_FALLBACK_THRESHOLD = 0.3
+CATEGORY_INTENT = {
+    "hackathon": ("hackathon",),
+    "competition": ("competition", "hackathon"),
+    "contest": ("competition", "hackathon"),
+    "challenge": ("competition", "hackathon"),
+    "scholarship": ("scholarship",),
+    "fellowship": ("scholarship",),
+    "internship": ("internship",),
+    "intern": ("internship",),
+    "job": ("job",),
+}
 
 
 def _count_matches(db: Session, base_filters: list, search_predicate) -> int:
@@ -59,10 +72,27 @@ def _count_matches(db: Session, base_filters: list, search_predicate) -> int:
     )
 
 
-def _search_ordering(sort: str, relevance, student_first: bool = False) -> list:
+def _match_strength(q: str):
+    categories = {
+        category
+        for token in re.findall(r"[^\W_]+", q.lower())
+        for category in CATEGORY_INTENT.get(token.removesuffix("s"), ())
+    }
+    # The search vector gives title and company weight A. plainto_tsquery uses
+    # the same English normalization as search and requires every surviving term.
+    title_company = func.ts_filter(
+        models.Opportunity.search_tsv, literal_column("'{A}'::\"char\"[]")
+    )
+    all_terms_match = title_company.op("@@")(func.plainto_tsquery("english", q))
+    strong = or_(models.Opportunity.category.in_(sorted(categories)), all_terms_match)
+    return case((strong, 0), else_=1)
+
+
+def _search_ordering(sort: str, relevance, student_first: bool = False, *, q: str = "") -> list:
     if sort == "student" and student_first:
         return [
             case((listing_closed(), 1), else_=0).asc(),
+            *([_match_strength(q).asc()] if q else []),
             student_rank_expression().asc(),
             relevance.desc(),
             models.Opportunity.id.desc(),
@@ -284,7 +314,7 @@ def search_opportunities(
         select(models.Opportunity)
         .options(*opportunity_list_load_options())
         .where(*base_filters, predicate)
-        .order_by(*_search_ordering(sort, relevance, student_first))
+        .order_by(*_search_ordering(sort, relevance, student_first, q=q))
         .offset(offset)
         .limit(limit)
     )

@@ -39,7 +39,15 @@ _PAID = re.compile(
     r"\bpaid\s+internship\b",
     re.I,
 )
-_CURRENCY = r"(?:CA\$|C\$|A\$|S\$|INR|USD|CAD|AUD|SGD|GBP|EUR|₹|\$|£|€)"
+_FOREIGN_CODE = (
+    r"(?<![A-Z])(?:MXN|BRL|COP|ARS|CLP|PEN|JPY|CNY|RMB|HKD|NZD|TWD|KRW|PHP|IDR|MYR|"
+    r"THB|VND|ZAR|NGN|KES|EGP|AED|SAR|QAR|ILS|TRY|PLN|CZK|HUF|RON|SEK|NOK|DKK|CHF)(?![A-Z])"
+)
+_FOREIGN_SYMBOL = r"(?:(?<![A-Z])(?:MX|NZ|HK|NT|R|COL)\$|[¥₱₩฿₫₪₺₽₦])"
+_FOREIGN_CURRENCY = rf"(?:{_FOREIGN_CODE}|{_FOREIGN_SYMBOL})"
+_FOREIGN_CURRENCY_TOKEN = re.compile(_FOREIGN_CURRENCY, re.I)
+_CURRENCY = rf"(?:{_FOREIGN_CURRENCY}|CA\$|C\$|A\$|S\$|INR|USD|CAD|AUD|SGD|GBP|EUR|₹|\$|£|€)"
+_AMOUNT_SUFFIX = rf"(?:\s*{_CURRENCY})?(?:\s*{_FOREIGN_CODE})?"
 _NUMBER = r"\d+(?:[,.]\d+)*"
 _DOT_THOUSANDS = re.compile(r"\d{1,3}(?:\.\d{3})+")
 _VALID_NUMBER = re.compile(r"(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+)")
@@ -50,10 +58,10 @@ _PERIOD_TOKEN = r"(?:/\s*(?:month|hour|hr|yr|year|week|wk|day))"
 _AMOUNTS = re.compile(
     rf"(?<![\w,.])(?P<currency>(?:{_CURRENCY}\s*){{1,2}})?\s*"
     rf"(?P<low>{_NUMBER})(?:\s*(?P<low_scale>{_SCALE})\b)?"
-    rf"(?:\s*{_CURRENCY})?(?:\s*{_PERIOD_TOKEN})?"
+    rf"{_AMOUNT_SUFFIX}(?:\s*{_PERIOD_TOKEN})?"
     rf"(?:\s*(?:[–—-]|\bto\b|\band\b)\s*(?:{_CURRENCY}\s*){{0,2}}"
     rf"(?P<high>{_NUMBER})(?:\s*(?P<high_scale>{_SCALE})\b)?"
-    rf"(?:\s*{_CURRENCY})?(?:\s*{_PERIOD_TOKEN})?)?",
+    rf"{_AMOUNT_SUFFIX}(?:\s*{_PERIOD_TOKEN})?)?",
     re.I,
 )
 _MONTH = re.compile(r"/\s*-?\s*month|per\s+month|monthly", re.I)
@@ -115,6 +123,8 @@ def _number(value: str, scale: str | None, currency: str) -> float | None:
 def _currency(
     text: str, before: str, pay_word: re.Match | None, country: str | None, stipend: bool
 ) -> str | None:
+    if _FOREIGN_CURRENCY_TOKEN.search(text):
+        return None
     codes = _CURRENCY_CODE.findall(text)
     if codes:
         return codes[-1].upper()
@@ -134,6 +144,15 @@ def _currency(
             return "CAD"
         return "USD"
     return "INR" if stipend and country == "IN" else None
+
+
+def has_foreign_currency_amount(text: str) -> bool:
+    """Whether a recognized unsupported currency is attached to an amount."""
+    return any(
+        _FOREIGN_CURRENCY_TOKEN.search(amount.group())
+        for sentence in _SENTENCES.split(text)
+        for amount in _AMOUNTS.finditer(sentence)
+    )
 
 
 def _period(

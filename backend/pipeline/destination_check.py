@@ -39,6 +39,12 @@ _EXPIRED_POSTING = re.compile(
     r")\b",
     re.I,
 )
+_JOBICY_LISTING = re.compile(r"/jobs/\d+(?:-[^/]+)?/?")
+_NON_VISIBLE_HTML = re.compile(r"<(script|style|template)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+_JOBICY_EXPIRED = re.compile(
+    r"\b(?:this |the )?job(?: posting| listing)? (?:has expired|(?:is )?expired|"
+    r"(?:is )?no longer available)\b"
+)
 
 
 class CheckBudgetExceeded(Exception):
@@ -67,6 +73,10 @@ def is_login(url: str, body: str = "") -> bool:
         and re.search(r"\b(?:sign[- ]?in|log[- ]?in|login)\b", form, re.I)
         for form in re.findall(r"<form\b[^>]*>.*?</form\s*>", body, re.I | re.S)
     )
+
+
+def _body_words(body: str) -> str:
+    return " ".join(re.findall(r"\w+", unescape(re.sub(r"<[^>]+>", " ", body)).casefold()))
 
 
 def observation_liveness(observation: dict) -> str:
@@ -149,13 +159,15 @@ def inspect_destination(
                 # A streaming cap prevents giant/dripping parked pages occupying a worker.
                 with client.stream("GET", current, follow_redirects=False) as response:
                     data = bytearray()
-                    for chunk in response.iter_bytes(chunk_size=4096):
-                        data.extend(chunk[: MAX_BODY_BYTES - len(data)])
-                        if (
-                            len(data) >= MAX_BODY_BYTES
-                            or monotonic() - started >= MAX_CHECK_SECONDS
-                        ):
-                            break
+                    # A terminal status is enough even if its error body stalls.
+                    if response.status_code not in {404, 410}:
+                        for chunk in response.iter_bytes(chunk_size=4096):
+                            data.extend(chunk[: MAX_BODY_BYTES - len(data)])
+                            if (
+                                len(data) >= MAX_BODY_BYTES
+                                or monotonic() - started >= MAX_CHECK_SECONDS
+                            ):
+                                break
                     body = data.decode("utf-8", errors="replace")
             code = response.status_code
             result["http_status"] = code
@@ -263,6 +275,14 @@ def inspect_destination(
                     "job-boards.eu.greenhouse.io",
                 } and ("true" in parse_qs(parts.query).get("error", [])):
                     result.update(status="gone")
+                elif (
+                    host in {"jobicy.com", "www.jobicy.com"}
+                    and urlsplit(url).hostname in {"jobicy.com", "www.jobicy.com"}
+                    and _JOBICY_LISTING.fullmatch(parts.path)
+                    and parts.path.rstrip("/") == urlsplit(url).path.rstrip("/")
+                    and _JOBICY_EXPIRED.search(_body_words(_NON_VISIBLE_HTML.sub(" ", body)))
+                ):
+                    result.update(status="gone", warnings=["expired_copy"])
                 else:
                     if valid_response is not None and not valid_response(response):
                         result["failure_reason"] = "parse_or_shape"
@@ -282,9 +302,7 @@ def inspect_destination(
                             "with",
                         }
                         title_text = " ".join(re.findall(r"\w+", expected_title.casefold()))
-                        body_text = " ".join(
-                            re.findall(r"\w+", unescape(re.sub(r"<[^>]+>", " ", body)).casefold())
-                        )
+                        body_text = _body_words(body)
                         if _EXPIRED_POSTING.search(body_text):
                             result.update(status="unknown", warnings=["expired_copy"])
                             return result

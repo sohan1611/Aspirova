@@ -75,17 +75,24 @@ def main() -> None:
     print(f"listings alive: {result.alive}", flush=True)
     print(f"listings reopened: {result.reopened}", flush=True)
     print(f"listings inconclusive: {result.inconclusive}", flush=True)
+    print(f"closed verdicts not applied: {result.not_applied}", flush=True)
     print(f"time budget exhausted: {'yes' if result.timed_out else 'no'}", flush=True)
     if not args.apply:
         print("dry-run only; no rows updated", flush=True)
     for source, counts in sorted(result.by_source.items()):
         print(
             f"LIVENESS SOURCE {source}: scanned={counts.scanned} alive={counts.alive} "
-            f"closed={counts.closed} reopened={counts.reopened} inconclusive={counts.inconclusive}",
+            f"closed={counts.closed} reopened={counts.reopened} inconclusive={counts.inconclusive} "
+            f"not_applied={counts.not_applied}",
             flush=True,
         )
         reasons = " ".join(f"{reason}={counts.reasons[reason]}" for reason in INCONCLUSIVE_REASONS)
         print(f"LIVENESS INCONCLUSIVE {source}: {reasons}", flush=True)
+        if counts.not_applied:
+            rejections = " ".join(
+                f"{reason}={count}" for reason, count in sorted(counts.not_applied_reasons.items())
+            )
+            print(f"LIVENESS CLOSED NOT APPLIED {source}: {rejections}", flush=True)
         if counts.skipped:
             skips = " ".join(f"{reason}={counts.reasons[reason]}" for reason in SKIP_REASONS)
             print(f"LIVENESS SKIPPED {source}: total={counts.skipped} {skips}", flush=True)

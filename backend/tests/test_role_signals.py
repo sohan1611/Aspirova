@@ -5,7 +5,57 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.role_signals import _compensation, merge_role_signals, role_signals
+from pipeline.role_signals import (
+    _compensation,
+    has_foreign_currency_amount,
+    merge_role_signals,
+    role_signals,
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The typical base salary range for this position is $912,000 - $1,254,000 MXN annually.",
+        "Salary $50,000 NZD per year",
+        "Salary R$ 5.000 por mês",
+        "Salary MXN $912,000",
+        "Salary HKD 30,000",
+        "Salary USD $120,000 MXN",
+        "Salary $120,000 USD MXN",
+        "Salary $80,000 - MX$90,000",
+    ],
+)
+def test_unsupported_currency_amounts_are_skipped(text):
+    assert has_foreign_currency_amount(text)
+    assert "compensation" not in role_signals("Engineer", text, "job", None)
+
+
+@pytest.mark.parametrize("prefix", ["MX$", "NZ$", "HK$", "NT$", "R$", "COL$"])
+def test_unsupported_dollar_prefixes_are_skipped(prefix):
+    text = f"Salary {prefix}90,000 per year"
+    assert has_foreign_currency_amount(text)
+    assert _compensation(text, "job", None) is None
+
+
+@pytest.mark.parametrize(
+    "text,amount,currency,period",
+    [
+        ("Salary $120,000 USD", 120000, "USD", "year"),
+        ("Salary CAD 80,000", 80000, "CAD", "year"),
+        ("Salary ₹25,000/month", 25000, "INR", "month"),
+        ("Salary C$90,000", 90000, "CAD", "year"),
+        ("Salary $50,000 NZD or $30,000 USD", 30000, "USD", "year"),
+    ],
+)
+def test_supported_currency_amounts_still_parse(text, amount, currency, period):
+    assert _compensation(text, "job", None) == {
+        "min": amount,
+        "max": amount,
+        "currency": currency,
+        "period": period,
+        "source": "text",
+    }
 
 
 @pytest.mark.parametrize(
