@@ -88,6 +88,7 @@ def test_real_facts_skills_and_both_link_destinations():
     assert subject == "New at Google: Software Engineer Intern"
     for value in (
         "Hi Priya,",
+        "We found a role at Google that matches what you asked us to watch for.",
         "Following for Software and Data",
         "Bengaluru · Remote",
         "Unpaid",

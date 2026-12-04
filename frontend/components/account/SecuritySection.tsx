@@ -84,7 +84,7 @@ export default function SecuritySection({
       const { error } = await supabase.auth.signOut({ scope: "local" });
       signedOut = !error;
     } catch { /* The identity may already be gone. Clear local data anyway. */ }
-    clearDeletedAccountStorage();
+    clearDeletedAccountStorage(user?.id);
     if (!signedOut) {
       // A full navigation also discards the client's in-memory session when
       // revocation was unreachable. The destination displays the success toast.

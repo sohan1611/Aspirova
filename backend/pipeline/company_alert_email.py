@@ -178,7 +178,7 @@ def render_company_alert(
     if count == 1:
         singular = "role" if noun == "roles" else "opportunity"
         intro = (
-            f"{greeting} {company_name} just posted a {singular} that matches "
+            f"{greeting} We found a {singular} at {company_name} that matches "
             "what you asked us to watch for."
         )
     else:

@@ -17,10 +17,16 @@ import { pingOpportunityAction } from "@/lib/api";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { isAuthPending } from "@/lib/authPending";
 import { isAppliedStage } from "@/lib/actionCenter";
+import {
+  clearPendingApply,
+  DAY_MS,
+  getPendingApply,
+  PENDING_APPLY_KEY,
+  recordPendingApply,
+} from "@/lib/pendingApply";
 import { useSessionState } from "@/lib/useSession";
 
-const PENDING_APPLY_KEY = "aspirova:pending-apply";
-const DAY_MS = 24 * 60 * 60 * 1000;
+const PROMPT_DELAY_MS = 10_000;
 
 interface ApplyLinkProps {
   slug: string;
@@ -33,49 +39,49 @@ interface ApplyLinkProps {
 
 export default function ApplyLink({ slug, href, children, size, variant, className }: ApplyLinkProps) {
   const { session, resolved } = useSessionState();
+  const userId = session?.user.id;
   const { ready, statusesReady, status, markApplied } = useBookmarks();
   const [open, setOpen] = useState(false);
-  const [promptSlug, setPromptSlug] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<{ userId: string; slug: string } | null>(null);
+  const [applyCount, setApplyCount] = useState(0);
   const [saving, setSaving] = useState(false);
   const bookmarkStatus = status(slug);
   const progressed = isAppliedStage(bookmarkStatus);
 
   useEffect(() => {
+    if (!userId) return;
+    const currentUserId = userId;
     let timer: ReturnType<typeof setTimeout>;
     function checkPendingApply() {
       clearTimeout(timer);
-      if (!session || document.visibilityState !== "visible") return;
-      try {
-        const entry = JSON.parse(localStorage.getItem(PENDING_APPLY_KEY) ?? "null");
-        const age = typeof entry?.at === "number" ? Date.now() - entry.at : NaN;
-        const matches = entry?.slug === slug && Number.isFinite(age);
-        setPromptSlug(matches && age >= 10_000 && age <= DAY_MS ? slug : null);
-        if (matches && age >= 0 && age < 10_000) {
-          timer = setTimeout(checkPendingApply, 10_000 - age);
-        } else if (matches && age >= 10_000 && age <= DAY_MS) {
-          timer = setTimeout(checkPendingApply, DAY_MS - age + 1);
-        }
-        if (entry?.slug === slug && age > DAY_MS) localStorage.removeItem(PENDING_APPLY_KEY);
-      } catch {
-        setPromptSlug(null);
+      if (document.visibilityState !== "visible") return;
+      const at = getPendingApply(currentUserId, slug);
+      const age = at === undefined ? Infinity : Date.now() - at;
+      const showPrompt = age >= PROMPT_DELAY_MS && age <= DAY_MS;
+      setPrompt(showPrompt ? { userId: currentUserId, slug } : null);
+      if (age < PROMPT_DELAY_MS) {
+        timer = setTimeout(checkPendingApply, PROMPT_DELAY_MS - age);
+      } else if (showPrompt) {
+        timer = setTimeout(checkPendingApply, DAY_MS - age + 1);
       }
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key === PENDING_APPLY_KEY || event.key === null) checkPendingApply();
     }
     timer = setTimeout(checkPendingApply, 0);
     document.addEventListener("visibilitychange", checkPendingApply);
+    window.addEventListener("storage", onStorage);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", checkPendingApply);
+      window.removeEventListener("storage", onStorage);
     };
-  }, [session, slug]);
+  }, [userId, slug, applyCount]);
 
-  function clearPendingApply() {
-    try {
-      const entry = JSON.parse(localStorage.getItem(PENDING_APPLY_KEY) ?? "null");
-      if (entry?.slug === slug) localStorage.removeItem(PENDING_APPLY_KEY);
-    } catch {
-      // Storage can be unavailable in private browsing.
-    }
-    setPromptSlug(null);
+  function dismissPrompt() {
+    if (!userId) return;
+    clearPendingApply(userId, slug);
+    setPrompt((current) => current?.userId === userId && current.slug === slug ? null : current);
   }
 
   function shouldGate() {
@@ -87,13 +93,10 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
 
   function recordApply() {
     void pingOpportunityAction(slug, "apply");
-    if (!session) return;
-    setPromptSlug(null);
-    try {
-      localStorage.setItem(PENDING_APPLY_KEY, JSON.stringify({ slug, at: Date.now() }));
-    } catch {
-      // Applying still works when storage is unavailable.
-    }
+    if (!userId) return;
+    recordPendingApply(userId, slug);
+    setPrompt(null);
+    setApplyCount((count) => count + 1);
   }
 
   function handleClick(event: React.MouseEvent<HTMLAnchorElement>) {
@@ -107,11 +110,11 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
   }
 
   async function confirmApplied() {
-    if (saving || !ready || progressed) return;
+    if (!userId || saving || !ready || progressed) return;
     setSaving(true);
     try {
       await markApplied(slug);
-      clearPendingApply();
+      dismissPrompt();
       toast.success("Marked as applied", {
         action: {
           label: "View saved",
@@ -151,7 +154,7 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
           {children}
         </a>
       </Button>
-      {session && statusesReady && promptSlug === slug && !progressed && (
+      {userId && statusesReady && prompt?.userId === userId && prompt.slug === slug && !progressed && (
         <div className="mt-3 basis-full rounded-lg border border-border bg-card p-4">
           <p className="text-sm font-medium">Did you apply?</p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -163,7 +166,7 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
               size="sm"
               variant="outline"
               disabled={saving}
-              onClick={clearPendingApply}
+              onClick={dismissPrompt}
             >
               Not yet
             </Button>
