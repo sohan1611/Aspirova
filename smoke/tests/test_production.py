@@ -16,7 +16,7 @@ from calendar_coverage import (
     source_digest,
     wait_for_deployed_coverage,
 )
-from conftest import Diagnostics
+from conftest import Diagnostics, require_unblocked_response
 from provenance import card_label_problems, disclosure_problem
 
 VIEWPORTS = [
@@ -42,6 +42,7 @@ def test_calendar_coverage(
     def fetch() -> tuple[int, dict | None]:
         response = page.request.get(url, timeout=60_000)
         try:
+            require_unblocked_response(response)
             try:
                 body = response.json()
             except ValueError:
@@ -58,18 +59,10 @@ def test_calendar_coverage(
     assert_calendar_coverage(coverage, source_rows)
 
 
-def visit(page: Page, site_url: str, path: str) -> None:
-    url = f"{site_url}{path}"
-    response = page.goto(url, wait_until="load")
+def assert_no_page_errors(diagnostics: Diagnostics, path: str) -> None:
     assert (
-        response is not None and response.status == 200
-    ), f"{url} must return 200; got {response.status if response else 'no response'}"
-    # No banner exists in the current frontend. If one appears, decline only.
-    decline = page.get_by_role(
-        "button", name=re.compile(r"^(Reject all|Decline non-essential)$", re.I)
-    )
-    if decline.count() == 1 and decline.is_visible():
-        decline.click()
+        not diagnostics.page_errors
+    ), f"{path} raised uncaught page errors: {diagnostics.page_errors}"
 
 
 def test_api_health(page: Page, api_url: str) -> None:
@@ -78,9 +71,13 @@ def test_api_health(page: Page, api_url: str) -> None:
     for attempt in range(2):
         try:
             response = page.request.get(url, timeout=60_000)
-            attempts.append(f"HTTP {response.status}")
-            if response.status == 200:
-                return
+            try:
+                require_unblocked_response(response)
+                attempts.append(f"HTTP {response.status}")
+                if response.status == 200:
+                    return
+            finally:
+                response.dispose()
         except Error as error:
             attempts.append(str(error))
         if attempt == 0:
@@ -90,8 +87,10 @@ def test_api_health(page: Page, api_url: str) -> None:
 
 @pytest.mark.parametrize("viewport", VIEWPORTS, indirect=True)
 class TestPages:
-    def test_home(self, page: Page, site_url: str, diagnostics: Diagnostics) -> None:
-        visit(page, site_url, "/")
+    def test_home(
+        self, page: Page, visit: Callable[[str], None], diagnostics: Diagnostics
+    ) -> None:
+        visit("/")
         search_or_cta = page.locator(
             'input[type="search"][aria-label="Search opportunities"]:visible, '
             'a[href="#feed-search"]:visible'
@@ -112,13 +111,17 @@ class TestPages:
         assert (
             sizes["scroll"] <= sizes["viewport"] + 1
         ), f"Home has horizontal overflow: {sizes}"
-        assert (
-            not diagnostics.page_errors
-        ), f"Home raised uncaught page errors: {diagnostics.page_errors}"
+        assert_no_page_errors(diagnostics, "/")
 
     @pytest.mark.parametrize("path", ["/internships", "/jobs"])
-    def test_opportunity_listing(self, page: Page, site_url: str, path: str) -> None:
-        visit(page, site_url, path)
+    def test_opportunity_listing(
+        self,
+        page: Page,
+        visit: Callable[[str], None],
+        path: str,
+        diagnostics: Diagnostics,
+    ) -> None:
+        visit(path)
         cards = page.locator(CARD_SELECTOR)
         expect(
             cards.nth(4), f"{path} must render at least 5 opportunity cards"
@@ -127,11 +130,17 @@ class TestPages:
         # TRUST-06 / DISC-08: no verification badges; "New" only with a posted date.
         problems = card_label_problems(cards.all_inner_texts())
         assert not problems, f"{path} card labels: {problems[:3]}"
+        assert_no_page_errors(diagnostics, path)
 
     def test_first_opportunity_detail(
-        self, page: Page, site_url: str, record_property: Callable[[str, object], None]
+        self,
+        page: Page,
+        site_url: str,
+        visit: Callable[[str], None],
+        diagnostics: Diagnostics,
+        record_property: Callable[[str, object], None],
     ) -> None:
-        visit(page, site_url, "/internships")
+        visit("/internships")
         first_card = page.locator(CARD_SELECTOR).first
         expect(
             first_card, "Need a first internship card to check its detail"
@@ -143,7 +152,7 @@ class TestPages:
             "/opportunity/"
         ), f"First card has an unexpected detail URL: {href!r}"
         # Navigate to this exact card, without hovering/clicking a prefetching link.
-        visit(page, site_url, href)
+        visit(href)
         expect(
             page.get_by_role("heading", level=1), "Detail title must be visible"
         ).to_have_text(title)
@@ -178,9 +187,12 @@ class TestPages:
         )
         record_property("detail_json_ld", status)
         print(f"JSON-LD for {href}: {status}")
+        assert_no_page_errors(diagnostics, f"/internships or {href}")
 
-    def test_calendar(self, page: Page, site_url: str) -> None:
-        visit(page, site_url, "/calendar")
+    def test_calendar(
+        self, page: Page, visit: Callable[[str], None], diagnostics: Diagnostics
+    ) -> None:
+        visit("/calendar")
         results = page.get_by_role("region", name="Calendar results", exact=True)
         expect(results, "Calendar must render programme entries").to_be_visible()
         expect(results, "Calendar entries must finish loading").to_have_attribute(
@@ -206,9 +218,12 @@ class TestPages:
         assert (
             parsed.scheme == "https" and parsed.hostname
         ), f"Calendar official source must use an absolute HTTPS URL, got {href!r}"
+        assert_no_page_errors(diagnostics, "/calendar")
 
-    def test_pricing(self, page: Page, site_url: str) -> None:
-        visit(page, site_url, "/pricing")
+    def test_pricing(
+        self, page: Page, visit: Callable[[str], None], diagnostics: Diagnostics
+    ) -> None:
+        visit("/pricing")
         for name in ("Free", "Pro"):
             plan = page.locator('[data-slot="card-title"]').filter(
                 has_text=re.compile(rf"^{name}$")
@@ -217,11 +232,13 @@ class TestPages:
         expect(
             page.locator("body"), "Pricing must not advertise the retired ₹399 price"
         ).not_to_contain_text("₹399")
+        assert_no_page_errors(diagnostics, "/pricing")
 
 
 def test_sitemap(page: Page, site_url: str) -> None:
     url = f"{site_url}/sitemap.xml"
     response = page.request.get(url, timeout=60_000)
+    require_unblocked_response(response)
     assert response.status == 200, f"GET {url} returned {response.status}, expected 200"
     content_type = response.headers.get("content-type", "")
     assert (
@@ -240,4 +257,5 @@ def test_sitemap(page: Page, site_url: str) -> None:
 def test_robots(page: Page, site_url: str) -> None:
     url = f"{site_url}/robots.txt"
     response = page.request.get(url, timeout=60_000)
+    require_unblocked_response(response)
     assert response.status == 200, f"GET {url} returned {response.status}, expected 200"
