@@ -172,7 +172,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong className="font-semibold text-foreground">Resend</strong> for transactional email, including
-            deadline alerts, daily digests, instant alerts, and weekly reports
+            deadline alerts, daily digests, company alerts, and weekly reports
             that are controlled by your notification preferences.
           </li>
           <li>

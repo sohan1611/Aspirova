@@ -23,6 +23,8 @@ async def enforce_copilot_daily_limit(
 ) -> models.User:
     """Enforce the configured daily limit against the authenticated user ID."""
     settings = get_settings()
+    if not settings.ai_features_enabled:
+        raise HTTPException(status_code=503, detail="feature_unavailable")
     result = await check_rate_limit(
         get_redis(),
         bucket="copilot_daily",

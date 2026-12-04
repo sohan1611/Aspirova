@@ -19,8 +19,8 @@ from core.unsubscribe import make_token
 def test_company_alert_fallback_and_unsubscribe_copy() -> None:
     title, body = _notification_copy("instant_alert", "Software Intern", None)
     assert title == "New at a company you follow"
-    assert body == "‘Software Intern’ just opened at a company you follow."
-    assert "alerts for companies you follow" in _unsubscribe_detail("instant_alerts")
+    assert body == "We found ‘Software Intern’ at a company you follow."
+    assert "company alerts" in _unsubscribe_detail("instant_alerts")
 
 
 @pytest.fixture
@@ -139,7 +139,7 @@ def test_list_notifications_returns_delivered_alerts_with_client_ready_copy(clie
     assert items_by_type["instant_alert"]["title"] == "New at a company you follow"
     assert (
         items_by_type["instant_alert"]["body"]
-        == "‘Software Engineering Intern’ just opened at Dream Company."
+        == "We found ‘Software Engineering Intern’ at Dream Company."
     )
     assert items_by_type["daily_digest"]["title"] == "Your daily digest"
     assert (

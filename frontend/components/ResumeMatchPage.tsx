@@ -58,6 +58,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
+import { AI_FEATURES_ENABLED } from "@/lib/aiFeatures";
 import {
   getAccount,
   getResumeMatches,
@@ -86,9 +87,6 @@ import { expandToSearchTerms, getDivision, getStream, interestsFor, type FieldPr
 import type { AccountMe, MatchItem, ResumeMeta } from "@/lib/types";
 import { useSession } from "@/lib/useSession";
 import { cn } from "@/lib/utils";
-
-// Embeddings are not generated while AI is deferred.
-const RESUME_MATCHES_ENABLED = false;
 
 type ExposureValues = {
   experience: string;
@@ -626,14 +624,14 @@ function SignedInResumeWorkspace({
 
       <div className="grid min-w-0 gap-8">
         <ProfileSignals profile={profile} />
-        {!RESUME_MATCHES_ENABLED && (
+        {!AI_FEATURES_ENABLED && (
           <ProfileOpportunities
             profile={profile}
             skillNames={savedSkills.map((skill) => skill.name)}
             accountLoading={accountLoading || !profileHydrated}
           />
         )}
-        {RESUME_MATCHES_ENABLED && (
+        {AI_FEATURES_ENABLED && (
           <ProMatchesSection
             resumeReady={Boolean(resumeText.trim())}
             findingMatches={findingMatches}

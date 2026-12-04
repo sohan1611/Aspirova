@@ -2,6 +2,9 @@
 PHASE-2.5-HANDOFF.md sec 3.7). Reads the real seeded rows (scripts/
 seed_plans.py) rather than mocking, matching the rest of the suite."""
 
+import json
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,6 +15,16 @@ from core.plans import RETIRED_PLAN_KEYS
 from scripts.seed_plans import PLANS
 
 client = TestClient(app)
+
+
+def test_pricing_fallback_matches_sellable_seed_plans() -> None:
+    fallback_path = Path(__file__).resolve().parents[2] / "frontend/lib/planCatalogFallback.json"
+    fallback = json.loads(fallback_path.read_text(encoding="utf-8"))
+    assert fallback == [
+        {"key": key, "price_paise": price, "billing": billing, "features": features}
+        for key, price, billing, features in PLANS
+        if key not in RETIRED_PLAN_KEYS
+    ]
 
 
 def test_list_plans_returns_seeded_plans() -> None:

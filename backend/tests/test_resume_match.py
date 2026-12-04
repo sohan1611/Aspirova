@@ -32,8 +32,9 @@ def db_session(engine):
 
 
 @pytest.fixture(autouse=True)
-def blank_ai_keys(monkeypatch) -> None:
+def ai_enabled_with_blank_keys(monkeypatch) -> None:
     settings = get_settings()
+    monkeypatch.setattr(settings, "ai_features_enabled", True)
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     monkeypatch.setattr(settings, "openai_api_key", "")
     monkeypatch.setattr(settings, "ai_embedding_dim", 1536)
@@ -206,6 +207,16 @@ def test_match_orders_by_cosine_excludes_null_and_creates_no_generation_usage(
     )
     assert len(usage_after_match) == len(usage_after_embed)
     assert not [row for row in usage_after_match if row.feature != "resume.embed"]
+
+
+def test_unavailable_resume_match_returns_503(client, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "ai_features_enabled", False)
+    post_response = client.post("/resume", json={"resume_text": "My resume"})
+    get_response = client.get("/resume/matches")
+
+    for response in (post_response, get_response):
+        assert response.status_code == 503
+        assert response.json() == {"detail": "feature_unavailable"}
 
 
 def test_free_user_is_blocked_from_resume_endpoints(client, seeded, db_session) -> None:
