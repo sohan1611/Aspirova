@@ -1,4 +1,5 @@
 import { descriptionBlocksToHtml, type DescriptionBlock } from "./descriptionBlocks";
+import { isListingClosed } from "./deadline";
 import { isPublicationKind, listingAgeInDays, listingTimestamp } from "./listingDates";
 import type { OpportunityDetail } from "./types";
 
@@ -18,7 +19,8 @@ export function buildJobPostingJsonLd(
   if (
     (opportunity.category !== "job" && opportunity.category !== "internship") ||
     closed ||
-    opportunity.status === "withdrawn" ||
+    isListingClosed(opportunity.closed_at, opportunity.deadline, opportunity.category) ||
+    opportunity.status !== "active" ||
     !!opportunity.safety ||
     opportunity.is_stale ||
     opportunity.freshness === "stale" ||

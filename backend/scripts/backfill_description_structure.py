@@ -22,6 +22,7 @@ from core import models
 from core.adapters import RawListing
 from core.db import make_engine
 from core.textclean import fix_multiline_text
+from pipeline.revalidate import notify_changed
 from crawlers.runner import AGGREGATOR_ADAPTERS, ATS_ADAPTERS
 
 BATCH_SIZE = 500
@@ -91,6 +92,7 @@ def _active_opportunity_batches(
                 .options(
                     load_only(
                         models.Opportunity.id,
+                        models.Opportunity.slug,
                         models.Opportunity.company_id,
                         models.Opportunity.description_raw,
                     )
@@ -245,6 +247,7 @@ def backfill_description_structure(
             raw_rows_by_opportunity = _raw_rows_by_opportunity(session, opportunity_ids)
             companies_by_id = _companies_by_id(session, opportunities)
 
+            changed_slugs: list[str] = []
             for opportunity in opportunities:
                 examined += 1
                 current_description = opportunity.description_raw
@@ -307,9 +310,12 @@ def backfill_description_structure(
                 would_update += 1
                 if apply:
                     opportunity.description_raw = replacement
+                    changed_slugs.append(opportunity.slug)
 
             if apply:
                 session.commit()
+                if changed_slugs:
+                    notify_changed(changed_slugs)
     finally:
         _close_adapter_clients(iter(adapter_cache.values()))
 

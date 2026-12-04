@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.models import Company, Source
+from pipeline.revalidate import COMPANY_PATHS, notify_changed
 
 SOURCE_SLUG = "recruitee"
 COMPANIES = [
@@ -104,6 +105,8 @@ def main() -> None:
                 companies_present += 1
 
         session.commit()
+        if companies_created or companies_present:
+            notify_changed((), paths=COMPANY_PATHS)
 
     source_status = "created" if source_created else "present"
     print(

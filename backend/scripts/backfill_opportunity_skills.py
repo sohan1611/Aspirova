@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, load_only
 from core import models
 from core.db import make_engine
 from pipeline.skills import extract_opportunity_skills
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -69,6 +70,7 @@ def backfill_opportunity_skills(
                 .options(
                     load_only(
                         models.Opportunity.id,
+                        models.Opportunity.slug,
                         models.Opportunity.title,
                         models.Opportunity.description_raw,
                         models.Opportunity.skills,
@@ -82,6 +84,7 @@ def backfill_opportunity_skills(
         if not rows:
             break
 
+        changed_slugs: list[str] = []
         for opportunity, company_name in rows:
             scanned_count += 1
             current_skills = list(opportunity.skills or [])
@@ -101,10 +104,13 @@ def backfill_opportunity_skills(
                 )
             if apply:
                 opportunity.skills = computed_skills
+                changed_slugs.append(opportunity.slug)
 
         last_id = rows[-1][0].id
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
 
     if not apply:
         session.rollback()

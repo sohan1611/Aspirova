@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.eligibility_facts import ELIGIBILITY_FACTS_VERSION, extract_eligibility_facts
+from pipeline.revalidate import notify_changed
 
 
 def _set_timeouts(session: Session) -> None:
@@ -82,12 +83,15 @@ def backfill_eligibility_facts(
                         for row in rows
                     ]
                 )
-                result = session.execute(
+                changed_slugs = session.scalars(
                     update(opportunity.__table__)
                     .where(opportunity.id == parsed.c.id, *scope)
                     .values(eligibility_facts=parsed.c.facts)
-                )
-                updated += result.rowcount
+                    .returning(opportunity.slug)
+                ).all()
+                updated += len(changed_slugs)
+            if isinstance(bind, Engine) and changed_slugs:
+                notify_changed(changed_slugs)
     with Session(bind, join_transaction_mode="create_savepoint") as session, session.begin():
         _set_timeouts(session)
         remaining = session.scalar(select(func.count()).select_from(opportunity).where(*scope)) or 0

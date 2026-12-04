@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from core import models
+from pipeline.revalidate import notify_changed
 
 LOCK_TIMEOUT = "3s"
 STATEMENT_TIMEOUT = "30s"
@@ -58,7 +59,7 @@ def backfill_role_rank(
                 ).all()
                 if not ids:
                     break
-                result = session.execute(
+                changed_slugs = session.scalars(
                     update(opportunity)
                     .where(opportunity.id.in_(ids), opportunity.role_rank.is_(None))
                     .values(
@@ -67,8 +68,11 @@ def backfill_role_rank(
                         )
                     )
                     .execution_options(synchronize_session=False)
-                )
-                updated += result.rowcount
+                    .returning(opportunity.slug)
+                ).all()
+                updated += len(changed_slugs)
+            if isinstance(bind, Engine) and changed_slugs:
+                notify_changed(changed_slugs)
     with Session(bind, join_transaction_mode="create_savepoint") as session, session.begin():
         _set_timeouts(session)
         remaining = session.scalar(select(func.count()).select_from(opportunity).where(*scope))

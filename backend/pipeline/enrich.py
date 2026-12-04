@@ -145,7 +145,9 @@ def enrich_opportunity(session: Session, opportunity: models.Opportunity) -> boo
     return True
 
 
-def enrich_pending(session: Session, *, limit: int) -> dict[str, object]:
+def enrich_pending(
+    session: Session, *, limit: int, changed_slugs: set[str] | None = None
+) -> dict[str, object]:
     """Enrich a bounded backlog safely; blank generation keys are a hard no-op."""
     if not get_settings().anthropic_api_key:
         return {"skipped": True, "enriched": 0, "reason": "no provider key"}
@@ -170,9 +172,13 @@ def enrich_pending(session: Session, *, limit: int) -> dict[str, object]:
             stopped_over_budget = True
             break
         try:
-            if enrich_opportunity(session, opportunity):
-                enriched += 1
+            changed = enrich_opportunity(session, opportunity)
+            slug = opportunity.slug
             session.commit()
+            if changed:
+                enriched += 1
+                if changed_slugs is not None:
+                    changed_slugs.add(slug)
         except Exception:
             session.rollback()
             raise

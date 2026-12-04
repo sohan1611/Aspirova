@@ -141,11 +141,12 @@ def test_landing_path_failure_does_not_break_slug_notification(monkeypatch) -> N
     result = revalidate.notify_changed({"software-engineer"})
 
     assert result["paths_notified"] == 0
-    assert result["status"] == "ok"
+    assert result["paths_failed"] == len(revalidate.LANDING_PATHS)
+    assert result["status"] == "partial"
     assert result["notified"] == 1
 
 
-def test_notify_changed_skips_above_pathological_bound(monkeypatch) -> None:
+def test_notify_changed_invalidates_route_above_slug_bound(monkeypatch) -> None:
     _configure(monkeypatch)
     requests: list[dict] = []
 
@@ -161,8 +162,11 @@ def test_notify_changed_skips_above_pathological_bound(monkeypatch) -> None:
 
     result = revalidate.notify_changed(slugs)
 
-    assert requests == [{"paths": list(revalidate.LANDING_PATHS)}]
-    assert result["status"] == "skipped_limit"
+    assert requests == [
+        {"paths": list(revalidate.LANDING_PATHS)},
+        {"paths": ["/opportunity/[slug]"]},
+    ]
+    assert result["status"] == "ok"
     assert result["changed"] == revalidate.MAX_CHANGED_SLUGS + 1
     assert result["notified"] == 0
     assert result["batches"] == 0
@@ -183,6 +187,31 @@ def test_notify_changed_can_skip_landing_paths(monkeypatch, slugs):
     assert requests == ([{"slugs": slugs}] if slugs else [])
     assert result["paths_notified"] == 0
     assert result["status"] == ("ok" if slugs else "empty")
+
+
+@pytest.mark.parametrize("failure", ["network", "server", "wrong-secret"])
+def test_revalidation_retries_only_transient_failures(monkeypatch, failure):
+    _configure(monkeypatch)
+    requests, waits = [], []
+
+    def post(url, **kwargs):
+        requests.append(kwargs["json"])
+        request = httpx.Request("POST", url)
+        if failure == "network" and len(requests) == 1:
+            raise httpx.ConnectError("offline", request=request)
+        status = 503 if failure == "server" else 401 if failure == "wrong-secret" else 200
+        return httpx.Response(status, request=request)
+
+    monkeypatch.setattr(revalidate.httpx, "post", post)
+    monkeypatch.setattr(revalidate.time, "sleep", waits.append)
+    result = revalidate.notify_changed(["role"], landing=False)
+    if failure == "network":
+        assert result["notified"] == 1
+        assert len(requests) == 2 and len(waits) == 1
+    else:
+        assert result["failed_batches"] == 1
+        assert len(requests) == (revalidate.MAX_ATTEMPTS if failure == "server" else 1)
+        assert len(waits) == len(requests) - 1
 
 
 def test_refresh_api_details_validates_deduplicates_and_counts(monkeypatch):

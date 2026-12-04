@@ -199,7 +199,9 @@ def _board_url_matches(column: Any, ats: str, token: str) -> ColumnElement[bool]
     return or_(False, *(column.istartswith(prefix, autoescape=True) for prefix in prefixes))
 
 
-def retire_dead_board_listings(session: Session, *, now: datetime | None = None) -> dict[str, int]:
+def retire_dead_board_listings(
+    session: Session, *, now: datetime | None = None, changed_slugs: set[str] | None = None
+) -> dict[str, int]:
     """Close only rows attributable to the dead board, never other provenance."""
     counts = {}
     for board in find_dead_boards(session, now=now):
@@ -254,9 +256,13 @@ def retire_dead_board_listings(session: Session, *, now: datetime | None = None)
                     text("'{}'::jsonb"),
                 ).op("||")(func.jsonb_build_object("closed_reason", "dead_board")),
             )
+            .returning(models.Opportunity.slug)
             .execution_options(synchronize_session=False)
         )
-        counts[f"{board.ats}/{board.token}"] = int(result.rowcount or 0)
+        slugs = result.scalars().all()
+        if changed_slugs is not None:
+            changed_slugs.update(slugs)
+        counts[f"{board.ats}/{board.token}"] = len(slugs)
     return counts
 
 

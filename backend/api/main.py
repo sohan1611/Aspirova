@@ -32,7 +32,12 @@ from api import (
     trending,
     waitlist,
 )
-from api.middleware import RateLimitMiddleware, ReadCacheMiddleware, TimingMiddleware
+from api.middleware import (
+    PrivateCacheMiddleware,
+    RateLimitMiddleware,
+    ReadCacheMiddleware,
+    TimingMiddleware,
+)
 from core.config import get_settings
 from core.unsubscribe import key_fingerprint
 
@@ -49,6 +54,7 @@ app = FastAPI(title="Aspirova API", version="0.1.0")
 # hides it as a CORS failure.
 app.add_middleware(ReadCacheMiddleware)
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(PrivateCacheMiddleware)
 app.add_middleware(TimingMiddleware)
 app.add_middleware(
     CORSMiddleware,

@@ -11,6 +11,7 @@ from sqlalchemy.orm.attributes import InstrumentedAttribute
 from core import models
 from core.db import make_engine
 from core.textclean import fix_text
+from pipeline.revalidate import COMPANY_PATHS, notify_changed
 
 BATCH_SIZE = 500
 ModelT = TypeVar("ModelT", models.Opportunity, models.Company)
@@ -113,9 +114,12 @@ def fix_encoding(
             limit=limit,
             batch_size=batch_size,
         ):
-            fixed += fixer(rows, dry_run=dry_run)
+            batch_fixed = fixer(rows, dry_run=dry_run)
+            fixed += batch_fixed
             if not dry_run:
                 session.commit()
+                if batch_fixed:
+                    notify_changed((), paths=COMPANY_PATHS)
     if dry_run:
         session.rollback()
     return fixed

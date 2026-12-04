@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, load_only
 from core import models
 from core.db import make_engine
 from pipeline.normalize import normalize_company_name
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 EXAMPLE_LIMIT = 10
@@ -121,12 +122,14 @@ def match_prestige(
     if reset and not dry_run:
         session.execute(update(models.Company).values(prestige_rank=None))
         session.commit()
+        notify_changed(())
 
     scanned = 0
     ranked = 0
     examples: list[str] = []
 
     for companies in _batches(session, batch_size=batch_size):
+        changed = False
         for company in companies:
             scanned += 1
             rank = _rank_for_company(company, domain_map=domain_map, name_map=name_map)
@@ -136,11 +139,14 @@ def match_prestige(
             ranked += 1
             if len(examples) < EXAMPLE_LIMIT:
                 examples.append(f"{company.name} -> Prestige rank {rank}")
-            if not dry_run:
+            if not dry_run and company.prestige_rank != rank:
                 company.prestige_rank = rank
+                changed = True
 
         if not dry_run:
             session.commit()
+            if changed:
+                notify_changed(())
 
     if dry_run:
         session.rollback()

@@ -19,6 +19,7 @@ from pipeline.programme_verification import (
     ProgrammeReviewReport,
     verify_programmes,
 )
+from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
 
@@ -115,6 +116,8 @@ def main() -> None:
         )
         if args.apply:
             session.commit()
+            if report.closed_updated:
+                notify_changed((), landing=False, paths=PROGRAMME_PATHS)
         else:
             session.rollback()
 

@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import time
 from collections.abc import Iterable
 
 import httpx
@@ -16,39 +17,74 @@ MAX_CHANGED_SLUGS = 5_000
 REQUEST_TIMEOUT_SECONDS = 10.0
 API_REFRESH_TIMEOUT_SECONDS = 5.0
 MAX_SLUG_LENGTH = 120
+MAX_ATTEMPTS = 3
 SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*")
 LOCAL_REVALIDATION_WARNING = (
     "Frontend revalidation is not configured locally (REVALIDATE_URL / "
     "REVALIDATE_SECRET missing from backend/.env). The listing page may stay stale for up to 7 days."
 )
 
-# Every ISR-cached list page. Kept in sync with REVALIDATABLE_LIST_PATHS in
-# frontend/lib/landing.ts, which is also what the frontend validates against -
-# anything not in that allowlist is ignored there, so a drift here fails closed
-# rather than invalidating something unintended.
-LANDING_PATHS = ("/", "/jobs", "/internships", "/remote", "/competitions")
+# Public path selectors accepted by frontend/app/api/revalidate/route.ts.
+LANDING_PATHS = (
+    "/",
+    "/jobs",
+    "/internships",
+    "/remote",
+    "/competitions",
+    "/scholarships",
+    "/companies",
+    "/sitemap.xml",
+    "/opportunity/sitemap",
+)
+PROGRAMME_PATHS = (
+    "/",
+    "/calendar",
+    "/competitions",
+    "/programmes",
+    "/research",
+    "/scholarships",
+    "/programme/[slug]",
+    "/sitemap.xml",
+)
+COMPANY_PATHS = ("/opportunity/[slug]", *PROGRAMME_PATHS)
 
 
-def _notify_landing_paths(url: str, secret: str) -> int:
-    """Invalidate the list pages. Never raises; a failure must not fail a crawl."""
-    try:
-        response = httpx.post(
-            url,
-            headers={"Authorization": f"Bearer {secret}"},
-            json={"paths": list(LANDING_PATHS)},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-    except Exception as exc:
-        logger.warning(
-            "Landing-path revalidation failed (error=%s)",
-            type(exc).__name__,
-        )
-        return 0
-    return len(LANDING_PATHS)
+def notify_opportunity_catalog() -> None:
+    """Invalidate catalogue-wide edits whose writer does not retain individual slugs."""
+    notify_changed((), paths=("/opportunity/[slug]",))
 
 
-def notify_changed(slugs: Iterable[str], *, landing: bool = True) -> dict[str, int | str]:
+def _notify_batch(url: str, secret: str, key: str, entries: list[str]) -> bool:
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {secret}"},
+                json={key: entries},
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            return True
+        except Exception as exc:
+            retryable = isinstance(exc, httpx.RequestError) or (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+            )
+            if not retryable or attempt == MAX_ATTEMPTS:
+                logger.warning(
+                    "Revalidation failed (kind=%s, count=%d, attempts=%d, error=%s)",
+                    key,
+                    len(entries),
+                    attempt,
+                    type(exc).__name__,
+                )
+                return False
+            time.sleep(0.25 * attempt)
+    return False
+
+
+def notify_changed(
+    slugs: Iterable[str], *, landing: bool = True, paths: Iterable[str] = ()
+) -> dict[str, int | str]:
     """Notify the frontend of changed slugs without ever failing a crawl."""
     result: dict[str, int | str] = {
         "status": "unconfigured",
@@ -57,6 +93,7 @@ def notify_changed(slugs: Iterable[str], *, landing: bool = True) -> dict[str, i
         "batches": 0,
         "failed_batches": 0,
         "paths_notified": 0,
+        "paths_failed": 0,
     }
 
     try:
@@ -78,8 +115,17 @@ def notify_changed(slugs: Iterable[str], *, landing: bool = True) -> dict[str, i
     # of it: a crawl changes what the list pages show (new rows, expiries,
     # counts) even when no individual opportunity's own detail page changed, so
     # gating this on a non-empty slug set would leave the lists stale.
-    if landing:
-        result["paths_notified"] = _notify_landing_paths(url, secret)
+    try:
+        requested_paths = list(dict.fromkeys([*(LANDING_PATHS if landing else ()), *paths]))
+    except Exception as exc:
+        logger.warning("Could not collect revalidation paths (error=%s)", type(exc).__name__)
+        result["status"] = "collection_error"
+        return result
+    if requested_paths:
+        if _notify_batch(url, secret, "paths", requested_paths):
+            result["paths_notified"] = len(requested_paths)
+        else:
+            result["paths_failed"] = len(requested_paths)
 
     unique_slugs: list[str] = []
     seen: set[str] = set()
@@ -91,11 +137,15 @@ def notify_changed(slugs: Iterable[str], *, landing: bool = True) -> dict[str, i
             unique_slugs.append(slug)
             if len(unique_slugs) > MAX_CHANGED_SLUGS:
                 logger.warning(
-                    "Revalidation notification skipped: changed slug count exceeds limit=%d",
-                    MAX_CHANGED_SLUGS,
+                    "Revalidating all opportunity routes after %d changed slugs", len(unique_slugs)
                 )
-                result["status"] = "skipped_limit"
                 result["changed"] = len(unique_slugs)
+                if _notify_batch(url, secret, "paths", ["/opportunity/[slug]"]):
+                    result["paths_notified"] += 1
+                    result["status"] = "partial" if result["paths_failed"] else "ok"
+                else:
+                    result["paths_failed"] += 1
+                    result["status"] = "failed"
                 return result
     except Exception as exc:
         logger.warning(
@@ -107,32 +157,20 @@ def notify_changed(slugs: Iterable[str], *, landing: bool = True) -> dict[str, i
 
     result["changed"] = len(unique_slugs)
     if not unique_slugs:
-        result["status"] = "empty"
+        result["status"] = "failed" if result["paths_failed"] else "empty"
         return result
 
     for offset in range(0, len(unique_slugs), REVALIDATION_BATCH_SIZE):
         batch = unique_slugs[offset : offset + REVALIDATION_BATCH_SIZE]
         result["batches"] += 1
-        try:
-            response = httpx.post(
-                url,
-                headers={"Authorization": f"Bearer {secret}"},
-                json={"slugs": batch},
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
-            response.raise_for_status()
+        if _notify_batch(url, secret, "slugs", batch):
             result["notified"] += len(batch)
-        except Exception as exc:
+        else:
             result["failed_batches"] += 1
-            logger.warning(
-                "Revalidation notification batch failed (size=%d, error=%s)",
-                len(batch),
-                type(exc).__name__,
-            )
 
-    if result["failed_batches"] == 0:
+    if result["failed_batches"] == 0 and result["paths_failed"] == 0:
         result["status"] = "ok"
-    elif result["notified"] == 0:
+    elif result["notified"] == 0 and result["paths_notified"] == 0:
         result["status"] = "failed"
     else:
         result["status"] = "partial"

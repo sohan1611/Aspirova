@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CompanyFavicon from "@/components/CompanyFavicon";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
@@ -84,7 +85,6 @@ function EditionRow({
 }: {
   edition: ProgrammeEditionItem;
 }) {
-  const status = getProgrammeStatusDisplay(edition, null);
   const range = dateRangeLabel(edition);
   const editionSourceUrl = safeExternalUrl(edition.source_url);
 
@@ -94,13 +94,7 @@ function EditionRow({
         <h3 className="tnum font-serif text-xl font-semibold text-foreground">
           {edition.year}
         </h3>
-        <span
-          className={`inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium ${statusClass(
-            status.tone,
-          )}`}
-        >
-          {status.text}
-        </span>
+        <EditionStatus edition={edition} typicalWindow={null} />
       </div>
       {range && (
         <p className="tnum mt-3 flex items-center gap-2 text-sm text-muted-foreground">
@@ -122,6 +116,18 @@ function EditionRow({
       )}
     </li>
   );
+}
+
+function EditionStatus({ edition, typicalWindow }: {
+  edition: ProgrammeEditionItem | null | undefined;
+  typicalWindow: string | null;
+}) {
+  const status = getProgrammeStatusDisplay(edition, typicalWindow);
+  const classes = "inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium";
+  return <DeadlineSwitch deadline={status.tone === "primary" ? edition?.closes_at : null}
+    expired={<span className={`${classes} ${statusClass("neutral")}`}>Closed</span>}>
+    <span className={`${classes} ${statusClass(status.tone)}`}>{status.text}</span>
+  </DeadlineSwitch>;
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
@@ -161,7 +167,8 @@ export default async function ProgrammePage({ params }: PageProps) {
     programme.current_edition,
     programme.typical_window,
   );
-  const isOpen = programme.current_edition?.status === "open";
+  const isOpen = status.tone === "primary";
+  const deadline = isOpen ? programme.current_edition?.closes_at : null;
   const currentSourceUrl = safeExternalUrl(programme.current_edition?.source_url);
   const officialUrl = safeExternalUrl(programme.url) ?? undefined;
   const showEditionSource =
@@ -208,12 +215,8 @@ export default async function ProgrammePage({ params }: PageProps) {
             )}
           </div>
 
-          <div
-            className={`mt-6 inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium ${statusClass(
-              status.tone,
-            )}`}
-          >
-            {status.text}
+          <div className="mt-6">
+            <EditionStatus edition={programme.current_edition} typicalWindow={programme.typical_window} />
           </div>
         </header>
 
@@ -229,7 +232,7 @@ export default async function ProgrammePage({ params }: PageProps) {
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {isOpen ? "Official application page" : "Official programme page"}
+                  <DeadlineSwitch deadline={deadline} expired="Official programme page">{isOpen ? "Official application page" : "Official programme page"}</DeadlineSwitch>
                   <ExternalLink className="size-4" aria-hidden="true" />
                   <span className="sr-only"> (opens in a new tab)</span>
                 </a>

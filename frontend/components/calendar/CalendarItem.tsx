@@ -1,4 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
+import DeadlineSwitch from "@/components/DeadlineSwitch";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
@@ -26,14 +27,23 @@ export function statusClass(item: CalendarItem): string {
 }
 
 export function StatusBadge({ item }: { item: CalendarItem }) {
-  return <Badge className={statusClass(item)}>{item.is_open_now ? "● Open now" : item.edition.status === "closed" ? "Closed" : item.edition.basis === "tentative" ? "Tentative" : "Official"}</Badge>;
+  return <DeadlineSwitch
+    deadline={applicationDeadline(item)}
+    expired={<Badge className="border-border bg-muted text-muted-foreground">Closed</Badge>}
+  >
+    <Badge className={statusClass(item)}>{item.is_open_now ? "● Open now" : item.edition.status === "closed" ? "Closed" : item.edition.basis === "tentative" ? "Tentative" : "Official"}</Badge>
+  </DeadlineSwitch>;
+}
+
+export function applicationDeadline(item: CalendarItem): string | null {
+  return item.is_open_now && !item.metadata.deadline_rolling ? item.edition.closes_at : null;
 }
 
 export function OfficialLink({ item }: { item: CalendarItem }) {
   const url = safeExternalUrl(item.programme.url);
   if (!url) return <p className="text-xs text-muted-foreground">Application link awaiting confirmation. See how to apply.</p>;
   return <Button asChild variant={item.is_open_now ? "default" : "outline"} className="min-h-11">
-    <a href={url} target="_blank" rel="noopener noreferrer">{item.is_open_now ? "Apply now →" : "Official site"}<ArrowUpRight aria-hidden="true" /></a>
+    <a href={url} target="_blank" rel="noopener noreferrer"><DeadlineSwitch deadline={applicationDeadline(item)} expired="Official site">{item.is_open_now ? "Apply now →" : "Official site"}</DeadlineSwitch><ArrowUpRight aria-hidden="true" /></a>
   </Button>;
 }
 

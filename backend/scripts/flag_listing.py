@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> None:
                 # Retry cache invalidation even for an idempotent repeat command.
                 refresh = refresh_api_details([args.slug])
                 print(f"API refresh: {refresh}")
-                result = notify_changed([args.slug], landing=False)
+                result = notify_changed([args.slug])
                 print(f"Frontend revalidation: {result}")
                 if result["status"] == "unconfigured":
                     print(LOCAL_REVALIDATION_WARNING)

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import ReferralPage from "@/components/ReferralPage";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Invite",
   description:

@@ -20,6 +20,7 @@ from crawlers.himalayas import _job_seniority as himalayas_seniority
 from crawlers.jobicy import _as_text as jobicy_level_text
 from crawlers.student_relevance import classify_student_role
 from pipeline.normalize import classify_category
+from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500
 PREVIEW_LIMIT = 40
@@ -80,6 +81,7 @@ def backfill_new_grad_category(session: Session, *, apply: bool = False) -> dict
         rows = session.execute(
             select(
                 models.Opportunity.id,
+                models.Opportunity.slug,
                 models.Opportunity.title,
                 models.Opportunity.category,
                 models.Opportunity.primary_source,
@@ -93,6 +95,7 @@ def backfill_new_grad_category(session: Session, *, apply: bool = False) -> dict
         ).all()
         if not rows:
             break
+        changed_slugs: list[str] = []
         raw_ids = [
             row.id
             for row in rows
@@ -149,7 +152,7 @@ def backfill_new_grad_category(session: Session, *, apply: bool = False) -> dict
                 print(json.dumps({"id": row.id, "source": source, "title": row.title}))
                 samples += 1
             if apply:
-                session.execute(
+                result = session.execute(
                     update(models.Opportunity)
                     .where(
                         models.Opportunity.id == row.id,
@@ -157,9 +160,13 @@ def backfill_new_grad_category(session: Session, *, apply: bool = False) -> dict
                     )
                     .values(**after)
                 )
+                if result.rowcount:
+                    changed_slugs.append(row.slug)
         last_id = rows[-1].id
         if apply:
             session.commit()
+            if changed_slugs:
+                notify_changed(changed_slugs)
     if not apply:
         session.rollback()
     result = {**counts, "by_source": by_source}

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.models import Company, Source
+from pipeline.revalidate import COMPANY_PATHS, notify_changed
 
 # (board_token, company_name, domain) - verified live against
 # https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true
@@ -455,6 +456,8 @@ def seed(*, sources_only: bool = False) -> None:
                 print(f"source already exists: {slug}")
 
         session.commit()
+        if total_created or total_updated:
+            notify_changed((), paths=COMPANY_PATHS)
         print(f"companies: {total_created} created, {total_updated} updated")
 
 

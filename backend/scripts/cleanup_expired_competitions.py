@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.db import make_engine
 from core.listing_safety import without_manual_override, without_safety_flag
+from pipeline.revalidate import notify_changed
 
 CLOSED_GRACE_DAYS = 14
 BATCH_SIZE = 200
@@ -103,15 +104,18 @@ def _delete_in_batches(
         if not opportunity_ids:
             break
 
-        deleted_count += _delete_opportunity_batch(session, opportunity_ids)
+        slugs = _delete_opportunity_batch(session, opportunity_ids)
+        deleted_count += len(slugs)
 
         if commit_each_batch:
             session.commit()
+            if slugs:
+                notify_changed(slugs)
 
     return deleted_count
 
 
-def _delete_opportunity_batch(session: Session, opportunity_ids: list[int]) -> int:
+def _delete_opportunity_batch(session: Session, opportunity_ids: list[int]) -> list[str]:
     # Recheck under the row lock before deleting bookmarks/provenance too. A
     # founder may have withdrawn a row since the candidate batch was selected.
     opportunity_ids = list(
@@ -127,7 +131,7 @@ def _delete_opportunity_batch(session: Session, opportunity_ids: list[int]) -> i
         )
     )
     if not opportunity_ids:
-        return 0
+        return []
     session.execute(
         delete(models.OpportunitySource).where(
             models.OpportunitySource.opportunity_id.in_(opportunity_ids)
@@ -151,10 +155,13 @@ def _delete_opportunity_batch(session: Session, opportunity_ids: list[int]) -> i
         .where(models.Notification.opportunity_id.in_(opportunity_ids))
         .values(opportunity_id=None)
     )
-    result = session.execute(
-        delete(models.Opportunity).where(models.Opportunity.id.in_(opportunity_ids))
+    return list(
+        session.scalars(
+            delete(models.Opportunity)
+            .where(models.Opportunity.id.in_(opportunity_ids))
+            .returning(models.Opportunity.slug)
+        )
     )
-    return int(result.rowcount or 0)
 
 
 def main() -> None:
