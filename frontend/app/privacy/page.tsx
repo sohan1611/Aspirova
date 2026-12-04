@@ -203,13 +203,14 @@ export default function PrivacyPage() {
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
           We keep account information while your account exists. Raw crawl
-          data is kept on a rolling retention basis. Encrypted database and Auth
-          backups keep 7 daily copies and the 4 newest weekly copies. DigitalOcean
-          also keeps 7 daily droplet backups. These rotate as backups run; a stopped
-          backup schedule can delay expiry. The final migration archive from
-          November 2, 2026 has no automatic expiry. When you remove your resume, we
-          delete the stored PDF straight away. Related account records can remain
-          in encrypted backups until those backups expire.
+          data is kept on a rolling retention basis. Routine encrypted database and
+          Auth backups rotate after 7 days for daily backups and 4 weeks for weekly
+          backups. DigitalOcean also keeps 7 daily droplet backups. A stopped backup
+          schedule can delay rotation. The one-off migration archive taken on
+          2 November 2026 will be permanently deleted on 1 February 2027. When you
+          remove your resume, we delete the stored PDF straight away. Deleted account
+          and related records can remain in backups until they rotate out or the
+          migration archive is deleted.
         </p>
 
         <h2 className="mt-12 scroll-mt-24 font-serif text-2xl font-bold tracking-tight text-foreground">

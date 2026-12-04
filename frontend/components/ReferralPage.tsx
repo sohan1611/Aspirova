@@ -66,7 +66,7 @@ export default function ReferralPage() {
           Invite friends to Aspirova
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Share your link and earn 30 days of Pro Lite when a friend joins.
+          Share your link and earn 30 days of company alerts and the weekly report when a friend joins.
         </p>
       </div>
 
@@ -226,7 +226,7 @@ function ReferralContent({ referral }: { referral: ReferralMe }) {
             <CardDescription>
               {referral.reward_active_until
                 ? `Pro Lite active until ${formatDate(referral.reward_active_until, "long")}`
-                : "Each successful referral grants 30 days of Pro Lite."}
+                : "Each successful referral grants 30 days of company alerts and the weekly report."}
             </CardDescription>
           </CardHeader>
         </Card>

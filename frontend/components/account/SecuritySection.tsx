@@ -284,7 +284,7 @@ export default function SecuritySection({
                 <DialogHeader>
                   <DialogTitle>Delete your account permanently?</DialogTitle>
                   <DialogDescription>
-                    This deletes your profile, saved and tracked listings, saved searches, followed companies, watched programmes, notifications, resume file and embedding, and bug reports. Account access is disabled immediately; failed file or identity cleanup is retried. This cannot be undone. Billing records required by law are kept. Encrypted backups keep 7 daily copies and 4 weekly copies; the migration archive has no automatic expiry. See our{" "}
+                    This deletes your profile, saved and tracked listings, saved searches, followed companies, watched programmes, notifications, resume file and embedding, and bug reports. Account access is disabled immediately. Failed file or identity cleanup is retried. This cannot be undone. Billing records required by law are kept. Routine encrypted backups rotate after 7 days for daily backups and 4 weeks for weekly backups. Your deleted data can remain in those backups until they rotate out. The one-off migration archive taken on 2 November 2026 will be permanently deleted on 1 February 2027. See our{" "}
                     <Link href="/privacy" className="font-medium text-foreground underline underline-offset-4">Privacy Policy</Link>.
                   </DialogDescription>
                 </DialogHeader>

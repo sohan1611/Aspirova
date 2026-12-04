@@ -1,0 +1,100 @@
+name: Postgres Restore Drill
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: App backup object key (blank selects the newest daily backup)
+        required: false
+        type: string
+  schedule:
+    - cron: "0 4 1 * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-drill
+  cancel-in-progress: false
+
+jobs:
+  restore-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: restore_drill
+          # Boot before Actions steps can generate a password. Restrict TCP
+          # to the runner, then replace trust with SCRAM in the first step.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1::5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --log-driver none
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d restore_drill"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Set the disposable database password
+        working-directory: .
+        env:
+          DRILL_CONTAINER: ${{ job.services.postgres.id }}
+          DRILL_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          docker exec -i --user postgres "$DRILL_CONTAINER" psql -X -v ON_ERROR_STOP=1 -d restore_drill \
+            > /dev/null 2>&1 <<< "ALTER ROLE postgres PASSWORD '$password';"
+          docker exec --user postgres "$DRILL_CONTAINER" sh -ec '
+            printf "local all all trust\nhost all all all scram-sha-256\n" > "$PGDATA/pg_hba.conf"
+            pg_ctl reload > /dev/null
+          '
+          echo "RESTORE_DRILL_URL=postgresql://postgres:$password@127.0.0.1:$DRILL_PORT/restore_drill" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL 17 client tools
+        run: |
+          sudo sh -c 'echo "deb https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Verify pg_restore resolves to 17
+        run: pg_restore --version | grep -E '^pg_restore \(PostgreSQL\) 17([. ]|$)'
+
+      - name: Install pgvector in disposable Postgres
+        env:
+          DRILL_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$DRILL_CONTAINER" sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends postgresql-17-pgvector
+          '
+
+      - name: Install dependencies
+        run: |
+          pip install uv
+          uv sync --frozen
+
+      - name: Run restore drill
+        env:
+          BACKUP_S3_ENDPOINT_URL: ${{ secrets.BACKUP_S3_ENDPOINT_URL }}
+          BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET }}
+        run: uv run --no-sync python -m scripts.restore_drill

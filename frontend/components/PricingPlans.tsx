@@ -213,6 +213,7 @@ export default function PricingPlans({
       ? currentPlan.billing
       : "annual");
   const currentPlanKey = currentPlan?.key ?? null;
+  const isLiteSubscriber = currentPlanKey === "pro_lite_monthly" || currentPlanKey === "pro_lite_annual";
   const planLoading = Boolean(accessToken) && planResult?.accessToken !== accessToken;
   const billingLoading = planLoading && billingOverride === null;
   const hasActiveSubscription = currentPlan !== null;
@@ -250,8 +251,6 @@ export default function PricingPlans({
   const byKey = Object.fromEntries(plans.map((p) => [p.key, p]));
   const tiers: Tier[] = [
     { name: "Free", free: byKey.free },
-    // Pro Lite remains monthly-only, including on the Annual view.
-    { name: "Pro Lite", monthly: byKey.pro_lite_monthly },
     { name: "Pro", highlight: true, monthly: byKey.pro_monthly, annual: byKey.pro_annual },
   ];
   return (
@@ -297,7 +296,13 @@ export default function PricingPlans({
         </div>
       </div>
 
-      <div className="mt-8 grid gap-6 md:grid-cols-3">
+      {isLiteSubscriber && (
+        <p className="mt-5 text-center text-sm text-muted-foreground">
+          You&apos;re on Pro Lite — it stays at your current price until you cancel or upgrade.
+        </p>
+      )}
+
+      <div className="mt-8 grid gap-6 md:grid-cols-2">
         {tiers.map((tier) => {
           const plan =
             tier.free ??
@@ -311,13 +316,11 @@ export default function PricingPlans({
           const isFree = tier.name === "Free";
           const price = isFree ? "Free" : rupees(plan.price_paise);
           const billingSuffix = isFree ? null : plan.billing === "annual" ? "/yr" : "/mo";
-          const monthlyOnly = billing === "annual" && !tier.annual && Boolean(tier.monthly);
           const usdPricingPending = !isFree && currency === "USD";
           const isCurrentPlan = currentPlanKey != null && plan.key === currentPlanKey;
           const isCurrentTier =
             currentPlanKey != null &&
-            (tier.monthly?.key === currentPlanKey || tier.annual?.key === currentPlanKey ||
-              (tier.name === "Pro Lite" && currentPlanKey === "pro_lite_annual"));
+            (tier.monthly?.key === currentPlanKey || tier.annual?.key === currentPlanKey);
           const availableAfter =
             currentPlan?.cancel_at_period_end && currentPlan.current_period_end
               ? `Available after ${formatDate(currentPlan.current_period_end)}`
@@ -363,9 +366,6 @@ export default function PricingPlans({
                     </>
                   )}
                 </div>
-                <p className="min-h-5 text-xs leading-5 text-muted-foreground">
-                  {monthlyOnly && !billingLoading ? "Monthly billing only" : "\u00a0"}
-                </p>
               </CardHeader>
               <CardContent className="flex-1">
                 <ul className="space-y-3 text-sm leading-6 text-muted-foreground">
@@ -417,6 +417,10 @@ export default function PricingPlans({
                   >
                     Current plan
                   </Button>
+                ) : isLiteSubscriber && !availableAfter && paymentsEnabled && currency === "INR" ? (
+                  <Button asChild className="w-full">
+                    <Link href="/account?section=subscription">Upgrade to Pro</Link>
+                  </Button>
                 ) : hasActiveSubscription ? (
                   <Button
                     variant={tier.highlight ? "default" : "outline"}
@@ -447,9 +451,8 @@ export default function PricingPlans({
 
       {hasActiveSubscription && !isFallback && (
         <p className="mt-5 text-center text-xs text-muted-foreground">
-          <strong>Changing plans?</strong> Razorpay can&apos;t modify an active subscription.
-          Cancel your current plan &mdash; you&apos;ll keep full access until it ends &mdash; then
-          subscribe to any plan you like.
+          To change plans, schedule cancellation from your account. You&apos;ll keep access until
+          your current subscription ends, then you can return here to subscribe to Pro.
         </p>
       )}
 

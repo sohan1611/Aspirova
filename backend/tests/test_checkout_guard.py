@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,8 @@ from api.deps import get_db
 from api.main import app
 from core import models
 from core.config import get_settings
+from core.gating import get_features
+from scripts.seed_plans import PRO_LITE_FEATURES
 
 
 @pytest.fixture
@@ -244,15 +247,11 @@ def test_checkout_unprovisioned_paid_plan_still_returns_503(
     assert razorpay_calls == []
 
 
+@pytest.mark.parametrize("key", ["pro_lite_annual", "pro_lite_monthly"])
 def test_checkout_retired_plan_returns_410(
-    client: TestClient, db_session: Session, razorpay_calls: list[dict[str, Any]]
+    client: TestClient, db_session: Session, razorpay_calls: list[dict[str, Any]], key: str
 ) -> None:
-    """pro_lite_annual is withdrawn from sale (founder decision 2026-07-22):
-    under the cancel-then-resubscribe policy a mistaken purchase would lock the
-    customer into the bottom tier for a full year. The plans row still exists -
-    checkout must refuse it even via a direct API call, before any Razorpay
-    interaction."""
-    retired = db_session.scalar(select(models.Plan).where(models.Plan.key == "pro_lite_annual"))
+    retired = db_session.scalar(select(models.Plan).where(models.Plan.key == key))
     assert retired is not None
     retired.razorpay_plan_id = f"plan_retired_{uuid.uuid4().hex}"
     db_session.flush()
@@ -262,3 +261,111 @@ def test_checkout_retired_plan_returns_410(
     assert response.status_code == 410
     assert response.json() == {"detail": "This plan is no longer offered."}
     assert razorpay_calls == []
+
+
+@pytest.mark.parametrize("key", ["pro_lite_annual", "pro_lite_monthly"])
+@pytest.mark.parametrize("route", ["upgrade", "switch-to-annual"])
+def test_plan_change_cannot_start_into_retired_lite(
+    client: TestClient, key: str, route: str
+) -> None:
+    assert client.post(f"/payments/{route}/{key}").status_code == 410
+
+
+@pytest.mark.parametrize(
+    "route, key, kind",
+    [
+        ("upgrade", "pro_lite_monthly", "same_period_upgrade"),
+        ("switch-to-annual", "pro_lite_annual", "monthly_to_annual_switch"),
+    ],
+)
+def test_pending_plan_change_cannot_apply_retired_lite(
+    client: TestClient,
+    db_session: Session,
+    user: models.User,
+    paid_plan: models.Plan,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    key: str,
+    kind: str,
+) -> None:
+    retired = db_session.scalar(select(models.Plan).where(models.Plan.key == key))
+    assert retired is not None
+    subscription = models.Subscription(user_id=user.id, plan_id=paid_plan.id, status="active")
+    db_session.add(subscription)
+    db_session.flush()
+    order = models.SubscriptionUpgrade(
+        user_id=user.id,
+        subscription_id=subscription.id,
+        from_plan_id=paid_plan.id,
+        to_plan_id=retired.id,
+        amount_paise=1_000,
+        razorpay_order_id=f"order_retired_{uuid.uuid4().hex}",
+        status="pending",
+        kind=kind,
+    )
+    db_session.add(order)
+    db_session.flush()
+    provider = SimpleNamespace(utility=SimpleNamespace(verify_payment_signature=lambda _: None))
+    monkeypatch.setattr("api.payments._razorpay_client", lambda: provider)
+
+    response = client.post(
+        f"/payments/{route}/verify",
+        json={
+            "razorpay_order_id": order.razorpay_order_id,
+            "razorpay_payment_id": "pay_offline_test",
+            "razorpay_signature": "offline_test",
+        },
+    )
+
+    assert response.status_code == 410
+    db_session.refresh(subscription)
+    db_session.refresh(order)
+    assert subscription.plan_id == paid_plan.id
+    assert order.status == "pending"
+
+
+def test_lite_subscriber_keeps_access_and_can_move_to_pro(
+    client: TestClient,
+    db_session: Session,
+    user: models.User,
+    razorpay_calls: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lite = db_session.scalar(select(models.Plan).where(models.Plan.key == "pro_lite_monthly"))
+    pro = db_session.scalar(select(models.Plan).where(models.Plan.key == "pro_monthly"))
+    assert lite is not None and pro is not None
+    assert lite.price_paise == 3900
+    pro.razorpay_plan_id = f"plan_pro_{uuid.uuid4().hex}"
+    lite_subscription = models.Subscription(
+        user_id=user.id,
+        plan_id=lite.id,
+        status="active",
+        razorpay_sub_id=f"sub_lite_{uuid.uuid4().hex}",
+        current_period_end=datetime.now(timezone.utc) + timedelta(days=15),
+    )
+    db_session.add(lite_subscription)
+    db_session.flush()
+
+    assert get_features(db_session, user) == PRO_LITE_FEATURES
+    assert client.post("/payments/checkout/pro_lite_monthly").status_code == 410
+
+    cancellations = []
+
+    def cancel(subscription_id: str, payload: dict) -> None:
+        cancellations.append((subscription_id, payload))
+
+    provider = SimpleNamespace(subscription=SimpleNamespace(cancel=cancel))
+    monkeypatch.setattr("api.account._razorpay_client", lambda: provider)
+    assert client.post("/subscription/cancel").status_code == 200
+    assert cancellations == [(lite_subscription.razorpay_sub_id, {"cancel_at_cycle_end": 1})]
+    db_session.refresh(lite_subscription)
+    assert lite_subscription.cancel_at_period_end
+    assert get_features(db_session, user) == PRO_LITE_FEATURES
+    assert client.post("/payments/checkout/pro_monthly").status_code == 409
+    assert razorpay_calls == []
+
+    # The existing end-of-cycle webhook moves the old subscription to canceled.
+    lite_subscription.status = "canceled"
+    db_session.flush()
+    assert client.post("/payments/checkout/pro_monthly").status_code == 200
+    assert [call["plan_id"] for call in razorpay_calls] == [pro.razorpay_plan_id]

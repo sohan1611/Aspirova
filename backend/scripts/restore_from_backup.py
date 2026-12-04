@@ -23,13 +23,15 @@ def download_backup(client, bucket: str, key: str, local_path: str) -> None:
     client.download_file(bucket, key, local_path)
 
 
-def restore_database(target_database_url: str, dump_path: str) -> None:
+def restore_database(target_database_url: str, dump_path: str, *, strict: bool = False) -> bool:
+    flags = ["--exit-on-error", "--no-acl"] if strict else []
     result = subprocess.run(
         [
             "pg_restore",
             "--clean",
             "--if-exists",
             "--no-owner",
+            *flags,
             "--dbname",
             to_libpq_url(target_database_url),
             dump_path,
@@ -37,12 +39,11 @@ def restore_database(target_database_url: str, dump_path: str) -> None:
         capture_output=True,
         text=True,
     )
-    # pg_restore commonly exits 1 on harmless warnings (e.g. "role ... does
-    # not exist" from --no-owner ignoring ownership commands it can't
-    # apply) - a real failure additionally has no restored objects at all,
-    # which the caller's own verification query catches; exit code alone
-    # is not a reliable pass/fail signal for pg_restore.
-    logger.info("pg_restore exit=%d stderr=%s", result.returncode, result.stderr)
+    if not strict:
+        logger.info("pg_restore exit=%d stderr=%s", result.returncode, result.stderr)
+    # A strict drill omits production role grants and uses the exit status.
+    # Its captured diagnostics may include row data, so never log them.
+    return result.returncode == 0
 
 
 def main() -> None:
