@@ -7,6 +7,7 @@ from typing import Any, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import (
     RetriedResponse,
     USER_AGENT,
@@ -183,7 +184,7 @@ class ArbeitnowAdapter:
             category=classify_student_role(title, job_types),
             description_raw=extract_text(_as_text(job.get("description"))),
             apply_url=raw.source_url,
-            posted_at=_parse_datetime(job.get("created_at")),
+            **posting_date_fields(self.source_slug, job.get("created_at"), _parse_datetime),
             deadline=None,
             meta={
                 "platform": "arbeitnow",

@@ -50,6 +50,8 @@ export interface EligibilityFacts {
   timezones?: EligibilityFact<{ min: number; max: number }>;
 }
 
+export type PostedAtKind = "published" | "updated" | "first_seen" | "unknown";
+
 export interface OpportunityListItem {
   last_verified_at?: string | null;
   freshness?: "fresh" | "stale" | null;
@@ -74,6 +76,7 @@ export interface OpportunityListItem {
   closed_at: string | null;
   deadline_confidence: "explicit" | "inferred" | "unknown";
   posted_at: string | null;
+  posted_at_kind?: PostedAtKind | null;
   last_seen_at: string;
   is_hidden: boolean;
   summary: string | null;

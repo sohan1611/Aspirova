@@ -7,6 +7,7 @@ from typing import Any, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import first_date_value, posting_date_fields
 from core.domains import http_url
 from crawlers.common import (
     USER_AGENT,
@@ -212,12 +213,16 @@ class HimalayasAdapter:
                 _as_text(job.get("description") or job.get("jobDescription"))
             ),
             apply_url=apply_url,
-            posted_at=_parse_datetime(
-                job.get("publishedDate")
-                or job.get("pubDate")
-                or job.get("postedAt")
-                or job.get("createdAt")
-                or job.get("created_at")
+            **posting_date_fields(
+                self.source_slug,
+                first_date_value(
+                    job.get("publishedDate"),
+                    job.get("pubDate"),
+                    job.get("postedAt"),
+                    job.get("createdAt"),
+                    job.get("created_at"),
+                ),
+                _parse_datetime,
             ),
             deadline=None,
             meta={

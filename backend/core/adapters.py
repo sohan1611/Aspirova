@@ -6,9 +6,10 @@ ingestion pipeline never changes.
 from datetime import datetime
 from typing import Iterable, Literal, Protocol
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from core.destination_facts import public_host
+from core.posting_dates import PostedAtKind
 
 
 class RawListing(BaseModel):
@@ -39,6 +40,8 @@ class NormalizedListing(BaseModel):
     description_raw: str
     apply_url: str
     posted_at: datetime | None = None
+    posted_at_kind: PostedAtKind | None = None
+    source_posted_at: object = Field(default=None, exclude=True)
     deadline: datetime | None = None
     meta: dict | None = None
     deadline_confidence: Literal["explicit", "inferred", "unknown"] = "unknown"

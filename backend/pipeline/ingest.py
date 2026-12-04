@@ -42,14 +42,17 @@ import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from core import models
 from core.adapters import NormalizedListing, RawListing
 from core.destination import DIRECT_SOURCE_SLUGS, classify_destination
 from core.listing_safety import has_manual_closure, safety_flag
+from core.posting_dates import sanitize_posting_date
 from core.summarise import summarise_description
 from core.textclean import fix_multiline_text, fix_text
 from pipeline.competition_signals import merge_competition_signals
@@ -76,6 +79,7 @@ def _listing_meta(
         "alert_reopened_after",
         "alert_reopened_at",
         "liveness_reopened_at",
+        "raw_posted_at",
     }
     incoming = {k: v for k, v in _copy_meta(normalized.meta).items() if k not in protected}
     meta = {**_copy_meta(existing), **incoming}
@@ -393,11 +397,13 @@ def _content_change_diff(
             is_remote=normalized.is_remote,
             apply_url=normalized.apply_url,
             category=normalized.category,
-            posted_at=normalized.posted_at,
             description_raw=description,
             skills=extract_opportunity_skills(
                 title, description or "", company_name=normalized.company_name
             ),
+        )
+        values["posted_at"], values["posted_at_kind"] = _posting_date_values(
+            opportunity, raw.source_slug, normalized, refresh=True
         )
         if "deadline_override" not in (opportunity.meta or {}):
             values.update(
@@ -436,14 +442,85 @@ def _content_change_diff(
     }
 
 
-def _fills_posted_at(
-    opportunity: models.Opportunity, raw: RawListing, normalized: NormalizedListing
-) -> bool:
-    return (
-        opportunity.posted_at is None
-        and normalized.posted_at is not None
-        and opportunity.primary_source in (None, raw.source_slug)
+def _posting_date_values(
+    opportunity: models.Opportunity,
+    source: str,
+    normalized: NormalizedListing,
+    *,
+    refresh: bool,
+) -> tuple[datetime | None, str | None]:
+    current = (opportunity.posted_at, opportunity.posted_at_kind)
+    incoming = (
+        normalized.posted_at,
+        normalized.posted_at_kind if normalized.posted_at is not None else None,
     )
+    if opportunity.primary_source not in (None, source):
+        return current
+    # Some Greenhouse payloads omit first_published. Keep publication evidence
+    # once obtained, and promote legacy rows even on a byte-identical payload.
+    if source == "greenhouse":
+        if opportunity.posted_at_kind == "published" and normalized.posted_at_kind != "published":
+            return current
+        if incoming[1] == "published" and opportunity.posted_at_kind != "published":
+            return incoming
+    if (
+        refresh
+        or opportunity.posted_at is None
+        or (opportunity.posted_at_kind is None and opportunity.posted_at == normalized.posted_at)
+    ):
+        return incoming
+    return current
+
+
+def _stamp_posting_date(
+    opportunity: models.Opportunity,
+    source: str,
+    normalized: NormalizedListing,
+    rejected_date_meta: dict | None,
+    *,
+    refresh: bool,
+    unlocked_session: Session | None = None,
+) -> None:
+    if opportunity.primary_source not in (None, source):
+        return
+    date, kind = _posting_date_values(
+        opportunity, source, normalized, refresh=refresh or rejected_date_meta is not None
+    )
+    if (date, kind) != (opportunity.posted_at, opportunity.posted_at_kind):
+        if (
+            unlocked_session is not None
+            and source == "greenhouse"
+            and normalized.posted_at_kind != "published"
+        ):
+            # The cheap re-stamp path works from a board cache. Guard the SQL write
+            # in case a concurrent ingest obtained first_published after it loaded.
+            table = models.Opportunity.__table__
+            stored = (
+                unlocked_session.connection()
+                .execute(
+                    update(table)
+                    .where(
+                        table.c.id == opportunity.id,
+                        or_(table.c.primary_source.is_(None), table.c.primary_source == source),
+                        table.c.posted_at_kind.is_distinct_from("published"),
+                    )
+                    .values(posted_at=date, posted_at_kind=kind)
+                    .returning(table.c.posted_at, table.c.posted_at_kind)
+                )
+                .one_or_none()
+            )
+            if stored is None:
+                unlocked_session.expire(opportunity, ["posted_at", "posted_at_kind"])
+            else:
+                set_committed_value(opportunity, "posted_at", stored.posted_at)
+                set_committed_value(opportunity, "posted_at_kind", stored.posted_at_kind)
+        else:
+            opportunity.posted_at, opportunity.posted_at_kind = date, kind
+    if (
+        rejected_date_meta
+        and (opportunity.meta or {}).get("raw_posted_at") != rejected_date_meta["raw_posted_at"]
+    ):
+        opportunity.meta = {**(opportunity.meta or {}), **rejected_date_meta}
 
 
 def _upgrade_direct_apply_url(
@@ -451,12 +528,14 @@ def _upgrade_direct_apply_url(
     raw: RawListing,
     normalized: NormalizedListing,
     changed_slugs: set[str] | None,
-) -> None:
+) -> bool:
     if _would_upgrade_direct_apply_url(opportunity, raw):
         opportunity.apply_url = normalized.apply_url
         opportunity.primary_source = raw.source_slug
         if changed_slugs is not None:
             changed_slugs.add(opportunity.slug)
+        return True
+    return False
 
 
 def ingest_one(
@@ -472,7 +551,7 @@ def ingest_one(
     """Returns (opportunity, is_new_canonical_opportunity).
 
     Idempotent: a repeat call with byte-identical raw content (same
-    content_hash) is a near-no-op - only last_seen_at is touched.
+    content_hash) is a near-no-op unless posting evidence needs a refresh.
     """
 
     def mark_seen(opportunity: models.Opportunity) -> None:
@@ -482,12 +561,16 @@ def ingest_one(
         else:
             opportunity.last_seen_at = func.now()
 
+    posted_at, rejected_date_meta = sanitize_posting_date(
+        normalized.posted_at, normalized.source_posted_at, None, now=datetime.now(UTC)
+    )
     normalized = normalized.model_copy(
         update={
             "title": fix_text(normalized.title),
             "company_name": fix_text(normalized.company_name),
             "location": fix_text(normalized.location),
             "description_raw": fix_multiline_text(normalized.description_raw),
+            "posted_at": posted_at,
         }
     )
     country = normalized.country or derive_country(normalized.location)
@@ -525,17 +608,25 @@ def ingest_one(
             return cached, False
         payload_changed = raw_row.content_hash != raw.content_hash
         diff = _content_change_diff(cached, normalized, country, raw) if payload_changed else set()
-        if diff <= {"posted_at"} and not _would_upgrade_direct_apply_url(cached, raw):
-            # Nothing a student sees changes, so no lock and no per-listing
-            # SELECT: last_seen_at is stamped in bulk through seen ids, and the
-            # raw row plus a moved or missing posted_at flush as narrow UPDATEs
+        if diff <= {"posted_at", "posted_at_kind"} and not _would_upgrade_direct_apply_url(
+            cached, raw
+        ):
+            # Date-only changes skip the per-listing locking SELECT.
+            # last_seen_at is stamped in bulk through seen ids, and the
+            # raw row plus posting-date changes flush as narrow UPDATEs
             # of only those columns (batched at the next commit), which cannot
             # overwrite a founder correction to any other field.
             if payload_changed:
                 raw_row.content_hash = raw.content_hash
                 raw_row.raw_payload = raw.raw_payload
-            if "posted_at" in diff or _fills_posted_at(cached, raw, normalized):
-                cached.posted_at = normalized.posted_at
+            _stamp_posting_date(
+                cached,
+                raw.source_slug,
+                normalized,
+                rejected_date_meta,
+                refresh=payload_changed,
+                unlocked_session=session,
+            )
             mark_seen(cached)
             if not raw_row.processed:
                 raw_row.processed = True
@@ -552,7 +643,7 @@ def ingest_one(
                 session, board_state, opportunity, source_id, raw, raw_row, is_primary=False
             )
             return opportunity, False
-        _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
+        upgraded = _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
         content_changed = raw_row.content_hash != raw.content_hash
 
         if content_changed:
@@ -584,7 +675,6 @@ def ingest_one(
                 opportunity.is_remote = normalized.is_remote
                 opportunity.apply_url = normalized.apply_url
                 opportunity.category = normalized.category
-                opportunity.posted_at = normalized.posted_at
                 if "deadline_override" not in (opportunity.meta or {}):
                     opportunity.deadline = normalized.deadline
                     opportunity.deadline_confidence = normalized.deadline_confidence
@@ -630,17 +720,13 @@ def ingest_one(
             ):
                 changed_slugs.add(opportunity.slug)
 
-        # Fill a missing posting date from the primary source even when the raw
-        # payload is unchanged (an adapter learned to read the source's date), but
-        # never overwrite one: upstreams re-stamp unchanged listings. Not added to
-        # changed_slugs, so a first crawl that dates many rows cannot start a burst
-        # of page revalidations; pages pick the date up on their normal ISR cycle.
-        if (
-            opportunity.posted_at is None
-            and normalized.posted_at is not None
-            and opportunity.primary_source in (None, raw.source_slug)
-        ):
-            opportunity.posted_at = normalized.posted_at
+        _stamp_posting_date(
+            opportunity,
+            raw.source_slug,
+            normalized,
+            rejected_date_meta,
+            refresh=content_changed or upgraded,
+        )
 
         mark_seen(opportunity)
         raw_row.processed = True
@@ -665,6 +751,7 @@ def ingest_one(
         raw_row.content_hash = raw.content_hash
         raw_row.raw_payload = raw.raw_payload
 
+    upgraded = False
     title_normalized = normalize_title(normalized.title)
     # Real DB query, deliberately not batched away - see module docstring.
     # Autoflush keeps this consistent with any new opportunity created
@@ -686,7 +773,7 @@ def ingest_one(
                 session, board_state, match, source_id, raw, raw_row, is_primary=False
             )
             return match, False
-        _upgrade_direct_apply_url(match, raw, normalized, changed_slugs)
+        upgraded = _upgrade_direct_apply_url(match, raw, normalized, changed_slugs)
         if len(normalized.description_raw or "") > len(match.description_raw or ""):
             match.description_raw = normalized.description_raw
             match.skills = extract_opportunity_skills(
@@ -729,7 +816,7 @@ def ingest_one(
                     session, board_state, opportunity, source_id, raw, raw_row, is_primary=False
                 )
                 return opportunity, False
-            _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
+            upgraded = _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
             if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
                 opportunity.description_raw = normalized.description_raw
                 opportunity.skills = extract_opportunity_skills(
@@ -765,6 +852,7 @@ def ingest_one(
                 summary=summary,
                 apply_url=normalized.apply_url,
                 posted_at=normalized.posted_at,
+                posted_at_kind=normalized.posted_at_kind if normalized.posted_at else None,
                 deadline=normalized.deadline,
                 meta=meta,
                 deadline_confidence=normalized.deadline_confidence,
@@ -777,6 +865,10 @@ def ingest_one(
         opportunity.meta = _listing_meta(normalized, country, opportunity.meta)
         if changed_slugs is not None and previous_role_meta != _role_display_meta(opportunity.meta):
             changed_slugs.add(opportunity.slug)
+
+    _stamp_posting_date(
+        opportunity, raw.source_slug, normalized, rejected_date_meta, refresh=upgraded
+    )
 
     if is_new and changed_slugs is not None:
         changed_slugs.add(opportunity.slug)

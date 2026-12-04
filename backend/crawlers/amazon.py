@@ -14,6 +14,7 @@ from typing import Any, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -165,16 +166,6 @@ class AmazonAdapter:
             ]
             location = ", ".join(part for part in location_parts if part) or None
 
-        posted_at: datetime | None = None
-        posted_date = job.get("posted_date")
-        if posted_date:
-            try:
-                posted_at = datetime.strptime(str(posted_date), "%B %d, %Y")
-                if posted_at.tzinfo is None:
-                    posted_at = posted_at.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                posted_at = None
-
         try:
             description_raw = extract_text(_as_text(job.get("description_short")))
         except (TypeError, ValueError):
@@ -193,7 +184,13 @@ class AmazonAdapter:
             category=classify_category(title),
             description_raw=description_raw,
             apply_url=raw.source_url,
-            posted_at=posted_at,
+            **posting_date_fields(
+                self.source_slug,
+                job.get("posted_date"),
+                lambda value: datetime.strptime(str(value), "%B %d, %Y").replace(
+                    tzinfo=timezone.utc
+                ),
+            ),
             deadline=None,
             deadline_confidence="unknown",
         )

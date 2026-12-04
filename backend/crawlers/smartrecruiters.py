@@ -4,6 +4,7 @@ from typing import Any, Literal
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import USER_AGENT
 from crawlers.common import build_http_timeout
 from crawlers.common import build_listings
@@ -99,7 +100,9 @@ class SmartRecruitersAdapter:
             location=_clean_location(location),
             description_raw=_extract_description(detail),
             apply_url=apply_url,
-            posted_at=_parse_released_date(detail.get("releasedDate")),
+            **posting_date_fields(
+                self.source_slug, detail.get("releasedDate"), _parse_released_date
+            ),
             deadline=None,
             deadline_confidence="unknown",
             is_remote=location.get("remote") is True,

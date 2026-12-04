@@ -23,12 +23,12 @@ which resolves/creates the Company row per listing rather than assuming
 one fixed company_id for the whole batch.
 """
 
-from datetime import datetime
 from typing import Literal
 
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -92,10 +92,6 @@ class RemoteOkAdapter:
         company_name = extract_text(job["company"])
         description_raw = extract_text(job.get("description"))
 
-        posted_at: datetime | None = None
-        if job.get("date"):
-            posted_at = datetime.fromisoformat(job["date"])
-
         return NormalizedListing(
             source_slug=self.source_slug,
             external_id=raw.external_id,
@@ -110,7 +106,7 @@ class RemoteOkAdapter:
             category=classify_category(title),
             description_raw=description_raw,
             apply_url=raw.source_url,
-            posted_at=posted_at,
+            **posting_date_fields(self.source_slug, job.get("date")),
             deadline=None,
             deadline_confidence="unknown",
         )

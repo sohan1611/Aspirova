@@ -113,7 +113,7 @@ class MeityCareersAdapter(GovernmentAdapter):
             "description": description or title,
             "deadline": iso(due),
             "confidence": "explicit" if due else "unknown",
-            "posted_at": iso(parse_date(acf.get("published_date"))),
+            "posted_at": acf.get("published_date") or None,
             # The real BHASHINI title paraphrases 'young professionals'; the
             # accompanying source label states the role exactly.
             "role_label": acf.get("pdf_title") or "",

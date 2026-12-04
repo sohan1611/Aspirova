@@ -1,12 +1,12 @@
 """Adapter for public Keka careers boards."""
 
 import re
-from datetime import datetime
 from typing import Any, Literal
 
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import USER_AGENT
 from crawlers.common import build_http_timeout
 from crawlers.common import build_listings
@@ -157,14 +157,6 @@ class KekaAdapter:
                         location_parts.append(value.strip())
                 location = ", ".join(location_parts)
 
-        posted_at = None
-        published_on = job.get("publishedOn")
-        if isinstance(published_on, str) and published_on:
-            try:
-                posted_at = datetime.fromisoformat(published_on.replace("Z", "+00:00"))
-            except ValueError:
-                pass
-
         job_id = job.get("id")
         if isinstance(job_id, bool) or not isinstance(job_id, (int, str)):
             job_id = getattr(raw, "external_id", "")
@@ -179,7 +171,7 @@ class KekaAdapter:
             location=location,
             description_raw=description,
             apply_url=self._job_url(external_id),
-            posted_at=posted_at,
+            **posting_date_fields(self.source_slug, job.get("publishedOn")),
             deadline=None,
             deadline_confidence="unknown",
             is_remote=bool(_REMOTE_PATTERN.search(f"{title} {location}")),

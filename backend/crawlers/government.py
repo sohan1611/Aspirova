@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -322,9 +323,7 @@ class GovernmentAdapter:
             category=notice_category(record["title"]),
             description_raw=extract_text(record.get("description") or record["title"]),
             apply_url=raw.source_url,
-            posted_at=(
-                datetime.fromisoformat(record["posted_at"]) if record.get("posted_at") else None
-            ),
+            **posting_date_fields(self.source_slug, record.get("posted_at"), parse_date),
             deadline=deadline,
             deadline_confidence=record.get("confidence", "unknown") if deadline else "unknown",
             meta={

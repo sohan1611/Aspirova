@@ -10,12 +10,12 @@ boolean, no location-string heuristics needed to infer it (contrast
 crawlers/greenhouse.py's substring-matching fallback).
 """
 
-from datetime import datetime
 from typing import Literal
 
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings, content_hash
 from pipeline.normalize import classify_category
 
@@ -94,10 +94,6 @@ class AshbyAdapter:
         job = raw.raw_payload
         title = job["title"]
 
-        posted_at: datetime | None = None
-        if job.get("publishedAt"):
-            posted_at = datetime.fromisoformat(job["publishedAt"])
-
         return NormalizedListing(
             source_slug=self.source_slug,
             external_id=raw.external_id,
@@ -109,7 +105,7 @@ class AshbyAdapter:
             category=classify_category(title),
             description_raw=job.get("descriptionPlain") or "",
             apply_url=job["jobUrl"],
-            posted_at=posted_at,
+            **posting_date_fields(self.source_slug, job.get("publishedAt")),
             deadline=None,
             deadline_confidence="unknown",
         )

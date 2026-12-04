@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from core.domains import clean_domain
 from crawlers.common import USER_AGENT, build_http_timeout, content_hash, request_with_retries
 from pipeline.location_country import derive_country
@@ -247,7 +248,7 @@ class GithubListsAdapter:
             category=category,
             description_raw=summary,
             apply_url=raw.source_url,
-            posted_at=_posted_at(record.get("date_posted")),
+            **posting_date_fields(self.source_slug, record.get("date_posted"), _posted_at),
             deadline_confidence="unknown",
             meta={
                 "summary_source": "extracted",

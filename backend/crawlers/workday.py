@@ -16,6 +16,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 
 from core.adapters import NormalizedListing, RawListing
+from core.posting_dates import posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -404,6 +405,18 @@ class WorkdayAdapter:
         )
         country = derive_country(country_name) if isinstance(country_name, str) else None
         title = info["title"]
+        posting_date = posting_date_fields(
+            self.source_slug, info.get("startDate"), lambda value: parse_posted_at(value, None)
+        )
+        if posting_date["posted_at"] is None:
+            posted_on = posting_date_fields(
+                self.source_slug,
+                info.get("postedOn"),
+                lambda value: parse_posted_at(None, value),
+                kind="published",
+            )
+            if posted_on["posted_at"] is not None or posting_date["source_posted_at"] is None:
+                posting_date = posted_on
         return NormalizedListing(
             source_slug=self.source_slug,
             external_id=raw.external_id,
@@ -416,7 +429,7 @@ class WorkdayAdapter:
             category=classify_student_role(title),
             description_raw=extract_text(info.get("jobDescription")),
             apply_url=info.get("externalUrl") or raw.source_url,
-            posted_at=parse_posted_at(info.get("startDate"), info.get("postedOn")),
+            **posting_date,
             deadline_confidence="unknown",
             meta={
                 "time_type": info.get("timeType"),

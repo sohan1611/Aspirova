@@ -25,6 +25,7 @@ import SimilarOpportunitiesList from "@/components/SimilarOpportunitiesList";
 import { splitDescriptionSections } from "@/lib/descriptionSections";
 import { getOpportunity, getSimilarOpportunities } from "@/lib/api";
 import { formatDate } from "@/lib/date";
+import { listingTimestamp, sourceDateLabel } from "@/lib/listingDates";
 import { describeApply, describeVerification, destinationFacts } from "@/lib/applyDestination";
 import {
   competitionMode,
@@ -172,13 +173,15 @@ export default async function OpportunityPage({ params }: PageProps) {
     : estimated
       ? `This estimated deadline may be wrong. ${verification.closedCaption}`
       : `This deadline has passed. ${verification.closedCaption}`;
-  // Never invents a posted date: when posted_at is missing, this says only
-  // when we first found the listing, not when it went up.
+  const sourceDate = listingTimestamp(opportunity.posted_at) === null ? null : opportunity.posted_at;
+  const lastSeenDate = listingTimestamp(opportunity.last_seen_at) === null ? null : opportunity.last_seen_at;
+  const postingLabel = sourceDateLabel(opportunity.posted_at_kind);
+  const postingText = sourceDate ? `${postingLabel} ${formatDate(sourceDate, "long")}` : null;
+  const seenText = lastSeenDate ? `Seen ${formatDate(lastSeenDate, "long")}` : null;
+  const ageEvidence = postingText ?? `Aspirova first found this listing on ${formatDate(opportunity.first_seen_at, "long")}`;
   const staleCaption = !opportunity.is_stale
     ? `Aspirova hasn't confirmed this listing within its source's check window. Check the source before applying. ${verification.statusCaption}`
-    : opportunity.posted_at
-    ? `This was posted ${formatDate(opportunity.posted_at, "long")} — over 10 months ago — and Aspirova can't confirm it's still open. ${verification.statusCaption}`
-    : `Aspirova first found this listing on ${formatDate(opportunity.first_seen_at, "long")}, over 10 months ago; its original posting date isn't available. We can't confirm it's still open. ${verification.statusCaption}`;
+    : `${ageEvidence}, over 10 months ago. Aspirova can't confirm this listing is still open. ${verification.statusCaption}`;
   const locationSummary = summarizeLocation(opportunity.location);
   const isRole = opportunity.category === "internship" || opportunity.category === "job";
   const payText = isRole ? formatCompensation(opportunity.meta) : null;
@@ -301,9 +304,9 @@ export default async function OpportunityPage({ params }: PageProps) {
                 </p>
               )}
 
-              {opportunity.posted_at && (
+              {(postingText || seenText) && (
                 <p className="mt-3 text-sm text-muted-foreground">
-                  Posted {formatDate(opportunity.posted_at, "long")}
+                  {postingText ?? seenText}
                 </p>
               )}
             </header>

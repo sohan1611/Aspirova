@@ -39,7 +39,7 @@ function RoleRow({ item }: { item: OpportunityListItem }) {
   return <>
     <Link href={`/opportunity/${item.slug}`} className={`${linkClass} break-words`}>{item.title}</Link>
     <p className="text-xs text-muted-foreground">{item.company?.name}</p>
-    <ListingFreshness postedAt={item.posted_at} lastSeenAt={item.last_seen_at} absoluteText={formatDateUtc(date)} />
+    <ListingFreshness postedAt={item.posted_at} postedAtKind={item.posted_at_kind} lastSeenAt={item.last_seen_at} absoluteText={formatDateUtc(date)} />
   </>;
 }
 

@@ -141,6 +141,21 @@ def test_recent_feed_uses_posting_date_and_first_seen_fallback(client, search_so
     ]
 
 
+def test_recent_feed_and_search_order_edits_by_first_seen(client, db_session, search_sort_rows):
+    company, query, rows, _relevance = search_sort_rows
+    edited, published, undated = rows
+    edited.posted_at = edited.first_seen_at
+    edited.first_seen_at -= timedelta(days=30)
+    edited.posted_at_kind = "updated"
+    published.posted_at_kind = "published"
+    db_session.flush()
+
+    params = {"company": company.slug, "sort": "recent"}
+    expected = [undated.slug, published.slug, edited.slug]
+    assert _slugs(client.get("/feed", params=params)) == expected
+    assert _slugs(client.get("/search", params={**params, "q": query})) == expected
+
+
 @pytest.mark.parametrize("sort", ["recent", "deadline", "student", "prize"])
 def test_search_sorts_both_matching_paths_with_stable_pagination(
     client, db_session, search_sort_rows, sort

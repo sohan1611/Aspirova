@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from core.adapters import NormalizedListing, RawListing, SourceAdapter
+from core.posting_dates import first_date_value, posting_date_fields
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -106,7 +107,11 @@ class RecruiteeAdapter(SourceAdapter):
             description_raw=extract_text(offer.get("description")),
             apply_url=apply_url or source_url,
             source_url=source_url,
-            posted_at=self._parse_datetime(offer.get("published_at") or offer.get("created_at")),
+            **posting_date_fields(
+                self.source_slug,
+                first_date_value(offer.get("published_at"), offer.get("created_at")),
+                self._parse_datetime,
+            ),
             deadline=None,
             deadline_confidence="unknown",
         )
