@@ -491,12 +491,22 @@ def test_sql_freshness_matches_python_and_read_only_measurement(db_session):
 
 
 def test_recovery_revalidation_selects_only_stale_or_closed_returned_rows(db_session):
+    # _note_freshness_recoveries compares against the database clock (func.now()),
+    # so these rows are dated from the real clock. Dated from the fixed NOW, the
+    # "seen an hour ago" row turned stale once NOW fell a week behind (3 Dec 2026).
+    now = datetime.now(timezone.utc)
+
+    def row(age, **kwargs):
+        item = listing(**kwargs)
+        item.last_seen_at = now - timedelta(hours=age)
+        return item
+
     rows = [
-        listing(age=1000),
-        listing(age=1),
-        listing(age=1, closed_at=NOW - timedelta(days=1)),
-        listing(age=1000, posted_at=NOW - timedelta(days=400)),
-        listing(age=1000),
+        row(1000),
+        row(1),
+        row(1, closed_at=now - timedelta(days=1)),
+        row(1000, posted_at=now - timedelta(days=400)),
+        row(1000),
     ]
     db_session.add_all(rows)
     db_session.flush()
