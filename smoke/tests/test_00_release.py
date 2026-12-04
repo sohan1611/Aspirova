@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import Error, Page
 
-from conftest import require_unblocked_response
+from conftest import require_unblocked_response, site_headers
 
 RELEASE_HEADER = "x-aspirova-release"
 
@@ -38,7 +38,10 @@ def test_release_stamp(expected_sha: str, page: Page, site_url: str) -> None:
             label = f"{method} {path}"
             try:
                 response = page.request.fetch(
-                    url, method=method, timeout=min(10_000, remaining_ms)
+                    url,
+                    method=method,
+                    headers=site_headers(url),
+                    timeout=min(10_000, remaining_ms),
                 )
             except Error as error:
                 request_errors[label] = str(error)
@@ -67,7 +70,7 @@ def test_release_stamp(expected_sha: str, page: Page, site_url: str) -> None:
 
 def test_home_html_has_no_name_helper(page: Page, site_url: str) -> None:
     url = f"{site_url}/"
-    response = page.request.get(url, timeout=60_000)
+    response = page.request.get(url, headers=site_headers(url), timeout=60_000)
     try:
         require_unblocked_response(response)
         assert response.status == 200, f"{url} returned {response.status}, expected 200"

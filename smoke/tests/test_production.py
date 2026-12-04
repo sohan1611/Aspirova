@@ -16,7 +16,7 @@ from calendar_coverage import (
     source_digest,
     wait_for_deployed_coverage,
 )
-from conftest import Diagnostics, require_unblocked_response
+from conftest import Diagnostics, require_unblocked_response, site_headers
 from provenance import card_label_problems, disclosure_problem
 
 VIEWPORTS = [
@@ -40,7 +40,7 @@ def test_calendar_coverage(
     url = f"{api_url}/calendar/coverage"
 
     def fetch() -> tuple[int, dict | None]:
-        response = page.request.get(url, timeout=60_000)
+        response = page.request.get(url, headers=site_headers(url), timeout=60_000)
         try:
             require_unblocked_response(response)
             try:
@@ -70,7 +70,7 @@ def test_api_health(page: Page, api_url: str) -> None:
     attempts = []
     for attempt in range(2):
         try:
-            response = page.request.get(url, timeout=60_000)
+            response = page.request.get(url, headers=site_headers(url), timeout=60_000)
             try:
                 require_unblocked_response(response)
                 attempts.append(f"HTTP {response.status}")
@@ -237,7 +237,7 @@ class TestPages:
 
 def test_sitemap(page: Page, site_url: str) -> None:
     url = f"{site_url}/sitemap.xml"
-    response = page.request.get(url, timeout=60_000)
+    response = page.request.get(url, headers=site_headers(url), timeout=60_000)
     require_unblocked_response(response)
     assert response.status == 200, f"GET {url} returned {response.status}, expected 200"
     content_type = response.headers.get("content-type", "")
@@ -256,6 +256,6 @@ def test_sitemap(page: Page, site_url: str) -> None:
 
 def test_robots(page: Page, site_url: str) -> None:
     url = f"{site_url}/robots.txt"
-    response = page.request.get(url, timeout=60_000)
+    response = page.request.get(url, headers=site_headers(url), timeout=60_000)
     require_unblocked_response(response)
     assert response.status == 200, f"GET {url} returned {response.status}, expected 200"
