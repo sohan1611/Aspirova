@@ -325,7 +325,7 @@ def test_private_reads_return_only_the_caller(cross, db_session, path) -> None:
     if path in {"/bookmarks", "/saved-searches", "/dream-companies", "/resume/matches"}:
         assert body == []
     elif path == "/notifications":
-        assert body == {"items": [], "unread": 0}
+        assert body == {"items": [], "unread": 0, "next_cursor": None}
     elif path == "/notifications/unread-count":
         assert body == {"unread": 0}
     elif path == "/account/me":
