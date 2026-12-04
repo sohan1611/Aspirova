@@ -39,6 +39,8 @@ jobs:
       SMOKE_SITE_URL: https://www.aspirova.org
       SMOKE_API_URL: https://aspirova-api.onrender.com
       SMOKE_EXPECTED_SHA: ${{ inputs.expected_sha }}
+      # Optional: lets the WAF skip its cloud-ASN challenge for this run only.
+      SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
