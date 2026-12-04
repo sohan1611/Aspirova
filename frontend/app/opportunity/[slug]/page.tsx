@@ -51,6 +51,7 @@ import { buildJobPostingJsonLd } from "@/lib/jobPostingJsonLd";
 import { formatCompensation } from "@/lib/compensation";
 import { summarizeLocation } from "@/lib/location";
 import { safeExternalUrl } from "@/lib/safeUrl";
+import { serializeJsonLd } from "@/lib/jsonLd";
 import { getSourceLabel } from "@/lib/sourceLabel";
 import type { OpportunityListItem } from "@/lib/types";
 
@@ -86,10 +87,6 @@ function opportunityUrl(slug: string): string {
 // Apply labels end in a text arrow; this page draws an arrow icon instead.
 function withoutArrow(label: string): string {
   return label.replace(/\s*→\s*$/, "");
-}
-
-function serializeJsonLd(value: Record<string, unknown>): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {

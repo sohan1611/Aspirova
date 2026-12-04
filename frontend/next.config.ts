@@ -3,6 +3,45 @@ import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
+function httpOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function reportOnlyPolicy(): string {
+  const api = httpOrigin(process.env.NEXT_PUBLIC_API_URL) ?? "http://localhost:8000";
+  const supabase = httpOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const logos = httpOrigin(process.env.LOGO_PUBLIC_BASE_URL);
+  const beacon = Boolean(process.env.NEXT_PUBLIC_CF_BEACON_TOKEN);
+  const checkout = "https://checkout.razorpay.com";
+  const razorpayApi = "https://api.razorpay.com";
+  const scripts = [checkout, beacon && "https://static.cloudflareinsights.com"];
+  const connections = [api, supabase, razorpayApi, beacon && "https://cloudflareinsights.com"];
+  const images = [
+    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com",
+    "https://lh3.googleusercontent.com", "https://avatars.githubusercontent.com",
+  ];
+
+  return [
+    "default-src 'self'",
+    // ISR serves shared HTML without per-request nonces, so inline boot scripts
+    // must still run. On enforcement this blocks scripts from unexpected hosts.
+    `script-src 'self' 'unsafe-inline' ${scripts.filter(Boolean).join(" ")}`,
+    `connect-src 'self' ${connections.filter(Boolean).join(" ")}`,
+    `img-src 'self' ${images.filter(Boolean).join(" ")}`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    `frame-src 'self' ${checkout} ${razorpayApi}`,
+    `form-action 'self' ${checkout} ${razorpayApi}`,
+    `report-uri ${api}/csp-report`,
+  ].join("; ");
+}
+
 const nextConfig: NextConfig = {
   // An unrelated package-lock.json elsewhere on this machine was confusing
   // Turbopack's auto-detected workspace root. This repo's frontend/ is the
@@ -34,6 +73,7 @@ const nextConfig: NextConfig = {
             key: "Content-Security-Policy",
             value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
           },
+          { key: "Content-Security-Policy-Report-Only", value: reportOnlyPolicy() },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

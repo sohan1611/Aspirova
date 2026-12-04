@@ -444,6 +444,7 @@ export interface NotificationItem {
 export interface NotificationsResponse {
   items: NotificationItem[];
   unread: number;
+  next_cursor: string | null;
 }
 
 export interface SearchRelatedProgramme {

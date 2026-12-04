@@ -7,6 +7,7 @@ from api import (
     calendar,
     company,
     copilot,
+    csp_reports,
     digest,
     dream_companies,
     delivery,
@@ -82,6 +83,7 @@ app.include_router(calendar.router)
 app.include_router(programme_watches.router)
 app.include_router(referral.router)
 app.include_router(reports.router)
+app.include_router(csp_reports.router)
 app.include_router(sitemap.router)
 app.include_router(stats.router)
 app.include_router(trending.router)

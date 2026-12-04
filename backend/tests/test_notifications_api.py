@@ -158,7 +158,7 @@ def test_unread_count_and_mark_all_read_are_scoped_to_current_user(
 
     marked = client.post("/notifications/read")
     assert marked.status_code == 200
-    assert marked.json() == {"unread": 0}
+    assert marked.json() == {"unread": 0, "changed": 5}
     assert client.get("/notifications/unread-count").json() == {"unread": 0}
 
     user_notifications = list(
@@ -170,6 +170,70 @@ def test_unread_count_and_mark_all_read_are_scoped_to_current_user(
 
     other_notification = seeded["notifications"][-1]
     assert other_notification.read_at is None
+
+
+def test_cursor_walks_all_rows_in_timestamp_and_id_order(client, db_session, seeded) -> None:
+    sent_at = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    notices = [
+        models.Notification(
+            user_id=seeded["user"].id,
+            type="subscription_activated",
+            status="sent",
+            sent_at=sent_at + timedelta(seconds=i // 40) if i < 95 else None,
+        )
+        for i in range(120)
+    ]
+    db_session.add_all(notices)
+    db_session.flush()
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    expected = sorted(notices, key=lambda n: (n.sent_at or oldest, n.id), reverse=True)
+
+    params = {"category": "subscription_activated", "limit": 24}
+    seen = []
+    for _ in range(5):
+        response = client.get("/notifications", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        assert len(page["items"]) == 24
+        seen.extend(item["id"] for item in page["items"])
+        if page["next_cursor"] is None:
+            break
+        params["before"] = page["next_cursor"]
+
+    assert page["next_cursor"] is None
+    assert seen == [notice.id for notice in expected]
+    assert client.get("/notifications", params={"before": "broken"}).status_code == 422
+
+
+def test_mark_selected_and_unread_filter_are_scoped(client, db_session, seeded) -> None:
+    selected, untouched, _, _, _, other = seeded["notifications"]
+    payload = {"ids": [selected.id, selected.id, other.id]}
+    response = client.post("/notifications/read", json=payload)
+    assert response.status_code == 200
+    assert response.json() == {"unread": 3, "changed": 1}
+    assert client.post("/notifications/read", json=payload).json() == {"unread": 3, "changed": 0}
+    assert client.post("/notifications/read", json={"ids": []}).json() == {
+        "unread": 3,
+        "changed": 0,
+    }
+    assert client.post("/notifications/read", json={"ids": [selected.id] * 101}).status_code == 422
+
+    unread = client.get("/notifications", params={"unread_only": "true"}).json()
+    assert unread["unread"] == 3
+    assert len(unread["items"]) == 3
+    assert all(not item["read"] for item in unread["items"])
+    assert selected.id not in {item["id"] for item in unread["items"]}
+    assert unread["next_cursor"] is None
+    all_items = client.get("/notifications").json()["items"]
+    assert next(item for item in all_items if item["id"] == selected.id)["read"]
+    db_session.refresh(untouched)
+    db_session.refresh(other)
+    assert untouched.read_at is None
+    assert other.read_at is None
+
+
+def test_empty_object_marks_all(client) -> None:
+    assert client.post("/notifications/read", json={}).json() == {"unread": 0, "changed": 5}
 
 
 def test_other_users_notifications_are_not_visible(client, seeded) -> None:

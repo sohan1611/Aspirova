@@ -2,26 +2,39 @@
 
 import { AlertCircle, Bell } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import HeaderAuth from "@/components/HeaderAuth";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getNotifications, markNotificationsRead } from "@/lib/api";
 import { formatDate } from "@/lib/date";
-import type { NotificationItem } from "@/lib/types";
+import {
+  NOTIFICATIONS_READ_EVENT,
+  notifyNotificationsRead,
+  type NotificationsReadDetail,
+} from "@/lib/notificationEvents";
+import type { NotificationItem, NotificationsResponse } from "@/lib/types";
 import { useSession } from "@/lib/useSession";
 import { cn } from "@/lib/utils";
 
-interface NotificationsLoadState {
-  accessToken: string | null;
-  requestKey: number;
-  status: "success" | "error";
-  items: NotificationItem[];
-}
+function NotificationRow({
+  item,
+  onMarkRead,
+  disabled,
+}: {
+  item: NotificationItem;
+  onMarkRead: (id: number) => void;
+  disabled: boolean;
+}) {
+  const href = item.programme_slug
+    ? `/programme/${encodeURIComponent(item.programme_slug)}`
+    : item.opportunity_slug ? `/opportunity/${encodeURIComponent(item.opportunity_slug)}` : null;
+  const safety = item.type === "saved_safety";
+  const billing = item.type === "subscription_activated" || item.type === "subscription_payment_failed";
 
-function NotificationRow({ item }: { item: NotificationItem }) {
-  const content = (
+  return (
     <article
       className={cn(
         "flex gap-3 rounded-lg border border-border bg-card px-4 py-4 shadow-soft transition-colors sm:px-5",
@@ -35,34 +48,30 @@ function NotificationRow({ item }: { item: NotificationItem }) {
         <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
           <h2 className="font-medium text-foreground">
             {!item.read && <span className="sr-only">Unread: </span>}
-            {item.title}
+            {href ? <Link href={href} className="hover:underline">{item.title}</Link> : item.title}
+            {safety && <Badge variant="destructive" className="ml-2">Safety</Badge>}
+            {billing && <Badge variant="secondary" className="ml-2">Billing</Badge>}
           </h2>
-          <time
-            dateTime={item.created_at}
-            className="shrink-0 text-xs text-muted-foreground sm:pt-0.5"
-          >
+          <time dateTime={item.created_at} className="shrink-0 text-xs text-muted-foreground sm:pt-0.5">
             {formatDate(item.created_at)}
           </time>
         </div>
         {item.body && <p className="mt-1 text-sm leading-6 text-muted-foreground">{item.body}</p>}
+        {!item.read && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="mt-2 -ml-2"
+            aria-label={`Mark read: ${item.title}`}
+            disabled={disabled}
+            onClick={() => onMarkRead(item.id)}
+          >
+            Mark read
+          </Button>
+        )}
       </div>
     </article>
-  );
-
-  const href = item.programme_slug
-    ? `/programme/${encodeURIComponent(item.programme_slug)}`
-    : item.opportunity_slug ? `/opportunity/${encodeURIComponent(item.opportunity_slug)}` : null;
-  if (!href) {
-    return content;
-  }
-
-  return (
-    <Link
-      href={href}
-      className="block rounded-xl focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-    >
-      {content}
-    </Link>
   );
 }
 
@@ -85,71 +94,152 @@ function NotificationsSkeleton() {
   );
 }
 
-export default function NotificationsPage() {
-  const session = useSession();
-  const accessToken = session?.access_token ?? null;
-  const [retryKey, setRetryKey] = useState(0);
-  const [loadState, setLoadState] = useState<NotificationsLoadState>({
-    accessToken: null,
-    requestKey: -1,
-    status: "success",
-    items: [],
-  });
+function NotificationCentre({ accessToken, userId }: { accessToken: string; userId: string }) {
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [requestKey, setRequestKey] = useState(0);
+  const [page, setPage] = useState<NotificationsResponse | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [action, setAction] = useState<"more" | "mark" | null>(null);
+  const [actionError, setActionError] = useState("");
+  const revision = useRef(0);
 
   useEffect(() => {
-    if (!accessToken) return;
-
     let cancelled = false;
-
-    getNotifications(accessToken)
-      .then(async (response) => {
-        if (cancelled) return;
-
-        setLoadState({
-          accessToken,
-          requestKey: retryKey,
-          status: "success",
-          items: response.items,
-        });
-
-        try {
-          await markNotificationsRead(accessToken);
-        } catch {
-          return;
-        }
-
-        if (cancelled) return;
-
-        setLoadState((current) => {
-          if (current.accessToken !== accessToken || current.requestKey !== retryKey) {
-            return current;
-          }
-
-          return {
-            ...current,
-            items: current.items.map((item) => (item.read ? item : { ...item, read: true })),
-          };
-        });
+    const currentRevision = revision.current;
+    getNotifications(accessToken, { unreadOnly })
+      .then((response) => {
+        if (!cancelled && revision.current === currentRevision) setPage(response);
       })
       .catch(() => {
-        if (cancelled) return;
-
-        setLoadState({
-          accessToken,
-          requestKey: retryKey,
-          status: "error",
-          items: [],
-        });
+        if (!cancelled && revision.current === currentRevision) setLoadError(true);
       });
-
     return () => {
       cancelled = true;
     };
-  }, [accessToken, retryKey]);
+  }, [accessToken, requestKey, unreadOnly]);
 
-  const loading =
-    accessToken !== null &&
-    (loadState.accessToken !== accessToken || loadState.requestKey !== retryKey);
+  function reload() {
+    revision.current += 1;
+    setPage(null);
+    setLoadError(false);
+    setAction(null);
+    setActionError("");
+    setRequestKey((current) => current + 1);
+  }
+
+  useEffect(() => {
+    function handleRead(event: Event) {
+      const detail = (event as CustomEvent<NotificationsReadDetail>).detail;
+      if (detail.userId === userId && detail.ids === undefined) reload();
+    }
+    window.addEventListener(NOTIFICATIONS_READ_EVENT, handleRead);
+    return () => window.removeEventListener(NOTIFICATIONS_READ_EVENT, handleRead);
+  }, [userId]);
+
+  async function loadMore() {
+    const before = page?.next_cursor;
+    if (!before || action) return;
+    const currentRevision = revision.current;
+    setAction("more");
+    setActionError("");
+    try {
+      const next = await getNotifications(accessToken, { before, unreadOnly });
+      if (revision.current !== currentRevision) return;
+      setPage((current) => current && { ...next, items: [...current.items, ...next.items] });
+    } catch {
+      if (revision.current === currentRevision) {
+        setActionError("We couldn't load more notifications. Try again.");
+      }
+    } finally {
+      if (revision.current === currentRevision) setAction(null);
+    }
+  }
+
+  async function markRead(id: number) {
+    if (action) return;
+    const currentRevision = revision.current;
+    const ids = [id];
+    setAction("mark");
+    setActionError("");
+    try {
+      const { unread } = await markNotificationsRead(accessToken, ids);
+      notifyNotificationsRead({ userId, unread, ids });
+      if (revision.current !== currentRevision) return;
+      setPage((current) => {
+        if (!current) return current;
+        const items = unreadOnly
+          ? current.items.filter((item) => item.id !== id)
+          : current.items.map((item) => item.id === id ? { ...item, read: true } : item);
+        return { ...current, items, unread };
+      });
+    } catch {
+      if (revision.current === currentRevision) {
+        setActionError("We couldn't mark this notification as read. Try again.");
+      }
+    } finally {
+      if (revision.current === currentRevision) setAction(null);
+    }
+  }
+
+  function setFilter(nextUnreadOnly: boolean) {
+    if (nextUnreadOnly === unreadOnly) return;
+    setUnreadOnly(nextUnreadOnly);
+    reload();
+  }
+
+  return (
+    <>
+      <div role="group" aria-label="Filter notifications" className="mt-8 flex gap-2">
+        <Button type="button" size="sm" variant={unreadOnly ? "outline" : "default"}
+          aria-pressed={!unreadOnly} disabled={action !== null} onClick={() => setFilter(false)}>
+          All
+        </Button>
+        <Button type="button" size="sm" variant={unreadOnly ? "default" : "outline"}
+          aria-pressed={unreadOnly} disabled={action !== null} onClick={() => setFilter(true)}>
+          Unread
+        </Button>
+      </div>
+
+      {loadError ? (
+        <Card className="mx-auto mt-6 max-w-xl text-center shadow-soft" role="alert">
+          <CardHeader>
+            <AlertCircle className="mx-auto size-9 text-destructive" aria-hidden="true" />
+            <CardTitle className="font-serif text-2xl">We couldn&apos;t load your notifications</CardTitle>
+            <CardDescription>Check your connection and try again.</CardDescription>
+          </CardHeader>
+          <CardFooter className="justify-center">
+            <Button type="button" onClick={reload}>Retry</Button>
+          </CardFooter>
+        </Card>
+      ) : !page ? (
+        <NotificationsSkeleton />
+      ) : (
+        <section className="mt-6 space-y-3" aria-label="Notifications">
+          {page.items.length === 0 && !page.next_cursor && (
+            <div className="flex flex-col items-center rounded-lg border border-border bg-card px-5 py-16 text-center shadow-soft sm:py-20">
+              <Bell className="size-6 text-muted-foreground" aria-hidden="true" />
+              <h2 className="mt-5 font-serif text-xl font-bold text-foreground">
+                {unreadOnly ? "No unread notifications." : "No notifications yet."}
+              </h2>
+            </div>
+          )}
+          {page.items.map((item) => (
+            <NotificationRow key={item.id} item={item} disabled={action !== null} onMarkRead={(id) => void markRead(id)} />
+          ))}
+          {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+          {page.next_cursor && (
+            <Button type="button" variant="outline" disabled={action !== null} onClick={() => void loadMore()}>
+              {action === "more" ? "Loading…" : "Load more"}
+            </Button>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
+export default function NotificationsPage() {
+  const session = useSession();
 
   return (
     <main className="mx-auto w-full max-w-[1680px] px-4 py-10 sm:px-6 sm:py-14 lg:px-10 xl:px-12">
@@ -176,37 +266,12 @@ export default function NotificationsPage() {
             <HeaderAuth triggerLabel="Sign in" />
           </CardFooter>
         </Card>
-      ) : loading ? (
-        <NotificationsSkeleton />
-      ) : loadState.status === "error" ? (
-        <Card className="mx-auto mt-10 max-w-xl text-center shadow-soft" role="alert">
-          <CardHeader>
-            <AlertCircle className="mx-auto size-9 text-destructive" aria-hidden="true" />
-            <CardTitle className="font-serif text-2xl">We couldn&apos;t load your notifications</CardTitle>
-            <CardDescription>Check your connection and try again.</CardDescription>
-          </CardHeader>
-          <CardFooter className="justify-center">
-            <Button type="button" onClick={() => setRetryKey((current) => current + 1)}>
-              Retry
-            </Button>
-          </CardFooter>
-        </Card>
-      ) : loadState.items.length === 0 ? (
-        <section className="mt-10 flex flex-col items-center rounded-lg border border-border bg-card px-5 py-16 text-center shadow-soft sm:py-20">
-          <div className="rounded-lg border border-border bg-secondary/40 p-3">
-            <Bell className="size-6 text-muted-foreground" aria-hidden="true" />
-          </div>
-          <h2 className="mt-5 font-serif text-xl font-bold text-foreground">No notifications yet.</h2>
-          <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-            Alerts about opportunities and your career activity will appear here.
-          </p>
-        </section>
       ) : (
-        <section className="mt-10 space-y-3" aria-label="Notifications">
-          {loadState.items.map((item) => (
-            <NotificationRow key={item.id} item={item} />
-          ))}
-        </section>
+        <NotificationCentre
+          key={session.access_token}
+          accessToken={session.access_token}
+          userId={session.user.id}
+        />
       )}
     </main>
   );
