@@ -3,6 +3,10 @@
   "name": "aspirova-web",
   "account_id": "479c2c6e8e9c13538de87c3aae3dadc9",
   "main": ".open-next/worker.js",
+  // Wrangler's default keep_names makes esbuild wrap functions in __name(...). Functions
+  // that get stringified into the page (the next-themes theme script) then call a
+  // helper browsers do not have: "__name is not defined" on every page load.
+  "keep_names": false,
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
