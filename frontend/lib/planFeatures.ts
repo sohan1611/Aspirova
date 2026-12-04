@@ -12,7 +12,10 @@ export const FEATURE_LABELS: Array<[string, (value: unknown) => string | null]> 
   ["daily_digest", (value) => (value === true ? "Daily digest email" : null)],
   [
     "instant_alerts",
-    (value) => (value === true ? "Instant alerts for followed companies" : "Daily alert email for followed companies"),
+    (value) =>
+      value === true
+        ? "Company alerts after each daily crawl that finds a matching role"
+        : "Up to one company-alert email a day",
   ],
   ["weekly_report", (value) => (value === true ? "Weekly career report" : null)],
 ];

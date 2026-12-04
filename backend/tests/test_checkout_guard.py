@@ -85,10 +85,15 @@ def test_checkout_allows_user_without_active_subscription(
     razorpay_calls: list[dict[str, Any]],
     user: models.User,
 ) -> None:
-    response = client.post(f"/payments/checkout/{paid_plan.key}")
+    response = client.post(
+        f"/payments/checkout/{paid_plan.key}",
+        json={"price_paise": 1, "plan_id": "plan_supplied_by_client"},
+    )
 
     assert response.status_code == 200
     assert len(razorpay_calls) == 1
+    assert razorpay_calls[0]["plan_id"] == paid_plan.razorpay_plan_id
+    assert "price_paise" not in razorpay_calls[0]
     created = db_session.scalar(
         select(models.Subscription).where(models.Subscription.user_id == user.id)
     )
@@ -240,14 +245,19 @@ def test_checkout_unprovisioned_paid_plan_still_returns_503(
 
 
 def test_checkout_retired_plan_returns_410(
-    client: TestClient, razorpay_calls: list[dict[str, Any]]
+    client: TestClient, db_session: Session, razorpay_calls: list[dict[str, Any]]
 ) -> None:
     """pro_lite_annual is withdrawn from sale (founder decision 2026-07-22):
     under the cancel-then-resubscribe policy a mistaken purchase would lock the
     customer into the bottom tier for a full year. The plans row still exists -
     checkout must refuse it even via a direct API call, before any Razorpay
     interaction."""
-    response = client.post("/payments/checkout/pro_lite_annual")
+    retired = db_session.scalar(select(models.Plan).where(models.Plan.key == "pro_lite_annual"))
+    assert retired is not None
+    retired.razorpay_plan_id = f"plan_retired_{uuid.uuid4().hex}"
+    db_session.flush()
+
+    response = client.post(f"/payments/checkout/{retired.key}")
 
     assert response.status_code == 410
     assert response.json() == {"detail": "This plan is no longer offered."}

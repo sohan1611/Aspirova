@@ -22,7 +22,7 @@ export default function FaqPage() {
             Is Aspirova free?
           </h2>
           <p className="mt-4 text-base leading-7 text-muted-foreground">
-            Yes. Browsing, searching and the daily digest email are free. Pro is optional and adds instant alerts, a weekly report and more room to track companies. See{" "}
+            Yes. Browsing, searching and the daily digest email are free. Free includes up to one company-alert email a day. Pro Lite and Pro send alerts when each daily crawl finishes and finds a matching role, with no one-email-per-day cap. Paid plans also include a weekly report and let you follow more companies. See{" "}
             <Link className="font-medium text-foreground underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary" href="/pricing">
               Pricing
             </Link>.

@@ -7,6 +7,7 @@ from api.auth import get_current_user
 from api.deps import get_db
 from api.schemas import MatchItem, OpportunityListItem, ResumeUploadRequest, ResumeUploadResponse
 from core import models
+from core.config import get_settings
 from core.gating import can
 from pipeline.resume_match import match_for_user, save_resume
 
@@ -16,6 +17,8 @@ PRO_FEATURE_DETAIL = "Resume Match is a Pro feature. Upgrade to use it."
 
 
 def _require_resume_match(db: Session, user: models.User) -> None:
+    if not get_settings().ai_features_enabled:
+        raise HTTPException(status_code=503, detail="feature_unavailable")
     if not can(db, user, "resume_match"):
         raise HTTPException(status_code=403, detail=PRO_FEATURE_DETAIL)
 

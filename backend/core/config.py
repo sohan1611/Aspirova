@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     # AI providers (Doc 05, Doc handoffs/PHASE-3-HANDOFF.md Part 1).
     # Blank keys select the deterministic local stub: no network call, no
     # spend, and no hard failure. Model/runtime controls stay env-driven.
+    ai_features_enabled: bool = False
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     ai_generation_model: str = "claude-haiku-4-5"

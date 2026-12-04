@@ -108,3 +108,20 @@ The pure comparison cases in `tests/test_calendar_coverage.py` run without netwo
 or browser fixtures: `uv run pytest tests/test_calendar_coverage.py`.
 
 Offline code checks: `uv run ruff check .` and `uv run black --check .`.
+
+## WAF bypass header (optional)
+
+Some GitHub-hosted runners leave through AWS addresses. The zone's "Challenge
+cloud-hosted scrapers" rule then serves those runners a managed challenge (HTTP 403,
+`cf-mitigated: challenge`), and every page check fails although the site is fine.
+
+When the repository secret `SMOKE_BYPASS_TOKEN` is set, the suite sends
+`X-Aspirova-Smoke: <token>` on requests to the site's own origin only. Third-party hosts
+and the API never receive it. To make the zone honour it, append this to that rule's
+expression in Cloudflare (Security → WAF → Custom rules):
+
+    and not any(http.request.headers["x-aspirova-smoke"][*] eq "<token>")
+
+Use a long random value, for example from `openssl rand -hex 32`, and rotate it in both
+places together. Leave the rate-limit rule alone: `test_ratelimit.py` never sends the
+header, so it still exercises that rule.

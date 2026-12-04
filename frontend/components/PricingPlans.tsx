@@ -184,10 +184,13 @@ function BillingPricePlaceholder() {
 export default function PricingPlans({
   plans,
   paymentsEnabled,
+  source,
 }: {
   plans: PlanPublic[];
   paymentsEnabled: boolean;
+  source: "api" | "fallback";
 }) {
+  const isFallback = source === "fallback";
   const [billingOverride, setBillingOverride] = useState<
     "monthly" | "annual" | null
   >(null);
@@ -390,6 +393,14 @@ export default function PricingPlans({
                   <Button variant="outline" className="w-full" disabled>
                     Included today
                   </Button>
+                ) : isFallback ? (
+                  <Button
+                    variant={tier.highlight ? "default" : "outline"}
+                    className={DISABLED_STATUS_BUTTON_CLASS_NAME}
+                    disabled
+                  >
+                    Checkout is temporarily unavailable. Prices shown may be out of date.
+                  </Button>
                 ) : planLoading ? (
                   <Button
                     variant={tier.highlight ? "default" : "outline"}
@@ -434,7 +445,7 @@ export default function PricingPlans({
         })}
       </div>
 
-      {hasActiveSubscription && (
+      {hasActiveSubscription && !isFallback && (
         <p className="mt-5 text-center text-xs text-muted-foreground">
           <strong>Changing plans?</strong> Razorpay can&apos;t modify an active subscription.
           Cancel your current plan &mdash; you&apos;ll keep full access until it ends &mdash; then
@@ -445,7 +456,7 @@ export default function PricingPlans({
       <p
         className={cn(
           "text-center text-xs text-muted-foreground",
-          hasActiveSubscription ? "mt-3" : "mt-5",
+          hasActiveSubscription && !isFallback ? "mt-3" : "mt-5",
         )}
       >
         Cancel anytime · no refunds — see our{" "}

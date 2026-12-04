@@ -36,8 +36,8 @@ const NOTIFICATIONS = [
   },
   {
     key: "instant_alerts",
-    label: "Alerts for followed companies",
-    description: "Hear as soon as a company you follow publishes a relevant opportunity.",
+    label: "Company alerts",
+    description: "Emails about matching roles at companies you follow.",
   },
   {
     key: "daily_digest",
@@ -123,8 +123,8 @@ export default function NotificationsSection({
                   <p className="mt-1 text-sm text-muted-foreground">
                     {notification.key === "instant_alerts"
                       ? planFeatures.instant_alerts === true
-                        ? "Email as soon as we find a matching role at a company you follow."
-                        : "One email a day when a company you follow posts a matching role. Paid plans get it as soon as we find the role."
+                        ? "Get an email after each daily crawl that finds matching roles at companies you follow, with no one-email-per-day cap."
+                        : "Get up to one email a day about matching roles our crawlers find at companies you follow."
                       : notification.description}
                   </p>
                   {notification.key === "daily_digest" && !locked && (

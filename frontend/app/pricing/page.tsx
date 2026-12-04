@@ -2,84 +2,31 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import PricingPlans from "@/components/PricingPlans";
 import { getPlans } from "@/lib/api";
+import planCatalogFallback from "@/lib/planCatalogFallback.json";
 import type { PlanPublic } from "@/lib/types";
 
-const FREE_FEATURES: PlanPublic["features"] = {
-  dream_companies_limit: 1,
-  instant_alerts: false,
-  weekly_report: false,
-  hidden_opps: "limited",
-  unlimited_bookmarks: false,
-  daily_digest: true,
-  copilot: false,
-  resume_match: false,
-  prediction: false,
-};
-
-const PRO_LITE_FEATURES: PlanPublic["features"] = {
-  dream_companies_limit: 5,
-  instant_alerts: true,
-  weekly_report: true,
-  hidden_opps: true,
-  unlimited_bookmarks: true,
-  daily_digest: true,
-  copilot: false,
-  resume_match: false,
-  prediction: false,
-};
-
-const PRO_FEATURES: PlanPublic["features"] = {
-  dream_companies_limit: null,
-  instant_alerts: true,
-  weekly_report: true,
-  hidden_opps: true,
-  unlimited_bookmarks: true,
-  daily_digest: true,
-  copilot: true,
-  resume_match: true,
-  prediction: true,
-};
-
-const FALLBACK_PLANS: PlanPublic[] = [
-  { key: "free", price_paise: 0, billing: null, features: FREE_FEATURES },
-  {
-    key: "pro_lite_monthly",
-    price_paise: 3900,
-    billing: "monthly",
-    features: PRO_LITE_FEATURES,
-  },
-  {
-    key: "pro_monthly",
-    price_paise: 4900,
-    billing: "monthly",
-    features: PRO_FEATURES,
-  },
-  {
-    key: "pro_annual",
-    price_paise: 49900,
-    billing: "annual",
-    features: PRO_FEATURES,
-  },
-];
+const FALLBACK_PLANS = planCatalogFallback as PlanPublic[];
 
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Aspirova pricing - Free, Pro Lite, and Pro plans. Optional instant alerts, a weekly report and more room to track companies.",
+    "Compare Aspirova Free, Pro Lite and Pro. Paid plans include company alerts after each daily crawl, a weekly report and more room to follow companies.",
 };
 
 export default async function PricingPage() {
   const paymentsEnabled = process.env.NEXT_PUBLIC_PAYMENTS_ENABLED === "true";
+  let source: "api" | "fallback" = "api";
   let plans: PlanPublic[];
   try {
     plans = await getPlans();
   } catch {
     plans = FALLBACK_PLANS;
+    source = "fallback";
   }
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-12">
-      {paymentsEnabled && (
+      {paymentsEnabled && source === "api" && (
         <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="afterInteractive" />
       )}
       <header className="mx-auto max-w-3xl text-center">
@@ -88,13 +35,18 @@ export default async function PricingPage() {
           Simple, honest pricing
         </h1>
         <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">
-          The free feed is genuinely useful. Pro adds instant alerts, a weekly report
-          and more room to track companies.
+          Browse the feed for free. Pro Lite and Pro include company alerts after each daily crawl
+          that finds a matching role, with no one-email-per-day cap. Paid plans also include a
+          weekly report and let you follow more companies.
         </p>
       </header>
 
       <div className="mt-10">
-        <PricingPlans plans={plans} paymentsEnabled={paymentsEnabled} />
+        <PricingPlans plans={plans} paymentsEnabled={paymentsEnabled} source={source} />
+        <p className="mt-3 text-center text-xs text-muted-foreground">
+          We send alerts after our crawlers detect a listing. Crawlers currently run once a day,
+          so timing depends on when the source publishes and when the crawl runs.
+        </p>
       </div>
     </main>
   );

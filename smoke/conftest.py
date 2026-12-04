@@ -41,6 +41,19 @@ class Diagnostics:
 
 DIAGNOSTICS = pytest.StashKey[Diagnostics]()
 
+# Cloudflare's "Challenge cloud-hosted scrapers" rule challenges some GitHub runners
+# (their egress can be AWS). The zone skips that rule for this header when it carries
+# the SMOKE_BYPASS_TOKEN secret. Only the site's own origin ever receives it.
+BYPASS_HEADER = "x-aspirova-smoke"
+
+
+def site_headers(url: str) -> dict[str, str]:
+    token = os.environ.get("SMOKE_BYPASS_TOKEN", "")
+    site = os.environ.get("SMOKE_SITE_URL", "https://www.aspirova.org").rstrip("/")
+    if token and (url == site or url.startswith((f"{site}/", f"{site}?"))):
+        return {BYPASS_HEADER: token}
+    return {}
+
 
 def blocked_response_details(response: APIResponse | Response) -> str:
     headers = response.headers
@@ -189,6 +202,8 @@ def page(
             or "prefetch" in headers.get("sec-purpose", "").lower()
         ):
             route.abort()
+        elif extra := site_headers(request.url):
+            route.continue_(headers={**headers, **extra})
         else:
             route.continue_()
 

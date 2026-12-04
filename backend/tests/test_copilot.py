@@ -54,8 +54,9 @@ def db_session(engine):
 
 
 @pytest.fixture(autouse=True)
-def blank_ai_keys(monkeypatch) -> None:
+def ai_enabled_with_blank_keys(monkeypatch) -> None:
     settings = get_settings()
+    monkeypatch.setattr(settings, "ai_features_enabled", True)
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     monkeypatch.setattr(settings, "openai_api_key", "")
     monkeypatch.setattr(settings, "ai_embedding_dim", 1536)
@@ -184,6 +185,23 @@ def _keyed_retrieval(monkeypatch, seeded, calls: list[str]) -> None:
         return [seeded["query_vector"] for _text in texts]
 
     monkeypatch.setattr(copilot_pipeline.ai_client, "embed", fake_embed)
+
+
+@pytest.mark.parametrize("subscribe", [False, True], ids=["free", "pro"])
+def test_unavailable_copilot_returns_503(
+    client, db_session, seeded, monkeypatch, subscribe
+) -> None:
+    if subscribe:
+        _subscribe_pro(db_session, seeded)
+    monkeypatch.setattr(get_settings(), "ai_features_enabled", False)
+    monkeypatch.setattr(
+        copilot_api, "get_redis", lambda: pytest.fail("Copilot must not rate-limit")
+    )
+
+    response = client.post("/copilot", json={"message": "Suggest an internship"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "feature_unavailable"}
 
 
 def test_free_user_is_blocked_and_pro_user_is_allowed(

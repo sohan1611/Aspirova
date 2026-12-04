@@ -92,6 +92,8 @@ def local_services(monkeypatch):
     )
     monkeypatch.setattr(get_settings(), "unsubscribe_secret", "cross-user-test-signing-key")
     monkeypatch.setattr(get_settings(), "razorpay_webhook_secret", "cross-user-test-webhook-key")
+    # Cross-user isolation of /resume and /copilot needs the paused AI routes on.
+    monkeypatch.setattr(get_settings(), "ai_features_enabled", True)
 
 
 @pytest.fixture
