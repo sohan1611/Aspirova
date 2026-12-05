@@ -14,6 +14,7 @@ from typing import TypedDict
 
 import psycopg
 from alembic.script import ScriptDirectory
+from alembic.script.revision import RevisionError
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
@@ -83,6 +84,7 @@ class DrillReport:
     checks: dict[str, bool] = field(default_factory=dict)
     public_counts: dict[str, int] = field(default_factory=dict)
     error_type: str | None = None
+    migrations_behind: int | None = None
 
 
 def render_summary(report: DrillReport) -> str:
@@ -101,6 +103,11 @@ def render_summary(report: DrillReport) -> str:
             f"- Download {metric(report.download_seconds, 's')}",
             f"- Restore {metric(report.restore_seconds, 's')}",
             f"- Total (RTO evidence) {metric(report.total_seconds, 's')}",
+            *(
+                [f"- Migrations behind repo head {report.migrations_behind}"]
+                if report.migrations_behind is not None
+                else []
+            ),
             *([f"- Failed with `{report.error_type}`"] if report.error_type else []),
             "",
             "| Check | Result | Public row count |",
@@ -125,9 +132,27 @@ def pick_backup(client, bucket: str, key: str) -> BackupObject:
     return newest_daily_backup(obj for page in pages for obj in page.get("Contents", []))
 
 
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+ALEMBIC_CHECK = "Alembic revision is in the repo's history"
+
+
+def migrations_behind(script: ScriptDirectory, version: object) -> int | None:
+    """Repo migrations the restored schema trails head by; None if it is not ours.
+
+    A nightly dump taken before a migration ran is still a valid restore point:
+    a real recovery runs `alembic upgrade head` afterwards. A revision the repo
+    does not know (or a branch off head) is a failure.
+    """
+    if not isinstance(version, str) or not version:
+        return None
+    try:
+        return len(list(script.iterate_revisions(script.get_current_head(), version)))
+    except RevisionError:
+        return None
+
+
 def check_database(target: str, report: DrillReport) -> None:
-    migrations = Path(__file__).resolve().parents[1] / "migrations"
-    head = ScriptDirectory(str(migrations)).get_current_head()
+    script = ScriptDirectory(str(MIGRATIONS))
     with psycopg.connect(target) as conn, conn.cursor() as cursor:
         cursor.execute("SET TRANSACTION READ ONLY")
         cursor.execute(
@@ -136,10 +161,13 @@ def check_database(target: str, report: DrillReport) -> None:
         )
         restored_tables = {row[0] for row in cursor}
 
-        report.checks["Alembic single head"] = False
-        if "alembic_version" in restored_tables and head is not None:
+        report.checks[ALEMBIC_CHECK] = False
+        if "alembic_version" in restored_tables:
             cursor.execute("SELECT version_num FROM public.alembic_version")
-            report.checks["Alembic single head"] = cursor.fetchall() == [(head,)]
+            rows = cursor.fetchall()
+            if len(rows) == 1:
+                report.migrations_behind = migrations_behind(script, rows[0][0])
+            report.checks[ALEMBIC_CHECK] = report.migrations_behind is not None
 
         expected_tables = {table.name for table in Base.metadata.tables.values()}
         report.checks["All ORM tables exist"] = expected_tables <= restored_tables

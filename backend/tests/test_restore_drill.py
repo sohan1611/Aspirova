@@ -3,13 +3,16 @@ from datetime import datetime, timezone
 from subprocess import CompletedProcess
 
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy.orm import Session
 
 from core import models
 from scripts import restore_from_backup
 from scripts.restore_drill import (
+    MIGRATIONS,
     DrillReport,
     local_target,
+    migrations_behind,
     newest_daily_backup,
     render_summary,
     tombstone_query,
@@ -115,3 +118,20 @@ def test_tombstone_query_flags_a_deleted_account_that_kept_personal_data(db_sess
     with raw.cursor() as cursor:
         cursor.execute(tombstone_query())
         assert cursor.fetchone() == (False,)
+
+
+def test_migrations_behind_accepts_older_repo_revisions_only() -> None:
+    script = ScriptDirectory(str(MIGRATIONS))
+    head = script.get_current_head()
+    previous = script.get_revision(head).down_revision
+    assert migrations_behind(script, head) == 0
+    assert migrations_behind(script, previous) == 1
+    assert migrations_behind(script, "deadbeef0000") is None
+    assert migrations_behind(script, None) is None
+    assert migrations_behind(script, "") is None
+
+
+def test_summary_reports_migration_lag() -> None:
+    summary = render_summary(DrillReport(migrations_behind=2))
+    assert "- Migrations behind repo head 2" in summary
+    assert "Migrations behind" not in render_summary(DrillReport())
