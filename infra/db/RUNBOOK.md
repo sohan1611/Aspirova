@@ -225,8 +225,11 @@ Actions.
 The job downloads the selected object from R2 and restores it into disposable
 Postgres 17 with pgvector. The job summary records the key, LastModified, backup
 age, download and restore times, and total elapsed time. A successful drill
-checks error-free `pg_restore`, the repo's single Alembic head, all ORM tables,
-required rows, and disjoint live and tombstoned accounts. Only opportunity and
+checks error-free `pg_restore`, an Alembic revision from the repo's own history
+(the summary shows how many migrations it trails head; a dump taken before a
+migration ran is still valid, and a real recovery then runs `alembic upgrade
+head`), all ORM tables, required rows, and that deleted accounts keep no personal
+columns or owned rows. Only opportunity and
 company counts are public. No dump or query results are uploaded. The drill
 checks the snapshot's tombstones. A real recovery also needs the current
 tombstones and the reapplication procedure above.
