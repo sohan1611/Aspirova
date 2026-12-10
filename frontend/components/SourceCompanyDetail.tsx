@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import Link from "next/link";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import SourceCompanyLogo from "@/components/SourceCompanyLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -76,16 +77,14 @@ export default function SourceCompanyDetail({ company }: SourceCompanyDetailProp
               <p className="tnum mt-4 text-sm leading-6 text-muted-foreground">
                 {program.timeline}
               </p>
-              <a
+              <GatedExternalLink
                 href={program.url}
-                target="_blank"
-                rel="noopener noreferrer"
                 className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary underline-offset-4 transition-colors hover:text-primary/80 hover:underline"
               >
                 Official page
                 <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="sr-only"> (opens in a new tab)</span>
-              </a>
+              </GatedExternalLink>
             </article>
           ))}
         </div>

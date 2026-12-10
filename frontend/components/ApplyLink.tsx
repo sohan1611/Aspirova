@@ -2,20 +2,12 @@
 
 import { useEffect, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
-import AuthWidget from "@/components/AuthWidget";
 import DigestSample from "@/components/DigestSample";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import { useBookmarks } from "@/components/BookmarksProvider";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { pingOpportunityAction } from "@/lib/api";
 import { safeExternalUrl } from "@/lib/safeUrl";
-import { isAuthPending } from "@/lib/authPending";
 import { isAppliedStage } from "@/lib/actionCenter";
 import {
   clearPendingApply,
@@ -24,7 +16,7 @@ import {
   PENDING_APPLY_KEY,
   recordPendingApply,
 } from "@/lib/pendingApply";
-import { useSessionState } from "@/lib/useSession";
+import { useSession } from "@/lib/useSession";
 
 const PROMPT_DELAY_MS = 10_000;
 
@@ -38,10 +30,8 @@ interface ApplyLinkProps {
 }
 
 export default function ApplyLink({ slug, href, children, size, variant, className }: ApplyLinkProps) {
-  const { session, resolved } = useSessionState();
-  const userId = session?.user.id;
+  const userId = useSession()?.user.id;
   const { ready, statusesReady, status, markApplied } = useBookmarks();
-  const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState<{ userId: string; slug: string } | null>(null);
   const [applyCount, setApplyCount] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -84,29 +74,11 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
     setPrompt((current) => current?.userId === userId && current.slug === slug ? null : current);
   }
 
-  function shouldGate() {
-    if (session) return false;
-    // Session still settling for someone who is probably signed in: never block them.
-    if (!resolved && isAuthPending()) return false;
-    return true;
-  }
-
-  function recordApply() {
+  function recordApply(activeUserId: string) {
     void pingOpportunityAction(slug, "apply");
-    if (!userId) return;
-    recordPendingApply(userId, slug);
+    recordPendingApply(activeUserId, slug);
     setPrompt(null);
     setApplyCount((count) => count + 1);
-  }
-
-  function handleClick(event: React.MouseEvent<HTMLAnchorElement>) {
-    if (shouldGate()) {
-      event.preventDefault();
-      void pingOpportunityAction(slug, "gate");
-      setOpen(true);
-    } else {
-      recordApply();
-    }
   }
 
   async function confirmApplied() {
@@ -141,19 +113,20 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
   return (
     <>
       {/* Keep Doc 04's real source link while gating clicks; Google's policy requires public job details. */}
-      <Button size={size} variant={variant} className={className} asChild>
-        <a
-          href={safeHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={handleClick}
-          onAuxClick={(event) => {
-            if (event.button === 1) handleClick(event);
-          }}
-        >
-          {children}
-        </a>
-      </Button>
+      <GatedExternalLink
+        href={safeHref}
+        size={size}
+        variant={variant}
+        className={className}
+        asButton
+        description="It's free and takes a few seconds. We'll bring you straight back to this job."
+        continueDescription="Continue to the original listing to apply."
+        signInExtra={<DigestSample />}
+        onGate={() => { void pingOpportunityAction(slug, "gate"); }}
+        onApply={recordApply}
+      >
+        {children}
+      </GatedExternalLink>
       {userId && statusesReady && prompt?.userId === userId && prompt.slug === slug && !progressed && (
         <div className="mt-3 basis-full rounded-lg border border-border bg-card p-4">
           <p className="text-sm font-medium">Did you apply?</p>
@@ -173,44 +146,6 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
           </div>
         </div>
       )}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)]">
-          <DialogHeader>
-            <DialogTitle>{session ? "You're signed in" : "Sign in to apply"}</DialogTitle>
-            <DialogDescription>
-              {session
-                ? "Continue to the original listing to apply."
-                : "It's free and takes a few seconds. We'll bring you straight back to this job."}
-            </DialogDescription>
-          </DialogHeader>
-          {session ? (
-            <Button asChild>
-              <a
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => {
-                  recordApply();
-                  setOpen(false);
-                }}
-                onAuxClick={(event) => {
-                  if (event.button === 1) {
-                    recordApply();
-                    setOpen(false);
-                  }
-                }}
-              >
-                {children}
-              </a>
-            </Button>
-          ) : (
-            <div className="min-h-0 overflow-y-auto">
-              <AuthWidget />
-              {open && <DigestSample />}
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

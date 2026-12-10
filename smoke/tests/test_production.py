@@ -5,7 +5,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 
 import pytest
@@ -24,6 +24,65 @@ VIEWPORTS = [
     pytest.param({"width": 390, "height": 844}, id="mobile"),
 ]
 CARD_SELECTOR = 'main a[href^="/opportunity/"][aria-label]'
+
+
+def assert_application_gate(page: Page, destination: str, *, gated: bool) -> None:
+    markers = page.locator('a[target="_blank"][href]').evaluate_all(
+        "(links, href) => links.filter(link => link.href === new URL(href).href)"
+        ".map(link => link.getAttribute('data-apply-gate'))",
+        destination,
+    )
+    assert markers, f"{page.url} must expose the outbound anchor for {destination}"
+    if gated:
+        assert all(markers), f"{page.url} has an ungated anchor for {destination}"
+        assert len(set(markers)) == len(markers), f"Duplicate gate IDs for {destination}"
+    else:
+        assert all(
+            marker is None for marker in markers
+        ), f"{page.url} must leave the closed listing's source link ungated"
+
+
+def test_programme_apply_gate(page: Page, visit: Callable[[str], None]) -> None:
+    visit("/programmes?view=browse")
+    card = page.locator('main article a[href^="/programme/"]').first
+    expect(card, "Need a programme card to check its detail").to_be_visible()
+    path = card.get_attribute("href")
+    assert path
+    visit(path)
+    official = page.get_by_role(
+        "link", name=re.compile(r"^Official (application|programme) page")
+    )
+    expect(official).to_be_visible()
+    editions = page.get_by_role(
+        "link", name=re.compile(r"^(Current edition source|Edition source)")
+    )
+    destinations = set(editions.evaluate_all("links => links.map(link => link.href)"))
+    destinations.add(official.get_attribute("href"))
+    for destination in destinations:
+        assert destination
+        assert_application_gate(page, destination, gated=True)
+
+
+def test_closed_listing_source_is_ungated(
+    page: Page, api_url: str, visit: Callable[[str], None]
+) -> None:
+    url = f"{api_url}/feed?status=closed&limit=1"
+    response = page.request.get(url, headers=site_headers(url), timeout=60_000)
+    try:
+        require_unblocked_response(response)
+        assert response.ok, f"GET {url} returned {response.status}"
+        items = response.json()["items"]
+    finally:
+        response.dispose()
+    assert items, "Need a closed listing to check its source"
+    visit(f"/opportunity/{quote(items[0]['slug'], safe='')}")
+    source = page.get_by_role("region", name="Application actions").locator(
+        'a[target="_blank"]'
+    )
+    expect(source).to_be_visible()
+    destination = source.get_attribute("href")
+    assert destination
+    assert_application_gate(page, destination, gated=False)
 
 
 def test_calendar_coverage(
@@ -175,6 +234,7 @@ class TestPages:
             and not host.endswith(".aspirova.org")
             and host != site_host
         ), f"Apply href must leave Aspirova, got {destination!r}"
+        assert_application_gate(page, destination, gated=True)
         # TRUST-06: the page says where Apply goes, and that is where it goes.
         problem = disclosure_problem(page.locator("main").inner_text(), host)
         assert problem is None, f"{href}: {problem}"
@@ -218,6 +278,7 @@ class TestPages:
         assert (
             parsed.scheme == "https" and parsed.hostname
         ), f"Calendar official source must use an absolute HTTPS URL, got {href!r}"
+        assert_application_gate(page, href, gated=True)
         assert_no_page_errors(diagnostics, "/calendar")
 
     def test_pricing(
