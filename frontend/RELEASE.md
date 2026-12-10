@@ -8,6 +8,22 @@ in the `X-Aspirova-Release` response header. After deploy succeeds, the release
 run calls **Production smoke** at that same SHA. The smoke suite waits for the
 expected header on both `/about` and `/` before the browser checks.
 
+Read both `X-Aspirova-Release` values under **Observed production releases**
+in the Production smoke job summary. To inspect them directly, request frontend
+`HEAD /about` with a fresh query and API `GET /health`.
+
+```sh
+curl -sSI "https://www.aspirova.org/about?release=$(date +%s)"
+curl -sS -D - -o /dev/null https://aspirova-api.onrender.com/health
+```
+
+The API stamp comes from Render's `RENDER_GIT_COMMIT`. Scheduled smoke warns
+when a stamp differs from the latest commit affecting that service on `master`.
+
+The production Cloudflare zone injects Web Analytics. For production builds
+outside Actions, set `NEXT_PUBLIC_CF_ZONE_WEB_ANALYTICS=1` in the build
+environment. Other hosts can use `NEXT_PUBLIC_CF_BEACON_TOKEN` for manual setup.
+
 ## Failed release
 
 Open the failed Actions run and check which job failed. A deploy failure points
