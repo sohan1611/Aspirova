@@ -14,11 +14,12 @@ Usage:
 
 import argparse
 import logging
+from time import monotonic
 
 from sqlalchemy.orm import Session
 
 from core.db import make_engine
-from core.email_outbox import drain, status_counts
+from core.email_outbox import DeliveryMetrics, drain
 from pipeline.notifications import (
     send_closing_soon_alerts,
     send_company_alerts,
@@ -27,6 +28,7 @@ from pipeline.notifications import (
 )
 from pipeline.saved_search_alerts import send_saved_search_alerts
 from pipeline.weekly_report import send_weekly_reports
+from scripts.delivery_health import print_queue_health, print_run
 
 
 def main() -> None:
@@ -55,35 +57,49 @@ def main() -> None:
         help="Send saved-search alert emails",
     )
     group.add_argument("--weekly", action="store_true", help="Send weekly career reports")
+    parser.add_argument("--max-seconds", type=int, help="Digest runtime limit (default: 1200)")
     args = parser.parse_args()
+    if args.max_seconds is not None and args.max_seconds < 0:
+        parser.error("--max-seconds must be non-negative")
 
-    engine = make_engine()
-    with Session(engine) as session:
-        # Includes API/founder mail and expired leases, regardless of which
-        # selector runs today. Transient failures retain their original payload.
-        drain(session)
-        if args.digest:
-            result = send_daily_digests(session)
-            print(f"daily digests: {result}", flush=True)
-        elif args.company_alerts:
-            result = send_company_alerts(session)
-            print(f"company alerts: {result}", flush=True)
-        elif args.saved_search_alerts:
-            result = send_saved_search_alerts(session)
-            print(f"saved-search alerts: {result}", flush=True)
-        elif args.closing_soon:
-            result = send_closing_soon_alerts(session)
-            print(f"closing-soon alerts: {result}", flush=True)
-        elif args.weekly:
-            result = send_weekly_reports(session)
-            print(f"weekly career reports: {result}", flush=True)
-        else:
-            result = send_instant_alerts(session)
-            print(f"instant alerts: {result}", flush=True)
-        counts = status_counts(session)
-        print(f"email delivery: {counts}", flush=True)  # public logs: counts only
-        if counts.get("dead", 0) + counts.get("failed", 0):
-            raise SystemExit(1)
+    metrics = DeliveryMetrics()
+    seconds = args.max_seconds if args.max_seconds is not None else 1200
+    deadline = monotonic() + seconds if args.digest else None
+    try:
+        with Session(make_engine()) as session:
+            # Every selector also drains due API/founder mail and expired leases.
+            drain(session, metrics=metrics, deadline=deadline)
+            if args.digest:
+                label = "daily digests"
+                result = send_daily_digests(session, metrics=metrics, deadline=deadline)
+            elif args.company_alerts:
+                label = "company alerts"
+                result = send_company_alerts(session, metrics=metrics)
+            elif args.saved_search_alerts:
+                label = "saved-search alerts"
+                result = send_saved_search_alerts(session, metrics=metrics)
+            elif args.closing_soon:
+                label = "closing-soon alerts"
+                result = send_closing_soon_alerts(session, metrics=metrics)
+            elif args.weekly:
+                label = "weekly career reports"
+                result = send_weekly_reports(session, metrics=metrics)
+            else:
+                label = "instant alerts"
+                result = send_instant_alerts(session, metrics=metrics)
+            print(f"{label}: {result}", flush=True)  # public logs: counts only
+            print_queue_health(session)
+    except Exception as error:
+        # Only the type: exception text can carry SQL parameters or provider bodies.
+        print(
+            f"::error::Notification worker uncaught_exceptions=1 type={type(error).__name__}",
+            flush=True,
+        )
+        raise SystemExit(1) from None
+    finally:
+        print_run(metrics)
+    if metrics.systemic_failure():
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
