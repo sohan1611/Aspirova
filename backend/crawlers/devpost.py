@@ -2,8 +2,11 @@
 
 import html
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic, sleep
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
@@ -17,9 +20,17 @@ from crawlers.common import (
     extract_text,
     is_plausible_deadline,
 )
+from crawlers.robots import RobotsCache
 
 _API_URL = "https://devpost.com/api/hackathons"
 _MAX_PAGES = 10
+# The API's submission_period_dates carries only the deadline DAY, rendered in
+# US Eastern time (an 11:45pm PST cutoff is listed under the next ET date).
+# Each hackathon page states the exact cutoff, so read it there; otherwise
+# keep the end of the stated Eastern day so a listing never closes early.
+_DEVPOST_ZONE = ZoneInfo("America/New_York")
+_PAGE_INTERVAL_SECONDS = 1.0
+_MAX_DEADLINE_PAGES = 120
 
 HealthStatus = Literal["ok", "degraded", "broken"]
 
@@ -30,18 +41,30 @@ class DevpostAdapter:
     source_slug = "devpost"
     requires_browser = False
 
-    def __init__(self, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        timeout: float = 15.0,
+        *,
+        deadline_pages: bool = True,
+        sleeper: Callable[[float], None] = sleep,
+    ) -> None:
         self._client = httpx.Client(
             timeout=build_http_timeout(timeout),
             headers={"User-Agent": USER_AGENT},
         )
         self._last_health: HealthStatus = "ok"
         self._expected_total: int | None = None
+        self._deadline_pages = deadline_pages
+        self._sleep = sleeper
+        self._robots = RobotsCache(lambda url: self._client.get(url))
+        self._last_page_request: float | None = None
+        self._deadline_counts: dict[str, int] = {}
 
     def fetch(self) -> list[RawListing]:
         listings: list[RawListing] = []
         degraded = False
         self._expected_total = None
+        self._deadline_counts = {"exact": 0, "day_only": 0}
 
         for page in range(1, _MAX_PAGES + 1):
             try:
@@ -99,6 +122,9 @@ class DevpostAdapter:
                     raw_payload=hackathon,
                 )
 
+            for hackathon in hackathons:
+                self._attach_official_deadline(hackathon)
+
             page_listings = build_listings(
                 hackathons,
                 build_hackathon,
@@ -110,6 +136,40 @@ class DevpostAdapter:
 
         self._last_health = "degraded" if degraded else "ok"
         return listings
+
+    def _attach_official_deadline(self, hackathon: Any) -> None:
+        """Copy the page's exact cutoff into the payload, so it is part of the hash."""
+        if not isinstance(hackathon, dict):
+            return
+        url = _as_text(hackathon.get("url"))
+        official = None
+        if (
+            self._deadline_pages
+            and url.startswith("https://")
+            and sum(self._deadline_counts.values()) < _MAX_DEADLINE_PAGES
+        ):
+            official = self._official_deadline(url)
+        if official is None:
+            self._deadline_counts["day_only"] = self._deadline_counts.get("day_only", 0) + 1
+            return
+        self._deadline_counts["exact"] = self._deadline_counts.get("exact", 0) + 1
+        hackathon["official_deadline_iso"], hackathon["official_deadline_text"] = official
+
+    def _official_deadline(self, url: str) -> tuple[str, str] | None:
+        try:
+            if not self._robots.allowed(url):
+                return None
+            if self._last_page_request is not None:
+                remaining = _PAGE_INTERVAL_SECONDS - (monotonic() - self._last_page_request)
+                if remaining > 0:
+                    self._sleep(remaining)
+            self._last_page_request = monotonic()
+            response = self._client.get(url)
+        except httpx.RequestError:
+            return None
+        if response.status_code != 200:
+            return None
+        return official_deadline_from_page(response.text)
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         hackathon = raw.raw_payload
@@ -135,7 +195,7 @@ class DevpostAdapter:
         description_raw = " ".join(part for part in description_parts if part)
 
         dates = _as_text(hackathon.get("submission_period_dates")) or None
-        deadline = _parse_submission_deadline(dates)
+        deadline, precision = _deadline(hackathon, dates)
         apply_url = _as_text(hackathon.get("url")) or raw.source_url
 
         return NormalizedListing(
@@ -159,6 +219,13 @@ class DevpostAdapter:
                 "registrations_count": hackathon.get("registrations_count"),
                 "mode": location,
                 "dates": dates,
+                "deadline_precision": precision,
+                "deadline_timezone": "America/New_York" if precision == "day" else None,
+                "deadline_source_text": (
+                    _as_text(hackathon.get("official_deadline_text")) or None
+                    if precision == "minute"
+                    else dates
+                ),
             },
             deadline_confidence="explicit" if deadline is not None else "unknown",
         )
@@ -171,24 +238,68 @@ class DevpostAdapter:
             "mode": "declared_total" if self._expected_total is not None else "unknown",
             "expected_total": self._expected_total,
             "note": None if self._expected_total is not None else "source declares no total",
+            "details": {"deadline_pages": dict(self._deadline_counts)},
         }
 
 
-def _parse_submission_deadline(value: Any) -> datetime | None:
+def official_deadline_from_page(page: str) -> tuple[str, str] | None:
+    """Return the page's ISO cutoff and its own wording, e.g. '... @ 6:00pm PST'."""
+    soup = BeautifulSoup(page, "html.parser")
+    tag = soup.select_one("div.deadline[data-iso-date]") or soup.select_one(
+        "[data-date-info-tag][data-iso-date]"
+    )
+    if tag is None:
+        return None
+    iso = _as_text(tag.get("data-iso-date"))
+    text = " ".join(tag.get_text(" ", strip=True).split())
+    return (iso, text) if iso else None
+
+
+def _stated_deadline_day(value: Any) -> date | None:
     text = _as_text(value)
     if not text:
         return None
-
     # Ranges omit the year from the start date; the final segment is the
-    # submission deadline and always carries the year.
-    deadline_text = re.split(r"\s+[-\u2013\u2014]\s+", text)[-1].strip()
+    # submission deadline and always carries the year. Same-month ranges also
+    # omit its month ("Dec 10 - 18, 2026"), so borrow the start's month.
+    segments = re.split(r"\s+[-\u2013\u2014]\s+", text)
+    deadline_text = segments[-1].strip()
+    month = re.match(r"([A-Za-z]{3})\s", segments[0].strip())
+    if re.fullmatch(r"\d{1,2}, \d{4}", deadline_text) and len(segments) > 1 and month:
+        deadline_text = f"{month[1]} {deadline_text}"
     try:
-        parsed = datetime.strptime(deadline_text, "%b %d, %Y")
+        return datetime.strptime(deadline_text, "%b %d, %Y").date()
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
+
+
+def _parse_submission_deadline(value: Any) -> datetime | None:
+    """End of the stated deadline day in US Eastern time, as a UTC instant."""
+    day = _stated_deadline_day(value)
+    if day is None:
+        return None
+    parsed = datetime.combine(day, time(23, 59, 59), _DEVPOST_ZONE).astimezone(UTC)
     return parsed if is_plausible_deadline(parsed) else None
+
+
+def _deadline(hackathon: dict, dates: str | None) -> tuple[datetime | None, str | None]:
+    """Prefer the page's exact cutoff when it agrees with the API's stated day."""
+    day = _stated_deadline_day(dates)
+    iso = _as_text(hackathon.get("official_deadline_iso"))
+    if iso:
+        try:
+            exact = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        except ValueError:
+            exact = None
+        if (
+            exact is not None
+            and exact.tzinfo is not None
+            and (day is None or abs(exact.astimezone(_DEVPOST_ZONE).date() - day) <= timedelta(1))
+            and is_plausible_deadline(exact)
+        ):
+            return exact.astimezone(UTC), "minute"
+    fallback = _parse_submission_deadline(dates)
+    return fallback, "day" if fallback is not None else None
 
 
 def _strip_html(value: Any) -> str:

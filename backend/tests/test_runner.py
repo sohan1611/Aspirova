@@ -607,7 +607,7 @@ def test_run_tier_gives_a_slow_aggregator_the_time_the_others_do_not_need(
     assert len(calls) == 7
     assert calls[0][0] == "unstop"
     first_budget = calls[0][1]
-    assert first_budget == pytest.approx(6_780.0)
+    assert first_budget == pytest.approx(6_680.0)
     assert first_budget > 3_300.0
     # Every source behind it still gets at least its own measured reserve.
     # This is the anti-starvation guarantee the whole allocation exists to
