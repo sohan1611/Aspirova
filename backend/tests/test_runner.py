@@ -713,3 +713,18 @@ def test_crawl_retry_bound_stops_at_attempt_three() -> None:
     assert decision.should_dispatch is False
     assert decision.next_attempt is None
     assert decision.reason == "Retry suppressed: attempt 3 >= 3"
+
+
+def test_government_notice_coverage_names_its_denominator():
+    """ISRO 0 kept of 198 closed notices used to print '0/198 (0%)' (audit N-13)."""
+    record = {
+        "fetched": 0,
+        "expected_total": 198,
+        "mode": "government_notices",
+        "status": "complete",
+        "details": {"skipped_closed": 196, "skipped_irrelevant": 2, "duplicates": 0},
+    }
+    assert runner._coverage_line("isro", record) == (
+        "COVERAGE: isro 0 kept of 198 board notices "
+        "(complete; skipped 196 closed, 2 not student roles, 0 duplicates)"
+    )

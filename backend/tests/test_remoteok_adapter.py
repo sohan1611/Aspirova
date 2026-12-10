@@ -98,3 +98,28 @@ def test_parse_external_id_and_titles_are_populated(
         assert normalized.external_id == str(job["id"])
         assert normalized.title
         assert normalized.company_name
+
+
+def test_coverage_is_a_bounded_window_not_a_full_list(
+    adapter: RemoteOkAdapter, fixture_jobs: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API serves only its newest ~100 postings (audit N-13)."""
+    import httpx
+
+    from crawlers import runner
+
+    notice = {"legal": "API terms"}
+
+    def fake_get(url: str) -> httpx.Response:
+        return httpx.Response(200, json=[notice, *fixture_jobs], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(adapter._client, "get", fake_get)
+    listings = adapter.fetch()
+    coverage = adapter.coverage()
+    assert coverage["mode"] == "bounded_window"
+    assert coverage["details"]["window_raw_fetched"] == len(fixture_jobs)
+    record = runner._coverage_from_adapter(adapter, "remoteok", len(listings), health="ok")
+    assert runner._coverage_line("remoteok", record) == (
+        f"COVERAGE: remoteok {len(fixture_jobs)} kept from "
+        f"{len(fixture_jobs)}/{len(fixture_jobs)} raw window (window complete)"
+    )

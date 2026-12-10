@@ -173,7 +173,6 @@ _FULL_LIST_SOURCE_KEYS = {
     "keka",
     "lever",
     "recruitee",
-    "remoteok",
     "workable",
 }
 
@@ -522,7 +521,8 @@ def _coverage_line(source_key: str, coverage: dict[str, Any]) -> str:
         )
         raw_expected = _coerce_non_negative_int(details.get("window_raw_expected"))
         catalogue_total = _coerce_non_negative_int(details.get("catalogue_total"))
-        status_text = str(status or "unknown")
+        # "complete" here means the window was read, not the source catalogue.
+        status_text = "window complete" if status == "complete" else str(status or "unknown")
         if status == "partial":
             status_text = f"partial - {note}"
 
@@ -536,6 +536,23 @@ def _coverage_line(source_key: str, coverage: dict[str, Any]) -> str:
         if catalogue_total is not None:
             line += f"; catalogue total {catalogue_total}"
         return f"{line})"
+
+    if mode == "government_notices" and expected_total is not None:
+        # The denominator is notices on the official board; most are closed or
+        # not student roles. "0/198 (0%)" read as zero coverage.
+        details = coverage.get("details") if isinstance(coverage.get("details"), dict) else {}
+        skipped = [
+            f"{_coerce_non_negative_int(details.get(key)) or 0} {label}"
+            for key, label in (
+                ("skipped_closed", "closed"),
+                ("skipped_irrelevant", "not student roles"),
+                ("duplicates", "duplicates"),
+            )
+        ]
+        return (
+            f"COVERAGE: {source_key} {fetched} kept of {expected_total} board notices "
+            f"({status or 'unknown'}; skipped {', '.join(skipped)})"
+        )
 
     if expected_total is not None:
         percentage = 100.0 if expected_total == 0 else (fetched / expected_total) * 100.0
