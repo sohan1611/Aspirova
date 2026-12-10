@@ -5,10 +5,15 @@ import re
 from core.pay_format import monthly_inr_equivalent
 
 _SENTENCES = re.compile(r"[\n\r]+|(?<=[.!?])\s+")
+# "Paid media budgets of $500k+" names a marketing channel, not the role's pay.
+_PAID_MARKETING = (
+    r"(?:media|social|search|ads?|advertising|acquisition|marketing|campaigns?|"
+    r"channels?|traffic|placements?|partnerships?|performance|newsletters?)\b"
+)
 _PAY_WORD = re.compile(
-    r"\b(?:salary|pay\s+(?:range|band)|(?:base|fixed)\s+pay|compensation|wage|OTE|"
+    rf"\b(?:salary|pay\s+(?:range|band)|(?:base|fixed)\s+pay|compensation|wage|OTE|"
     r"on[- ]target\s+earnings|(?:incentive|bonus|commission)(?:[- ]based)?\s+earnings|"
-    r"(?:hourly|weekly)\s+(?:rate|pay)|paid|stipend|remuneration|CTC)\b",
+    rf"(?:hourly|weekly)\s+(?:rate|pay)|paid(?!\s+{_PAID_MARKETING})|stipend|remuneration|CTC)\b",
     re.I,
 )
 _BENEFIT = re.compile(
@@ -76,7 +81,7 @@ _UNSUPPORTED_PERIOD = re.compile(
 )
 _PERIODS = {"hour": _HOUR, "month": _MONTH, "year": _YEAR, "week": _WEEK, None: _UNSUPPORTED_PERIOD}
 _NON_PAY_AMOUNT = re.compile(
-    r"\b(?:funding|revenue|budget|raised|tuition|fees?|costs?)\b|"
+    r"\b(?:funding|revenues?|budgets?|raised|tuition|fees?|costs?)\b|"
     r"^\s*(?:users|customers|employees|clients|hours|weeks|months|years)\b",
     re.I,
 )
@@ -102,6 +107,16 @@ _DURATION = re.compile(
     re.I,
 )
 _DURATION_EXCLUDE = re.compile(r"\b(?:over|tenure|vesting|leave)\b", re.I)
+_EURO_COUNTRIES = frozenset("AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split())
+_LOCAL_CURRENCY = {"IN": "INR", "US": "USD", "GB": "GBP", "CA": "CAD", "AU": "AUD", "SG": "SGD"}
+
+
+def _local_currency(country: str | None) -> str | None:
+    """The supported pay currency of the listing's own country, if any."""
+    if not country:
+        return None
+    country = country.upper()
+    return "EUR" if country in _EURO_COUNTRIES else _LOCAL_CURRENCY.get(country)
 
 
 def _number(value: str, scale: str | None, currency: str) -> float | None:
@@ -197,6 +212,10 @@ def _compensation(text: str, category: str | None, country: str | None) -> dict 
         return {"unpaid": True, "source": "text"}
     paid_without_amount = False
     first_amount = None
+    # "New York: 5,800 USD / London: 4,350 GBP" lists one band per office;
+    # a London listing should show the London band, not the first one.
+    local_currency = _local_currency(country)
+    local_amount = None
     for sentence in sentences:
         if _UNCERTAIN.search(sentence):
             continue
@@ -262,8 +281,12 @@ def _compensation(text: str, category: str | None, country: str | None) -> dict 
                 return result
             if first_amount is None:
                 first_amount = result
+            if local_amount is None and currency == local_currency:
+                local_amount = result
         if category == "internship" and _PAID.search(sentence):
             paid_without_amount = True
+    if local_amount is not None:
+        return local_amount
     if first_amount is not None:
         return first_amount
     return {"paid": True, "source": "text"} if paid_without_amount else None

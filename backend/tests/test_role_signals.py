@@ -733,3 +733,62 @@ def test_merge_preserves_all_non_text_compensation(source):
 def test_merge_removes_stale_text_amount_when_no_replacement_exists():
     before = {"compensation": {"min": 800, "max": 800, "source": "text"}, "keep": True}
     assert merge_role_signals(before, "", "Salary $800/hour", "job", None) == {"keep": True}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Confidence managing paid media budgets of $500k+",
+        "Experience running paid social campaigns of $250,000 per year",
+        "Owned paid search spend of $80,000 monthly",
+        "Salary context: managed budgets of $500,000 per year",
+        "Compensation: grew revenues to $2,000,000 per year",
+    ],
+)
+def test_marketing_budgets_and_revenue_are_not_pay(text):
+    assert _compensation(text, "job", "US") is None
+
+
+def test_paid_internship_wording_still_counts_as_pay_word():
+    result = _compensation("Paid internship: $25 per hour", "internship", "US")
+    assert result == {"min": 25, "max": 25, "currency": "USD", "period": "hour", "source": "text"}
+
+
+OFFICE_BANDS = (
+    "We offer a weekly base salary.\n"
+    "New York: Weekly base salary of 5,800 USD\n"
+    "London: Weekly base salary of 4,350 GBP"
+)
+
+
+@pytest.mark.parametrize(
+    "country,amount,currency",
+    [("GB", 4350, "GBP"), ("US", 5800, "USD"), (None, 5800, "USD"), ("DE", 5800, "USD")],
+)
+def test_office_bands_prefer_the_listing_country_currency(country, amount, currency):
+    result = _compensation(OFFICE_BANDS, "internship", country)
+    assert result == {
+        "min": amount,
+        "max": amount,
+        "currency": currency,
+        "period": "week",
+        "source": "text",
+    }
+
+
+def test_euro_country_prefers_euro_band():
+    text = "Salary: $90,000 per year in the US. Salary: €70,000 per year in Berlin."
+    assert _compensation(text, "job", "DE")["currency"] == "EUR"
+    assert _compensation(text, "job", "US")["currency"] == "USD"
+
+
+MISREAD_FIXTURES = Path(__file__).parent / "fixtures" / "pay_misreads"
+
+
+@pytest.mark.parametrize("path", sorted(MISREAD_FIXTURES.glob("*.json")), ids=lambda p: p.stem)
+def test_captured_plausible_misreads(path):
+    """Plausible-looking stored amounts that the source text does not support."""
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    actual = _compensation(fixture["description_raw"], fixture["category"], fixture["country"])
+    assert actual != fixture["previous_compensation"]
+    assert actual == fixture["expected_compensation"]
