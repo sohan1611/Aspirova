@@ -74,8 +74,14 @@ def warn_upcoming_unconfirmed(programme: Programme, *, error_class: str, now: da
         print(f"::warning::Calendar {programme.slug} class={error_class} {kind}={day.isoformat()}")
 
 
+def _count(value: object) -> int:
+    return len(value) if isinstance(value, (list, tuple, set, dict)) else int(value or 0)
+
+
 def write_summary(summary: CalendarRefreshSummary, reconciliation: CalendarReconciliation) -> None:
-    groups = summary["verification"]
+    # Tolerates partial summaries (older callers, test doubles): the report is
+    # diagnostics only and must never turn a successful refresh into a crash.
+    groups = summary.get("verification") or {}
     unconfirmed = sum(
         len(slugs)
         for (outcome, _), slugs in groups.items()
@@ -85,20 +91,24 @@ def write_summary(summary: CalendarRefreshSummary, reconciliation: CalendarRecon
     lines = [
         "## import_coverage",
         "",
-        f"- Imported {summary['imported']} of {reconciliation.source_rows} source rows",
-        f"- Published {reconciliation.published_total} ({reconciliation.published_dated} dated, "
-        f"{reconciliation.published_rolling} rolling)",
-        f"- Skipped {summary['skipped']}; pending import {len(reconciliation.pending_import)}; "
-        f"unexplained {len(reconciliation.unexplained)}",
+        f"- Imported {summary.get('imported', 0)} of "
+        f"{getattr(reconciliation, 'source_rows', 0)} source rows",
+        f"- Published {getattr(reconciliation, 'published_total', 0)} "
+        f"({getattr(reconciliation, 'published_dated', 0)} dated, "
+        f"{getattr(reconciliation, 'published_rolling', 0)} rolling)",
+        f"- Skipped {summary.get('skipped', 0)}; "
+        f"pending import {_count(getattr(reconciliation, 'pending_import', 0))}; "
+        f"unexplained {_count(getattr(reconciliation, 'unexplained', 0))}",
         "",
         "## verification",
         "",
-        f"- Checked {summary['checked']} programme pages",
+        f"- Checked {summary.get('checked', 0)} programme pages",
         f"- Alive {len(groups.get(('alive', None), []))}",
         f"- Unconfirmed {unconfirmed}",
         f"- Closed {closed} (HTTP 404/410)",
-        f"- Refresh failures {summary['errors'] - unconfirmed - closed}",
-        f"- Edition changes {summary['updated']}; projected editions {summary['rolled']}",
+        f"- Refresh failures {summary.get('errors', 0) - unconfirmed - closed}",
+        f"- Edition changes {summary.get('updated', 0)}; "
+        f"projected editions {summary.get('rolled', 0)}",
         "",
         "| Liveness | Error class | Count | Programmes |",
         "| --- | --- | ---: | --- |",
