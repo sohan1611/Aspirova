@@ -3,7 +3,7 @@
 import { AlertCircle, ArrowUpRight, BookmarkPlus, Clock, Loader2, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, Meter, SectionHeader } from "@/components/account/primitives";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";

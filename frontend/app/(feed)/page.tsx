@@ -13,7 +13,8 @@ import { withBuildFallback } from "@/lib/buildFallback";
 import { getFeed, getStats, getTrending } from "@/lib/api";
 import { fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalendar";
 import { type FeedResultData, defaultFeedRequest, loadFeedData } from "@/lib/feedQuery";
-import type { OpportunityListItem, StatsResponse } from "@/lib/types";
+import { feedCardData } from "@/lib/opportunityCardData";
+import type { StatsResponse } from "@/lib/types";
 
 // Keep this page on ISR by leaving `searchParams` to the client. Reading them
 // here would force a full server render on every visit.
@@ -38,21 +39,21 @@ async function loadStats(signal?: AbortSignal): Promise<StatsResponse | null> {
 // on the server. It is the default feed, which is what a bare "/" should show.
 function DefaultFeed({
   data,
-  trendingItems,
+  mostViewed,
   cols,
 }: {
   data: FeedResultData | null;
-  trendingItems: OpportunityListItem[];
+  mostViewed: React.ReactNode;
   cols: number;
 }) {
   if (!data) return <ListingUnavailable />;
   return (
     <>
-      <div id="feed-search" className="scroll-mt-20" />
-      <MostViewed items={trendingItems} />
+      {mostViewed}
+      <div id="feed-search" className="min-h-36 scroll-mt-20 sm:min-h-28" />
       <FeedNavigationProvider>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3 pt-10">
-          <p className="text-sm text-muted-foreground">
+          <p className="min-h-10 text-sm text-muted-foreground">
             {typeof data.open_total === "number"
               ? `${data.open_total.toLocaleString("en-IN")} open jobs and internships`
               : `${data.total.toLocaleString("en-IN")} opportunities`}
@@ -63,6 +64,7 @@ function DefaultFeed({
         <FeedGrid
           items={data.items}
           cols={cols}
+          reserveRows
           skeletonCount={data.items.length || 9}
         />
       </FeedNavigationProvider>
@@ -80,13 +82,15 @@ export default async function HomePage() {
   // Run reads concurrently. Each withBuildFallback has a 40s hosted build
   // budget, leaving room under Next's 60s page limit for the recovery shell
   // to render. A failed/null feed is retried on client mount and by ISR.
-  const [stats, trending, data, closing, calendar] = await Promise.all([
+  const [stats, trending, feed, closing, calendar] = await Promise.all([
     withBuildFallback(loadStats, data => data?.opportunities ?? 0).then(state => state.data),
     withBuildFallback(signal => getTrending(undefined, PAGE_REVALIDATE, true, signal), data => data.items.length).then(state => state.data),
     withBuildFallback(signal => loadFeedData(request, PAGE_REVALIDATE, signal), data => data.items.length).then(state => state.data),
     withBuildFallback(signal => getFeed({ sort: "deadline", deadline_confidence: "explicit", limit: 6 }, PAGE_REVALIDATE, signal, `closing:${asOf}`), data => data.items.length).then(state => state.data),
     withBuildFallback(signal => fetchCalendar(calendarQuery, { signal }, PAGE_REVALIDATE), data => data.items.length).then(state => state.data),
   ]);
+  const data = feedCardData(feed);
+  const mostViewed = <MostViewed items={trending?.items ?? []} />;
 
   return (
     <main className="mx-auto max-w-[1680px] px-4 pb-10 sm:px-6 lg:px-10 xl:px-12">
@@ -99,10 +103,10 @@ export default async function HomePage() {
         <h2 id="home-feed-title" className="font-serif text-2xl font-bold">Explore all opportunities</h2>
         <Suspense
           fallback={
-            <DefaultFeed data={data} trendingItems={trending?.items ?? []} cols={request.cols} />
+            <DefaultFeed data={data} mostViewed={mostViewed} cols={request.cols} />
           }
         >
-          <FeedResults initialData={data} trendingItems={trending?.items ?? []} />
+          <FeedResults initialData={data} mostViewed={mostViewed} />
         </Suspense>
       </section>
     </main>

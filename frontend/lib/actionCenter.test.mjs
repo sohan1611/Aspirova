@@ -340,7 +340,7 @@ function trackerHarness(items, write = async () => {}, renderControls = false) {
   const pageLoad = testModuleLoader({
     react: { ...React, useState, useRef: initial => useState({ current: initial })[0], useMemo: fn => fn(), useEffect() {} },
     "next/link": component(({ children, ...props }) => React.createElement("a", props, children)),
-    sonner: { toast: { error: message => errors.push(message) } },
+    "@/lib/toast": { toast: { error: message => errors.push(message) } },
     "@/lib/useSession": { useSessionState: () => ({ session: { access_token: "test-token", user: { id: "test-user" } }, resolved: true }) },
     "@/components/BookmarksProvider": { useBookmarks: () => ({
       statusesReady: true, isSaved: () => true, status: slug => stages.get(slug), syncStatus: (slug, stage) => stages.set(slug, stage),

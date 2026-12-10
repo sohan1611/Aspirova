@@ -1,5 +1,7 @@
 "use client";
 
+import dynamic from "next/dynamic";
+
 import Link from "next/link";
 import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useSearchParams } from "next/navigation";
@@ -9,26 +11,26 @@ import ListingResultsState, { listingEmptyDescription } from "@/components/Listi
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import FeedViewControls from "@/components/FeedViewControls";
 import ForYouControl from "@/components/ForYouControl";
-import MostViewed from "@/components/MostViewed";
 import PersonalisePrompt from "@/components/PersonalisePrompt";
 import SearchFilters from "@/components/SearchFilters";
-import SourceCompanyCard from "@/components/SourceCompanyCard";
 import TopCompanies from "@/components/TopCompanies";
-import SearchBestMatches from "@/components/SearchBestMatches";
 import { Button } from "@/components/ui/button";
 import { useFeedCountry, usePreferredCountry } from "@/lib/feedPreference";
 import { findExternalCompany } from "@/lib/externalCompanies";
 import { type FeedResultData, loadFeedData, parseFeedRequest } from "@/lib/feedQuery";
 import { useListingResults } from "@/lib/listingResults";
 import { matchesResearchIntent } from "@/lib/programmes";
-import type { OpportunityListItem } from "@/lib/types";
+import type { ReactNode } from "react";
+
+const SearchBestMatches = dynamic(() => import("@/components/SearchBestMatches"));
+const SourceCompanyCard = dynamic(() => import("@/components/SourceCompanyCard"));
 
 interface FeedResultsProps {
   // The statically prerendered clean default feed. Reused as-is whenever the
   // visitor's query string describes that same view, which is the overwhelming
   // majority of traffic - that reuse is the entire point of this component.
   initialData: FeedResultData | null;
-  trendingItems: OpportunityListItem[];
+  mostViewed: ReactNode;
 }
 
 function pageHref(searchParams: URLSearchParams, page: number): string {
@@ -37,7 +39,7 @@ function pageHref(searchParams: URLSearchParams, page: number): string {
   return `/?${next.toString()}`;
 }
 
-export default function FeedResults({ initialData, trendingItems }: FeedResultsProps) {
+export default function FeedResults({ initialData, mostViewed }: FeedResultsProps) {
   const searchParams = useSearchParams();
   // During the static prerender useSearchParams() yields an empty set, which
   // parses to exactly the default request - so the build renders initialData and
@@ -69,7 +71,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.
-  const isLoading = !settled ? !request.canReusePrerenderedFeed : settled.status === "loading";
+  const isLoading = !request.canReusePrerenderedFeed && (!settled || settled.status === "loading");
   const data = settled?.data ?? initialData;
 
   const sourceCompany = request.q ? findExternalCompany(request.q) : undefined;
@@ -79,7 +81,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
 
   return (
     <>
-      {request.isCleanDefaultFeed && <MostViewed items={trendingItems} />}
+      {request.isCleanDefaultFeed && mostViewed}
 
       <FeedNavigationProvider>
         <div id="feed-search" className="mb-5 scroll-mt-20 pt-5 sm:pt-8">
@@ -91,7 +93,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
         </div>
 
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-muted-foreground">
+          <p className="min-h-10 text-sm text-muted-foreground">
             {!isLoading && !settled?.error ? (!request.q && !request.isForYou && typeof data.open_total === "number"
               ? `${data.open_total.toLocaleString("en-IN")} ${request.kind === "roles" ? "open jobs and internships" : "open opportunities"}`
               : `${data.total.toLocaleString("en-IN")} opportunities`) : (data.items.length ? "Previously loaded opportunities" : settled?.status === "failed" ? "Results unavailable" : "Loading opportunities")}
@@ -142,6 +144,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
           <FeedGrid
             emptyQuery={query.toString()}
             items={data.items}
+            reserveRows
             cols={request.cols}
             skeletonCount={data.items.length || Math.min(request.limit, 9)}
             emptyHref="/"

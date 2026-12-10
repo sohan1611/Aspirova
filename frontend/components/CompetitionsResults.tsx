@@ -1,5 +1,7 @@
 "use client";
 
+import dynamic from "next/dynamic";
+
 import Link from "next/link";
 import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useSearchParams } from "next/navigation";
@@ -8,7 +10,6 @@ import {
   useCompetitionFacets,
 } from "@/components/CompetitionsAdvancedFilters";
 import CompetitionsFilterBar from "@/components/CompetitionsFilterBar";
-import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { hasSavedSearchParams, savedSearchParamsFromQuery } from "@/lib/savedSearchParams";
 import FeedGrid from "@/components/FeedGrid";
 import ListingResultsState, { listingEmptyDescription } from "@/components/ListingResultsState";
@@ -23,6 +24,8 @@ import {
 } from "@/lib/competitionsQuery";
 import type { FeedResultData } from "@/lib/feedQuery";
 import { useListingResults } from "@/lib/listingResults";
+
+const EmailMatchesButton = dynamic(() => import("@/components/EmailMatchesButton"));
 
 interface CompetitionsResultsProps {
   // The statically prerendered default view, reused whenever the visitor's query

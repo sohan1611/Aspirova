@@ -1,8 +1,9 @@
 "use client";
 
+import dynamic from "next/dynamic";
+
 import {
   ArrowUpDown,
-  ChevronDown,
   GraduationCap,
   Loader2,
   Search,
@@ -11,16 +12,12 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
-import EligibilityFilters from "@/components/EligibilityFilters";
 import { ELIGIBILITY_FILTER_KEYS } from "@/lib/eligibility";
-import RoleSignalFilters from "@/components/RoleSignalFilters";
 import { ROLE_FILTER_KEYS, roleFilterLabel } from "@/lib/roleSignalQuery";
-import FacetPicker from "@/components/FacetPicker";
 import { useFeedNavigation } from "@/components/FeedNavigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import LocationScope from "@/components/LocationScope";
 import {
   Popover,
@@ -34,51 +31,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { getFacets } from "@/lib/api";
+import { CATEGORY_OPTIONS, SOURCE_OPTIONS, EXPERIENCE_OPTIONS, REMOTE_OPTIONS, TOP_OPTIONS } from "@/lib/homeFilterOptions";
 import { summarizeLocation } from "@/lib/location";
 import type { Facets } from "@/lib/types";
-import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { getSavedSearchParams, hasSavedSearchParams } from "@/lib/savedSearchParams";
 import { cn } from "@/lib/utils";
 import { parseSortParams, writeSortParams, type UiSort } from "@/lib/sortParams";
 
-const CATEGORY_OPTIONS = [
-  { value: null, label: "All" },
-  { value: "internship", label: "Internships" },
-  { value: "job", label: "Jobs" },
-  { value: "hackathon", label: "Hackathons" },
-  { value: "competition", label: "Competitions" },
-];
-
-const SOURCE_OPTIONS = [
-  { value: null, label: "All" },
-  { value: "direct", label: "Direct from company" },
-  { value: "unstop", label: "Unstop" },
-  { value: "remoteok", label: "RemoteOK" },
-  { value: "devpost", label: "Devpost" },
-];
-
-const EXPERIENCE_OPTIONS = [
-  { value: null, label: "All levels" },
-  { value: "early", label: "Early career" },
-  { value: "new_grad", label: "New grad roles" },
-];
-
-const REMOTE_OPTIONS = [
-  { value: null, label: "Any" },
-  { value: "true", label: "Remote" },
-  { value: "false", label: "On-site" },
-];
-
-const TOP_OPTIONS = [
-  { value: null, label: "Any" },
-  { value: "10", label: "10" },
-  { value: "50", label: "50" },
-  { value: "100", label: "100" },
-  { value: "500", label: "500" },
-  { value: "1000", label: "1000" },
-];
+const HomeFilterPanel = dynamic(() => import("./HomeFilterPanel"), {
+  loading: () => <p role="status" className="text-sm text-muted-foreground">Loading filters...</p>,
+});
+const EmailMatchesButton = dynamic(() => import("@/components/EmailMatchesButton"));
 
 const FILTER_KEYS = [
   ...ROLE_FILTER_KEYS,
@@ -106,58 +70,6 @@ function locationLabel(raw: string): string {
   return `${short ?? ""}${hiddenCount > 0 ? ` +${hiddenCount} more` : ""}`;
 }
 
-function multiFacetButtonLabel(
-  label: "company" | "location",
-  values: string[],
-): string {
-  if (values.length === 0) return `Any ${label}`;
-  if (values.length === 1) return label === "location" ? locationLabel(values[0]) : values[0];
-  return `${values.length} ${label === "company" ? "companies" : "locations"}`;
-}
-
-function SegmentedGroup({
-  label,
-  options,
-  active,
-  onSelect,
-  disabled = false,
-}: {
-  label: string;
-  options: { value: string | null; label: string }[];
-  active: string | null;
-  onSelect: (value: string | null) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label={label}
-      className="inline-flex max-w-full flex-wrap gap-2"
-    >
-      {options.map((option) => {
-        const isActive = option.value === active;
-        return (
-          <button
-            key={option.label}
-            type="button"
-            aria-pressed={isActive}
-            disabled={disabled}
-            onClick={() => onSelect(option.value)}
-            className={cn(
-              "whitespace-nowrap min-h-11 rounded-full border px-3 py-1.5 sm:min-h-9 text-sm font-medium transition-[background-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] disabled:cursor-wait",
-              isActive
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 export default function SearchFilters() {
   const searchParams = useSearchParams();
   const { navigate, isFeedPending: isPending } = useFeedNavigation();
@@ -181,7 +93,6 @@ export default function SearchFilters() {
     setQ(searchParams.get("q") ?? "");
   }
 
-  const top = searchParams.get("top");
   const selectedLocations = searchParams
     .getAll("location")
     .map((value) => value.trim())
@@ -400,171 +311,22 @@ export default function SearchFilters() {
                 isPending && "pointer-events-none",
               )}
             >
-              <div className="space-y-5">
-                <EligibilityFilters searchParams={searchParams} disabled={isPending} idPrefix="home-eligibility" onChange={(params) => {
-                  params.delete("page");
-                  navigate("/?" + params.toString());
-                }} />
-                <div className="space-y-2">
-                  <p className="eyebrow">Category</p>
-                  <SegmentedGroup
-                    label="Category"
-                    options={CATEGORY_OPTIONS}
-                    active={searchParams.get("category")}
-                    onSelect={(value) => updateParam("category", value)}
-                    disabled={isPending}
-                  />
-                </div>
-
-                {(!searchParams.get("category") || ["internship", "job"].includes(searchParams.get("category") ?? "")) && (
-                  <RoleSignalFilters
-                    searchParams={searchParams}
-                    onChange={updateParam}
-                    internships={searchParams.get("category") === "internship"}
-                    disabled={isPending}
-                    idPrefix="home-role-filter"
-                  />
-                )}
-
-                <div className="space-y-2">
-                  <p className="eyebrow">Source</p>
-                  <SegmentedGroup
-                    label="Source"
-                    options={SOURCE_OPTIONS}
-                    active={searchParams.get("source")}
-                    onSelect={(value) => updateParam("source", value)}
-                    disabled={isPending}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="filter-experience" className="eyebrow">
-                    Experience
-                  </Label>
-                  <Select
-                    value={searchParams.get("experience") ?? "all"}
-                    disabled={isPending}
-                    onValueChange={(value) =>
-                      updateParam("experience", value === "all" ? null : value)
-                    }
-                  >
-                    <SelectTrigger id="filter-experience" aria-label="Experience">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {EXPERIENCE_OPTIONS.map((option) => (
-                        <SelectItem key={option.label} value={option.value ?? "all"}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
-                  <p className="eyebrow">Work mode</p>
-                  <SegmentedGroup
-                    label="Work mode"
-                    options={REMOTE_OPTIONS}
-                    active={searchParams.get("remote")}
-                    onSelect={(value) => updateParam("remote", value)}
-                    disabled={isPending}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <p className="eyebrow">Location</p>
-                  <FacetPicker
-                    label="location"
-                    options={facets?.locations ?? []}
-                    values={selectedLocations}
-                    open={locationPickerOpen}
-                    onOpenChange={handleLocationPickerOpenChange}
-                    onApply={(next) => commitMultiParam("location", next)}
-                    isLoading={facetsStatus === "loading"}
-                    error={facetError}
-                    trigger={
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={isPending}
-                        aria-label="Choose location filter"
-                        className="w-full justify-between"
-                      >
-                        <span
-                          className="min-w-0 truncate text-left"
-                          title={selectedLocations.length === 1 ? summarizeLocation(selectedLocations[0]).full ?? undefined : undefined}
-                        >
-                          {multiFacetButtonLabel("location", selectedLocations)}
-                        </span>
-                        <ChevronDown
-                          className="h-4 w-4 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    }
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <p className="eyebrow">Company</p>
-                  <FacetPicker
-                    label="company"
-                    options={facets?.companies ?? []}
-                    values={selectedCompanies}
-                    open={companyPickerOpen}
-                    onOpenChange={handleCompanyPickerOpenChange}
-                    onApply={(next) => commitMultiParam("company", next)}
-                    isLoading={facetsStatus === "loading"}
-                    error={facetError}
-                    trigger={
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={isPending}
-                        aria-label="Choose company filter"
-                        className="w-full justify-between"
-                      >
-                        <span className="min-w-0 truncate text-left">
-                          {multiFacetButtonLabel("company", selectedCompanies)}
-                        </span>
-                        <ChevronDown
-                          className="h-4 w-4 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    }
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <p className="eyebrow">Top companies</p>
-                  <SegmentedGroup
-                    label="Top companies"
-                    options={TOP_OPTIONS}
-                    active={TOP_OPTIONS.some((option) => option.value === top) ? top : null}
-                    onSelect={(value) => updateParam("top", value)}
-                    disabled={isPending}
-                  />
-                </div>
-
-                {hasFilters && (
-                  <>
-                    <Separator />
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={isPending}
-                        onClick={clearFilters}
-                      >
-                        Clear all
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <HomeFilterPanel
+                hasFilters={hasFilters}
+                isPending={isPending}
+                facets={facets}
+                facetsLoading={facetsStatus === "loading"}
+                facetError={facetError}
+                selectedLocations={selectedLocations}
+                selectedCompanies={selectedCompanies}
+                locationPickerOpen={locationPickerOpen}
+                companyPickerOpen={companyPickerOpen}
+                handleLocationPickerOpenChange={handleLocationPickerOpenChange}
+                handleCompanyPickerOpenChange={handleCompanyPickerOpenChange}
+                commitMultiParam={commitMultiParam}
+                updateParam={updateParam}
+                clearFilters={clearFilters}
+              />
             </PopoverContent>
           </Popover>
 

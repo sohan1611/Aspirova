@@ -3,6 +3,7 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 import { clearLegacyPendingApply, clearPendingAppliesForUser } from "../pendingApply";
+import { registerBrowserAuthClient } from "./browserAuthClient";
 
 // Auth state lives entirely client-side in Phase 1 (Doc 07 Part 1.7: "basic
 // auth UI"). No server-side session/middleware yet - lib/authPending.ts
@@ -40,6 +41,7 @@ export function createClient(): SupabaseClient {
       if (event === "SIGNED_OUT" && userId) clearPendingAppliesForUser(userId);
       userId = session?.user.id;
     });
+    registerBrowserAuthClient(browserClient);
   }
   return browserClient;
 }

@@ -17,13 +17,12 @@ function reportOnlyPolicy(): string {
   const api = httpOrigin(process.env.NEXT_PUBLIC_API_URL) ?? "http://localhost:8000";
   const supabase = httpOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const logos = httpOrigin(process.env.LOGO_PUBLIC_BASE_URL);
-  const beacon = Boolean(process.env.NEXT_PUBLIC_CF_BEACON_TOKEN);
   const checkout = "https://checkout.razorpay.com";
   const razorpayApi = "https://api.razorpay.com";
-  const scripts = [checkout, beacon && "https://static.cloudflareinsights.com"];
-  const connections = [api, supabase, razorpayApi, beacon && "https://cloudflareinsights.com"];
+  const scripts = [checkout, "https://static.cloudflareinsights.com"];
+  const connections = [api, supabase, razorpayApi, "https://cloudflareinsights.com"];
   const images = [
-    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com",
+    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com", "https://*.gstatic.com",
     "https://lh3.googleusercontent.com", "https://avatars.githubusercontent.com",
   ];
 

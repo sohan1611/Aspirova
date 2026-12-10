@@ -1,18 +1,17 @@
 "use client";
 
+import dynamic from "next/dynamic";
+
 import Link from "next/link";
 import { ListingFailure, ListingSnapshotNotice } from "@/components/ListingFeedback";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import FeedCountryPreference from "@/components/FeedCountryPreference";
-import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { hasSavedSearchParams, savedSearchParamsFromQuery } from "@/lib/savedSearchParams";
 import FeedGrid from "@/components/FeedGrid";
-import SearchBestMatches from "@/components/SearchBestMatches";
 import ListingResultsState, { listingEmptyDescription } from "@/components/ListingResultsState";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import {
-  OpportunityListingActiveFilterChips,
   OpportunityListingFilterBar,
   OpportunityListingRoleChips,
   useOpportunityListingFacets,
@@ -22,6 +21,7 @@ import type { FeedParams } from "@/lib/api";
 import { useFeedCountry, usePreferredCountry } from "@/lib/feedPreference";
 import type { FeedResultData } from "@/lib/feedQuery";
 import { useListingResults } from "@/lib/listingResults";
+import { ROLE_FILTER_KEYS } from "@/lib/roleSignalQuery";
 import {
   loadOpportunityListingData,
   opportunityCountLabel,
@@ -30,6 +30,11 @@ import {
   type OpportunityListingPath,
   type OpportunityListingSort,
 } from "@/lib/opportunityListingQuery";
+
+const OpportunityListingActiveFilterChips = dynamic(() => import("./OpportunityListingActiveFilterChips"));
+const EmailMatchesButton = dynamic(() => import("@/components/EmailMatchesButton"));
+const SearchBestMatches = dynamic(() => import("@/components/SearchBestMatches"));
+const CHIP_PARAMS = ["q", "scope", "country", "remote", "company", "source", "experience", "visa", "sort", ...ROLE_FILTER_KEYS];
 
 interface OpportunityLandingResultsProps {
   initialData: FeedResultData | null;
@@ -85,7 +90,7 @@ export default function OpportunityLandingResults({
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.
-  const isLoading = !settled ? !request.canReusePrerendered : settled.status === "loading";
+  const isLoading = !request.canReusePrerendered && (!settled || settled.status === "loading");
   const data = settled?.data ?? initialData;
   if (!data) return <ListingFailure retry={retry} pending={settled?.status === "loading"} />;
   const totalPages = Math.max(1, Math.ceil(data.total / request.limit));
@@ -116,11 +121,9 @@ export default function OpportunityLandingResults({
         />
       </div>
 
-      <OpportunityListingActiveFilterChips
-        basePath={basePath}
-        baseQuery={baseQuery}
-        data={facetsData}
-      />
+      {CHIP_PARAMS.some(key => query.has(key)) && (
+        <OpportunityListingActiveFilterChips basePath={basePath} baseQuery={baseQuery} data={facetsData} />
+      )}
 
       <OpportunityListingRoleChips basePath={basePath} />
 
@@ -141,6 +144,7 @@ export default function OpportunityLandingResults({
           emptyQuery={query.toString()}
           emptyFacets={facetsData?.facets}
           items={data.items}
+          reserveRows={basePath === "/jobs" || basePath === "/internships"}
           cols={3}
           skeletonCount={data.items.length || Math.min(request.limit, 9)}
           emptyHref={basePath}

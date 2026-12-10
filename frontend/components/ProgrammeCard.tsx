@@ -1,5 +1,6 @@
 import { CalendarDays, ExternalLink, Timer } from "lucide-react";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
+import DeadlineDaysLeft from "@/components/calendar/DeadlineDaysLeft";
 import DeadlineTime from "@/components/calendar/DeadlineTime";
 import { deadlineDate } from "@/lib/calendar";
 import { formatDateUtc } from "@/lib/date";
@@ -9,9 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatProgrammeCategory, getProgrammeStatusDisplay, programmeClosingPrecision, programmePath } from "@/lib/programmes";
 import { safeExternalUrl } from "@/lib/safeUrl";
-import type { ProgrammeListItem } from "@/lib/types";
+import type { ProgrammeCardData } from "@/lib/programmeCardData";
 
-export default function ProgrammeCard({ programme }: { programme: ProgrammeListItem }) {
+export default function ProgrammeCard({ programme }: { programme: ProgrammeCardData }) {
   const status = getProgrammeStatusDisplay(programme.current_edition, programme.typical_window);
   const open = status.tone === "primary";
   const officialUrl = safeExternalUrl(programme.url);
@@ -19,10 +20,8 @@ export default function ProgrammeCard({ programme }: { programme: ProgrammeListI
   const precision = programmeClosingPrecision(edition);
   const closesAt = edition?.closes_at;
   const zone = edition?.closes_timezone ?? undefined;
-  const now = new Date();
   const closingDay = closesAt && (precision === "day" || precision === "minute")
     ? deadlineDate(closesAt, zone) : null;
-  const days = closingDay ? (Date.parse(closingDay) - Date.parse(deadlineDate(now, zone))) / 86_400_000 : null;
   // Cached cards close on the reader's clock once the deadline passes (REL-04).
   const deadline = open ? closesAt : null;
   const path = programmePath(programme.slug);
@@ -57,7 +56,7 @@ export default function ProgrammeCard({ programme }: { programme: ProgrammeListI
           <DeadlineSwitch deadline={deadline} expired="Deadline passed">
             Closes {formatDateUtc(closingDay)}
             {precision === "minute" && <> at <DeadlineTime deadline={closesAt} timezone={zone} /></>}
-            {days !== null && days >= 0 && Date.parse(closesAt) > now.getTime() && ` · ${days === 0 ? "today" : `${days} ${days === 1 ? "day" : "days"} left`}`}
+            <DeadlineDaysLeft deadline={closesAt} timezone={zone} />
           </DeadlineSwitch>
         </p>}
       </div>

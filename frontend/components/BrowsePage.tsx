@@ -1,38 +1,17 @@
 import Link from "next/link";
+import BrowseLinks from "@/components/BrowseLinks";
 import OpportunityLandingPage from "@/components/OpportunityLandingPage";
 import { ListingSnapshotNotice } from "@/components/ListingFeedback";
 import EmailMatchesButton from "@/components/EmailMatchesButton";
 import { savedSearchParamsFromQuery } from "@/lib/savedSearchParams";
+import { opportunityCardData } from "@/lib/opportunityCardData";
 import FeedGrid from "@/components/FeedGrid";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import {
   BROWSE_LIMIT,
-  browsePages,
   loadBrowsePage,
-  type BrowseCategory,
   type BrowseConfig,
 } from "@/lib/browse";
-
-export function BrowseLinks({ category }: { category: BrowseCategory }) {
-  return (
-    <nav className="mt-12 space-y-6 border-t border-border pt-6" aria-label="Browse by city and role">
-      {(["place", "role"] as const).map((kind) => (
-        <div key={kind}>
-          <h2 className="eyebrow">{kind === "place" ? "Browse by city" : "Browse by role"}</h2>
-          <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-3 text-sm">
-            {browsePages(category, kind).map((page) => (
-              <li key={page.path}>
-                <Link className="underline underline-offset-4" href={page.path}>
-                  {page.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </nav>
-  );
-}
 
 export default async function BrowsePage({ config }: { config: BrowseConfig }) {
   const data = await loadBrowsePage(config);
@@ -55,7 +34,7 @@ export default async function BrowsePage({ config }: { config: BrowseConfig }) {
         </div>
         <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />
         <FeedGrid
-          items={data.items}
+          items={data.items.map(opportunityCardData)}
           cols={3}
           skeletonCount={data.items.length}
           emptyHref={config.category === "internship" ? "/internships" : "/jobs"}

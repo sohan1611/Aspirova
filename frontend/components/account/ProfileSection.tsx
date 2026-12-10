@@ -4,7 +4,7 @@ import type { User } from "@supabase/supabase-js";
 import { Check, ChevronDown, Compass, Gauge, GraduationCap, Loader2, Lock, Pencil, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { EmptyState, Meter, SectionHeader, SettingsCard, SettingsRow } from "@/components/account/primitives";
 import { CollegePicker } from "@/components/CollegePicker";
 import { CountryPicker } from "@/components/CountryPicker";

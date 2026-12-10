@@ -3,7 +3,7 @@
 import { AlarmClock, AlertCircle, Building2, CalendarRange, Eye, Lock, Mail, Newspaper, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { ConfirmDialog, EmptyState, Meter, SectionHeader, SettingsCard, StatusPill } from "@/components/account/primitives";
 import { Button } from "@/components/ui/button";
 import {

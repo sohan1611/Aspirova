@@ -1,9 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type ComponentProps } from "react";
-import { toast } from "sonner";
-import AuthWidget from "@/components/AuthWidget";
-import DigestSample from "@/components/DigestSample";
+import { toast } from "@/lib/toast";
+import AuthWidget from "@/components/LazyAuthWidget";
+import dynamic from "next/dynamic";
 import { useBookmarks } from "@/components/BookmarksProvider";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +27,8 @@ import {
 } from "@/lib/pendingApply";
 import { useSessionState } from "@/lib/useSession";
 
+const DigestSample = dynamic(() => import("@/components/DigestSample"));
+
 const PROMPT_DELAY_MS = 10_000;
 
 interface ApplyLinkProps {
@@ -38,6 +41,7 @@ interface ApplyLinkProps {
 }
 
 export default function ApplyLink({ slug, href, children, size, variant, className }: ApplyLinkProps) {
+  const router = useRouter();
   const { session, resolved } = useSessionState();
   const userId = session?.user.id;
   const { ready, statusesReady, status, markApplied } = useBookmarks();
@@ -118,7 +122,7 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
       toast.success("Marked as applied", {
         action: {
           label: "View saved",
-          onClick: () => { window.location.href = "/saved"; },
+          onClick: () => router.push("/saved"),
         },
       });
     } catch {

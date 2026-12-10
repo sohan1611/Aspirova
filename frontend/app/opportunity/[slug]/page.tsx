@@ -357,7 +357,12 @@ export default async function OpportunityPage({ params }: PageProps) {
                   {opportunity.company?.slug && <div className="min-w-0 max-w-full [&>div]:mt-0 sm:ml-auto"><FollowCompanyButton slug={opportunity.company.slug} companyName={opportunity.company.name} /></div>}
                 </div>
                 <DestinationLabel facts={opportunity.destination_facts} destination={opportunity.destination} />
-                <FreshnessLabel item={opportunity} />
+                <FreshnessLabel item={{
+                  last_verified_at: opportunity.last_verified_at,
+                  freshness: opportunity.freshness,
+                  freshness_reason: opportunity.freshness_reason,
+                  stale_after_hours: opportunity.stale_after_hours,
+                }} />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={expiryCaption}>{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</DeadlineSwitch></p>
                   <ReportIssueDialog opportunitySlug={opportunity.slug} />

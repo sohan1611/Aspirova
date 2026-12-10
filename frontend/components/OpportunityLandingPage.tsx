@@ -7,6 +7,7 @@ import OpportunityLandingResults from "@/components/OpportunityLandingResults";
 import { Button } from "@/components/ui/button";
 import type { FeedParams } from "@/lib/api";
 import { buildPagePath } from "@/lib/pagination";
+import { feedCardData } from "@/lib/opportunityCardData";
 import type { FeedResultData } from "@/lib/feedQuery";
 import type { OpportunityListItem } from "@/lib/types";
 import {
@@ -57,11 +58,18 @@ function DefaultOpportunityLanding({
             {opportunityCountLabel(total, openTotal)}
           </p>
         </div>
+        {(basePath === "/jobs" || basePath === "/internships") && (
+          <div aria-hidden="true" className="h-28 w-full sm:h-16 xl:h-9 xl:w-3/4" />
+        )}
       </div>
+      {(basePath === "/jobs" || basePath === "/internships") && (
+        <div aria-hidden="true" className="mb-5 h-12 sm:h-10" />
+      )}
 
       {loadedAt && <ListingSnapshotNotice loadedAt={loadedAt} expiresAt={expiresAt} />}
       <FeedGrid
         items={items}
+        reserveRows={basePath === "/jobs" || basePath === "/internships"}
         cols={3}
         skeletonCount={items.length || Math.min(limit, 9)}
         emptyHref={basePath}
@@ -110,7 +118,7 @@ function DefaultOpportunityLanding({
 export default function OpportunityLandingPage({
   title,
   intro,
-  initialData,
+  initialData: feed,
   page,
   limit,
   basePath,
@@ -119,7 +127,7 @@ export default function OpportunityLandingPage({
   defaultSort = "student",
   children,
 }: OpportunityLandingPageProps) {
-
+  const initialData = feedCardData(feed);
   return (
     <main className="mx-auto w-full max-w-[1680px] px-4 py-10 sm:px-6 sm:py-14 lg:px-10 xl:px-12">
       <header className="max-w-3xl">

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { clearAuthPending } from "./authPending";
-import { createClient } from "./supabase/client";
+import { clearLegacyPendingApply } from "./pendingApply";
+import { whenBrowserAuthClientReady } from "./supabase/browserAuthClient";
 
 const AUTH_HASH_PARAMS = [
   "access_token",
@@ -59,39 +60,80 @@ export type SessionState = {
   resolved: boolean;
 };
 
-export function useSessionState(): SessionState {
-  const [state, setState] = useState<SessionState>({ session: null, resolved: false });
+const INITIAL_SESSION: SessionState = { session: null, resolved: false };
+const authStorageKey = /^sb-.+-auth-token$/;
+const listeners = new Set<() => void>();
+let state = INITIAL_SESSION;
+let watching = false;
+let loadingClient = false;
 
-  useEffect(() => {
-    const supabase = createClient();
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        setState({ session: data.session, resolved: true });
-        // Must run after getSession: scrubbing first would strip the PKCE code
-        // before supabase exchanges it.
-        scrubAuthArtifactsFromUrl();
-      })
-      .catch(() => {
-        // A lookup that failed is still a lookup that finished; callers must
-        // not spin forever.
-        setState({ session: null, resolved: true });
-      });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      // Only the initial lookup decides `resolved` — an early INITIAL_SESSION
-      // event carrying null must not be mistaken for a settled answer.
-      setState((previous) => ({ session: newSession, resolved: previous.resolved }));
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function publish(session: Session | null, resolved: boolean) {
+  state = { session, resolved };
+  if (resolved && !session) clearAuthPending();
+  for (const listener of listeners) listener();
+}
+
+function needsAuthClient() {
+  if (getUrlWithoutAuthArtifacts(window.location.href) !== null) return true;
+  try {
+    for (let index = 0; index < window.localStorage.length; index++) {
+      if (authStorageKey.test(window.localStorage.key(index) ?? "")) return true;
+    }
+    return false;
+  } catch {
+    // Let Supabase handle browsers where reading local storage is blocked.
+    return true;
+  }
+}
+
+function loadAuthClient() {
+  if (loadingClient) return;
+  loadingClient = true;
+  void import("./supabase/client")
+    .then(({ createClient }) => createClient())
+    .catch(() => {
+      loadingClient = false;
+      publish(null, true);
     });
-    return () => listener.subscription.unsubscribe();
-  }, []);
+}
 
-  // Keep signed-out server markup hidden until later-hydrating sections replace it.
-  const signedOut = state.resolved && state.session === null;
-  useEffect(() => {
-    if (signedOut) clearAuthPending();
-  }, [signedOut]);
+function watchSession() {
+  if (watching) return;
+  watching = true;
 
-  return state;
+  // A signed-out tab still picks up a sign-in in another tab before it has
+  // loaded Supabase's own cross-tab listener.
+  function onStorage(event: StorageEvent) {
+    if (event.key && authStorageKey.test(event.key) && event.newValue) loadAuthClient();
+  }
+  window.addEventListener("storage", onStorage);
+  whenBrowserAuthClientReady((supabase) => {
+    loadingClient = true;
+    window.removeEventListener("storage", onStorage);
+    supabase.auth.getSession().then(({ data }) => {
+      publish(data.session, true);
+      // Supabase needs the PKCE code until the initial exchange settles.
+      scrubAuthArtifactsFromUrl();
+    }).catch(() => publish(null, true));
+    supabase.auth.onAuthStateChange((_event, session) => publish(session, state.resolved));
+  });
+
+  if (needsAuthClient()) loadAuthClient();
+  else if (!loadingClient) {
+    clearLegacyPendingApply();
+    publish(null, true);
+  }
+}
+
+export function useSessionState(): SessionState {
+  const snapshot = useSyncExternalStore(subscribe, () => state, () => INITIAL_SESSION);
+  useEffect(watchSession, []);
+  return snapshot;
 }
 
 export function useSession(): Session | null {

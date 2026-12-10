@@ -2,7 +2,7 @@
 
 import { Copy, Gift, Loader2, RefreshCw, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import HeaderAuth from "@/components/HeaderAuth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

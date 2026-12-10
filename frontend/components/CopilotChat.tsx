@@ -3,7 +3,7 @@
 import { Bot, Loader2, MessageCircle, Send, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import HeaderAuth from "@/components/HeaderAuth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

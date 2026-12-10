@@ -7,10 +7,10 @@ import AppHeader from "@/components/AppHeader";
 import MobileTabBar from "@/components/MobileTabBar";
 import { BookmarksProvider } from "@/components/BookmarksProvider";
 import { ProgrammeWatchesProvider } from "@/components/calendar/ProgrammeWatches";
-import OnboardingDialog from "@/components/OnboardingDialog";
+import OnboardingLauncher from "@/components/OnboardingLauncher";
 import ReferralCapture from "@/components/ReferralCapture";
 import { ThemeProvider } from "@/components/theme-provider";
-import { Toaster } from "@/components/ui/sonner";
+import DeferredToaster from "@/components/DeferredToaster";
 import { AUTH_PENDING_SCRIPT } from "@/lib/authPending";
 import { HOW_IT_WORKS_DISMISSED_SCRIPT } from "@/lib/howItWorks";
 import "./globals.css";
@@ -89,14 +89,12 @@ export default function RootLayout({
               <div id="main-content" tabIndex={-1} className="flex-1">
                 {children}
               </div>
-              <Suspense fallback={null}>
-                <OnboardingDialog />
-              </Suspense>
+              <OnboardingLauncher />
             </ProgrammeWatchesProvider>
           </BookmarksProvider>
           <AppFooter />
           <MobileTabBar />
-          <Toaster />
+          <DeferredToaster />
           <AccountDeletionToast />
         </ThemeProvider>
         {CF_BEACON_TOKEN && (

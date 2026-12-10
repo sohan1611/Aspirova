@@ -18,6 +18,7 @@ interface FeedGridProps {
   cols: number;
   skeletonCount: number;
   competitionSkeleton?: boolean;
+  reserveRows?: boolean;
   emptyFacets?: Facets | null;
   emptyQuery?: string;
   emptyHref?: string;
@@ -31,6 +32,7 @@ export default function FeedGrid({
   cols,
   skeletonCount,
   competitionSkeleton = false,
+  reserveRows = false,
   emptyHref = "/",
   emptyQuery = "",
   emptyFacets,
@@ -40,9 +42,11 @@ export default function FeedGrid({
   const { isFeedPending } = useFeedNavigation();
   const gridClassName = `grid grid-cols-1 sm:grid-cols-2 gap-6 ${COLS_LG[cols]}`;
 
+  const rowClass = reserveRows ? " auto-rows-[minmax(17rem,auto)]" : "";
+
   if (isFeedPending) {
     return (
-      <div className={gridClassName} aria-busy="true">
+      <div className={gridClassName + rowClass} aria-busy="true">
         <span className="sr-only" role="status">
           Updating opportunities...
         </span>
@@ -55,7 +59,7 @@ export default function FeedGrid({
 
   if (items.length > 0) {
     return (
-      <div className={gridClassName}>
+      <div className={gridClassName + rowClass}>
         {items.map((item) => (
           <OpportunityCard key={item.slug} item={item} />
         ))}

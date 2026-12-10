@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { addBookmark, getBookmarks, removeBookmark, updateBookmarkStatus } from "@/lib/api";
 import type { BookmarkStage } from "@/lib/types";
 import { useSession } from "@/lib/useSession";

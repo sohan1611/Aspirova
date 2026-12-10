@@ -1,8 +1,8 @@
 "use client";
 
 import type { ComponentProps } from "react";
-import AccountMenu from "@/components/AccountMenu";
-import AuthWidget from "@/components/AuthWidget";
+import dynamic from "next/dynamic";
+import AuthWidget from "@/components/LazyAuthWidget";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,6 +14,10 @@ import {
 } from "@/components/ui/dialog";
 import { useSession } from "@/lib/useSession";
 import { cn } from "@/lib/utils";
+
+const AccountMenu = dynamic(() => import("@/components/AccountMenu"), {
+  loading: () => <span aria-hidden="true" className="size-11 sm:size-9" />,
+});
 
 interface HeaderAuthProps {
   triggerLabel?: string;

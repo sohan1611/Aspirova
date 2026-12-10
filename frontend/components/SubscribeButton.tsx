@@ -3,7 +3,7 @@
 import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import HeaderAuth from "@/components/HeaderAuth";
 import { Button } from "@/components/ui/button";
 import { createCheckout, getAccount, isCheckoutConflictError } from "@/lib/api";

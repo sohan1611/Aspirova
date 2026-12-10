@@ -3,7 +3,7 @@
 import { CalendarDays, CircleCheck, CreditCard, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { ConfirmDialog, SectionHeader, SettingsCard, StatusPill } from "@/components/account/primitives";
 import { Button } from "@/components/ui/button";
 import { cancelSubscription } from "@/lib/api";

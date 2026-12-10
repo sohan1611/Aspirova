@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import OpportunityLandingPage from "@/components/OpportunityLandingPage";
-import { BrowseLinks } from "@/components/BrowsePage";
+import BrowseLinks from "@/components/BrowseLinks";
 import {
   INTERNSHIPS_LANDING,
   LANDING_LIMIT,
