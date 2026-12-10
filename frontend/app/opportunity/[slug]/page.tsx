@@ -384,6 +384,14 @@ export default async function OpportunityPage({ params }: PageProps) {
                         deadline: opportunity.deadline,
                         url: canonicalUrl,
                         estimated: opportunity.deadline_confidence !== "explicit",
+                        // A day-only source deadline exports as an all-day event on the
+                        // official day, never as an invented 30-minute slot.
+                        ...(opportunity.meta?.deadline_precision === "day" && {
+                          precision: "day" as const,
+                          timezone: typeof opportunity.meta.deadline_timezone === "string"
+                            ? opportunity.meta.deadline_timezone
+                            : null,
+                        }),
                       }}
                     />
                   )}

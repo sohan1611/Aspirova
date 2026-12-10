@@ -127,7 +127,9 @@ DEFAULT_AGGREGATOR_SOURCE_RESERVE_SECONDS = 300.0
 # default covers future adapters without overcharging known fast sources.
 AGGREGATOR_SOURCE_RESERVE_SECONDS: dict[str, float] = {
     "arbeitnow": 200.0,
-    "devpost": 200.0,
+    # One robots-checked page read per open hackathon for its exact cutoff:
+    # 64 hackathons took 165 s of fetch on 2026-12-10 (was ~130 s end to end).
+    "devpost": 300.0,
     "hackerearth": 60.0,
     "himalayas": 1100.0,
     "jobicy": 60.0,
@@ -2213,7 +2215,7 @@ def run_tier(
         # after 2904s while devpost finished in 130s and remoteok in 240s. The
         # slow source was starved to hand surplus to two that did not need it.
         # With the current seven-aggregator set, per-source reserves give
-        # unstop about 6780s and still leave measured headroom for the waiters.
+        # unstop about 6680s and still leave measured headroom for the waiters.
         sources_remaining = len(aggregator_jobs) - job_index
         group_time_remaining = aggregator_group_deadline_monotonic - now_monotonic
         waiting_reserve_seconds = _aggregator_waiting_reserve_seconds(
