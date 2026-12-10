@@ -7,54 +7,47 @@ other kinds. The authoritative concurrent check lives in email_outbox.
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm import Session
 
 from core import models
 from core.config import get_settings
+from core.email_policy import reserve_for, utc_midnight as utc_midnight
 
 logger = logging.getLogger(__name__)
 
 
-def utc_midnight(now: datetime) -> datetime:
-    current = (
-        now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
-    )
-    return current.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
 def sent_today(session: Session, now: datetime) -> int:
-    """One query: durable attempt reservations plus pre-outbox successful sends.
+    """Read the daily quota row, counting history once to seed a missing day.
 
-    Each retry costs a slot, even if it times out or a worker crashes. Legacy
-    ledger rows count until UTC midnight on deployment day; no backfill needed.
+    Every send reserves its slot and writes its attempt in one transaction.
+    Once that day's reservation exists, it also survives deletion of attempts
+    or receipts. New successful email receipts all have an outbox_id.
     """
+    start = utc_midnight(now)
+    end = start + timedelta(days=1)
     events = union_all(
         select(models.EmailAttempt.outbox_id.label("id")).where(
-            models.EmailAttempt.started_at >= utc_midnight(now),
-            models.EmailAttempt.started_at < utc_midnight(now) + timedelta(days=1),
+            models.EmailAttempt.started_at >= start,
+            models.EmailAttempt.started_at < end,
         ),
         select(models.Notification.id).where(
             models.Notification.channel == "email",
             models.Notification.status == "sent",
             models.Notification.outbox_id.is_(None),
-            models.Notification.sent_at >= utc_midnight(now),
-            models.Notification.sent_at < utc_midnight(now) + timedelta(days=1),
+            models.Notification.sent_at >= start,
+            models.Notification.sent_at < end,
         ),
     ).subquery()
     reservations = (
         select(models.EmailBudgetDay.used)
-        .where(models.EmailBudgetDay.day == utc_midnight(now).date())
+        .where(models.EmailBudgetDay.day == start.date())
         .scalar_subquery()
     )
-    return (
-        session.scalar(
-            select(func.greatest(func.count(), func.coalesce(reservations, 0))).select_from(events)
-        )
-        or 0
-    )
+    history = select(func.count()).select_from(events).scalar_subquery()
+    return session.scalar(select(func.coalesce(reservations, history))) or 0
 
 
 @dataclass
@@ -64,6 +57,7 @@ class EmailBudget:
     sent_today: int
     budget: int
     digest_reserve: int
+    alert_reserve: int = 3
     sent: int = 0
     deferred: int = 0
 
@@ -71,14 +65,19 @@ class EmailBudget:
     def for_step(cls, session: Session, now: datetime) -> "EmailBudget":
         settings = get_settings()
         return cls(
-            sent_today(session, now), settings.email_daily_budget, settings.email_digest_reserve
+            sent_today(session, now),
+            settings.email_daily_budget,
+            settings.email_digest_reserve,
+            settings.email_alert_reserve,
         )
 
     def remaining(self) -> int:
         return max(0, self.budget - self.sent_today - self.sent)
 
     def can_send(self, kind: str) -> bool:
-        return self.remaining() > (self.digest_reserve if kind == "digest" else 0)
+        return self.remaining() > reserve_for(
+            kind, digest_reserve=self.digest_reserve, alert_reserve=self.alert_reserve
+        )
 
     def record_sent(self) -> None:
         self.sent += 1

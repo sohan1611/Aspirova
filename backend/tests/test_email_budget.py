@@ -17,6 +17,7 @@ from core.config import get_settings
 from core.email_budget import EmailBudget, sent_today
 from pipeline import notifications as worker
 from pipeline import saved_search_alerts, weekly_report
+from scripts import notification_worker
 
 NOW = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
 
@@ -181,7 +182,7 @@ def test_digest_activity_order_and_prior_day_deferrals_first(db_session, setup):
     tomorrow = NOW + timedelta(days=1)
     email_outbox.drain(db_session, now=tomorrow, sender=worker.send_email)
     result = worker.send_daily_digests(db_session, now=tomorrow)
-    assert result["sent"] == 2
+    assert result["sent"] == 7
     assert [call[0] for call in setup[1]][:5] == [user.email for user in users[7:]]
     for user in users[7:]:
         sent = db_session.scalar(
@@ -263,14 +264,46 @@ def test_activity_includes_all_user_linked_sources(db_session, setup):
     ]
 
 
-def test_empty_digest_does_not_defer_or_use_budget(db_session, setup, monkeypatch):
-    reader(db_session, setup)
+def test_digest_budget_marker_skips_composition_and_stays_private(db_session, setup, monkeypatch):
+    user = reader(db_session, setup)
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    result = worker.send_daily_digests(db_session, now=NOW)
-    assert result["skipped_empty"] == 1
-    assert result["skipped_budget"] == 0
+    calls = []
+
+    def unexpected_composition(*args, **kwargs):
+        pytest.fail("Digest composition ran after reaching its cap")
+
+    monkeypatch.setattr(worker, "compose_daily_digest", unexpected_composition)
+    monkeypatch.setattr(
+        worker, "collect_programme_watch_changes", lambda _db, user, _now: calls.append(user.id)
+    )
+    before = sent_today(db_session, NOW)
+    for _ in range(2):
+        result = worker.send_daily_digests(db_session, now=NOW)
+        assert result["skipped_empty"] == 0 and result["skipped_budget"] == 1
+    assert calls == [user.id, user.id]
     assert not setup[1]
-    assert db_session.scalar(select(models.Notification.id)) is None
+    marker = db_session.scalars(
+        select(models.Notification).where(models.Notification.user_id == user.id)
+    ).one()
+    assert marker.outbox_id is None and marker.sent_at is None and marker.status == "deferred"
+    assert marker.meta == {"marker": True, "reason": "budget", "deferred_at": NOW.isoformat()}
+    assert sent_today(db_session, NOW) == before
+    assert not worker._already_sent_today(db_session, user.id, "digest", NOW)
+    assert worker._digest_history(db_session, user.id, NOW) == worker.DigestHistory(
+        None, frozenset()
+    )
+    active = reader(db_session, setup)
+    search(db_session, active, enabled=False)
+    assert worker._digest_readers(db_session, NOW + timedelta(days=1))[0].id == user.id
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        with TestClient(app) as client:
+            assert client.get("/account/me").json()["digest_status"] is None
+            assert not client.get("/notifications").json()["items"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_reserve_shared_by_closing_and_saved_search_then_stops(db_session, setup):
@@ -290,13 +323,13 @@ def test_reserve_shared_by_closing_and_saved_search_then_stops(db_session, setup
     searches = [search(db_session, user) for user in users[2:4]]
     db_session.flush()
     assert worker.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 2
-    assert saved_search_alerts.send_saved_search_alerts(db_session, now=NOW)["emailed"] == 1
-    assert sent_today(db_session, NOW) == 10
-    assert len(setup[1]) == 10
+    assert saved_search_alerts.send_saved_search_alerts(db_session, now=NOW)["emailed"] == 0
+    assert sent_today(db_session, NOW) == 9
+    assert len(setup[1]) == 9
     db_session.refresh(searches[0])
     db_session.refresh(searches[1])
     pending = [row for row in searches if row.last_alerted_at is None]
-    assert len(pending) == 1
+    assert len(pending) == 2
     assert (
         db_session.scalar(
             select(models.Notification.id).where(
@@ -311,8 +344,9 @@ def test_reserve_shared_by_closing_and_saved_search_then_stops(db_session, setup
         db_session, now=NOW + timedelta(days=1), sender=saved_search_alerts.send_email
     )
     assert len(setup[1]) == 11
-    db_session.refresh(pending[0])
-    assert pending[0].last_alerted_at == NOW  # recovery must not skip outage-window matches
+    for row in pending:
+        db_session.refresh(row)
+        assert row.last_alerted_at == NOW  # recovery must not skip outage-window matches
 
 
 def test_deferred_rows_do_not_affect_any_sent_reader(db_session, setup):
@@ -378,10 +412,46 @@ def test_company_alert_deferred_durably_and_retried(db_session, setup, monkeypat
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
     assert worker.send_company_alerts(db_session, now=NOW, instant_only=instant_only)["sent"] == 0
     assert db_session.scalar(select(models.Notification.status)) == "deferred"
-    monkeypatch.setattr(get_settings(), "email_daily_budget", 1)
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 4)
     email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=worker.send_email)
     assert db_session.scalar(select(models.Notification.status)) == "sent"
     assert db_session.scalar(select(models.Notification.opportunity_id)) == opportunity.id
+
+
+@pytest.mark.parametrize("kind", ["instant_alert", "saved_search_alert"])
+def test_expired_alert_can_select_the_same_still_eligible_listing(
+    db_session, setup, monkeypatch, kind
+):
+    user = reader(db_session, setup)
+    listing(db_session, setup)
+    saved_search = None
+    if kind == "instant_alert":
+        db_session.add(models.DreamCompany(user_id=user.id, company_id=setup[2].id))
+        selector = worker.send_company_alerts
+    else:
+        saved_search = search(db_session, user)
+        selector = saved_search_alerts.send_saved_search_alerts
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
+    selector(db_session, now=NOW)
+    original = db_session.scalars(
+        select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id)
+    ).one()
+    original.created_at = NOW - timedelta(hours=73)
+    db_session.flush()
+    assert email_outbox.drain(db_session, now=NOW)["expired"] == 1
+    if saved_search is not None:
+        assert saved_search.last_alerted_at is None
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 10)
+    selector(db_session, now=NOW)
+    assert len(setup[1]) == 1
+    assert original.status == "suppressed" and original.delivery_status == "expired"
+    assert db_session.scalars(
+        select(models.Notification.status)
+        .where(models.Notification.user_id == user.id, models.Notification.type == kind)
+        .order_by(models.Notification.id)
+    ).all() == ["expired", "sent"]
+    if saved_search is not None:
+        assert saved_search.last_alerted_at == NOW
 
 
 def test_weekly_deferral_is_a_durable_intent_not_a_delivery(db_session, setup, monkeypatch):
@@ -394,7 +464,7 @@ def test_weekly_deferral_is_a_durable_intent_not_a_delivery(db_session, setup, m
     monkeypatch.setattr(weekly_report, "_cohort_intro", no_generation)
     assert weekly_report.send_weekly_reports(db_session, now=NOW)["sent"] == 0
     assert db_session.scalar(select(models.Notification.status)) == "deferred"
-    monkeypatch.setattr(get_settings(), "email_daily_budget", 1)
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 4)
     monkeypatch.setattr(weekly_report, "_cohort_intro", lambda *args, **kwargs: None)
     email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=weekly_report.send_email)
     assert db_session.scalar(select(models.Notification.status)) == "sent"
@@ -405,19 +475,30 @@ def test_saved_notice_defers_email_but_keeps_in_app_and_pending(db_session, setu
     opportunity = listing(db_session, setup, status="withdrawn")
     db_session.add(models.Bookmark(user_id=user.id, opportunity_id=opportunity.id))
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    assert worker.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 0
-    row = db_session.scalar(select(models.Notification))
+    result = worker.send_closing_soon_alerts(db_session, now=NOW)
+    assert result["users_notified"] == result["failed"] == 0
+    assert result["deferred"] == 1
+    row = db_session.scalars(
+        select(models.Notification).where(
+            models.Notification.user_id == user.id, models.Notification.channel == "in_app"
+        )
+    ).one()
     assert row.channel == "in_app" and row.status == "sent"
     assert row.meta["email_pending"] is True
     assert "emailed_at" not in row.meta
     assert not setup[1]
     monkeypatch.setattr(get_settings(), "email_daily_budget", 1)
-    email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=worker.send_email)
+    tomorrow = NOW + timedelta(days=1, seconds=1)
+    assert email_outbox.reserved_notification_ids(db_session, user.id) == {row.id}
+    counts = email_outbox.drain(db_session, now=tomorrow, sender=worker.send_email)
+    assert counts["expired"] == 1 and counts["attempted"] == 0
+    assert email_outbox.reserved_notification_ids(db_session, user.id) == set()
+    assert worker.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"] == 1
     assert len(setup[1]) == 1
     db_session.refresh(row)
     assert row.meta["email_pending"] is False
     assert sent_today(db_session, NOW + timedelta(days=1)) == 1
-    assert worker.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 0
+    assert worker.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"] == 0
     assert len(setup[1]) == 1
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[get_current_user] = lambda: user
@@ -441,12 +522,23 @@ def test_deadline_email_defers_durably_and_retries(db_session, setup, monkeypatc
     )
     db_session.add(models.Bookmark(user_id=user.id, opportunity_id=opportunity.id))
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    assert worker.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 0
+    result = worker.send_closing_soon_alerts(db_session, now=NOW)
+    assert result["deferred"] == 1 and result["failed"] == 0
     assert db_session.scalar(select(models.Notification.status)) == "deferred"
     monkeypatch.setattr(get_settings(), "email_daily_budget", 1)
     email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=worker.send_email)
     assert db_session.scalar(select(models.Notification.status)) == "sent"
     assert len(setup[1]) == 1
+
+
+def test_digest_worker_stops_before_starting_new_readers(db_session, setup, monkeypatch, capsys):
+    reader(db_session, setup)
+    monkeypatch.setattr(notification_worker, "make_engine", db_session.get_bind)
+    monkeypatch.setattr(email_outbox, "utcnow", lambda: NOW)
+    monkeypatch.setattr("sys.argv", ["notification_worker", "--digest", "--max-seconds", "0"])
+    notification_worker.main()
+    assert not setup[1]
+    assert "stopped_early=1 remaining=1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
