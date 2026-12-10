@@ -1,11 +1,15 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+import logging
 from pathlib import Path
+import ssl
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from core.calendar_reconciliation import CalendarReconciliation
 from core.hiring_calendar import (
     CALENDAR_META,
     DATA_DIR,
@@ -17,9 +21,20 @@ from core.hiring_calendar import (
 )
 from core.models import Programme, ProgrammeEdition
 from migrations.versions.a7c9e2b4d6f8_add_early_career_programme_category import OLD_CATEGORIES
-from pipeline.programme_verification import CalendarPageFetcher, extract_official_calendar_dates
+from pipeline.programme_verification import (
+    CalendarPageFetcher,
+    CalendarPageResult,
+    extract_official_calendar_dates,
+)
+from scripts import refresh_calendar as refresh_script
 from scripts.import_calendar import _import_row, category_for, import_calendar
-from scripts.refresh_calendar import apply_page, refresh_calendar, roll_forward
+from scripts.refresh_calendar import (
+    apply_page,
+    refresh_calendar,
+    roll_forward,
+    warn_upcoming_unconfirmed,
+    write_summary,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "calendar"
 
@@ -476,7 +491,11 @@ def test_robots_disallow_means_no_page_fetch_and_polite_pacing():
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         fetcher = CalendarPageFetcher(client, sleeper=sleeps.append, clock=lambda: 10)
-        assert fetcher.fetch("https://example.org/internship") == ("robots_disallowed", None)
+        assert fetcher.fetch("https://example.org/internship") == (
+            "robots_disallowed",
+            None,
+            "robots_disallowed",
+        )
         assert requests == ["https://example.org/robots.txt"]
         assert fetcher.fetch("https://example.org/allowed")[0] == "alive"
         assert sleeps == [1]
@@ -501,6 +520,176 @@ def test_redirect_rechecks_robots_on_destination():
             == "robots_disallowed"
         )
     assert "https://other.org/internship" not in requests
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome", "error_class"),
+    [
+        (403, "inconclusive", "http_403"),
+        (429, "inconclusive", "http_429"),
+        (503, "inconclusive", "http_5xx"),
+        (451, "inconclusive", "http_other_4xx"),
+        (404, "closed", "not_found"),
+        (410, "closed", "not_found"),
+    ],
+)
+def test_fetch_classifies_http_failures(status, outcome, error_class):
+    def handler(request):
+        return httpx.Response(404 if request.url.path == "/robots.txt" else status)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        fetcher = CalendarPageFetcher(client, sleeper=lambda _: None)
+        assert fetcher.fetch("https://example.org/apply") == (outcome, None, error_class)
+
+
+@pytest.mark.parametrize("error_class", ["timeout", "connect_error", "tls_error"])
+def test_fetch_classifies_transport_failures(error_class):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if error_class == "timeout":
+            raise httpx.ReadTimeout("test timeout", request=request)
+        if error_class == "tls_error":
+            raise httpx.ConnectError("test TLS error", request=request) from ssl.SSLError()
+        raise httpx.ConnectError("test connect error", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        fetcher = CalendarPageFetcher(client, sleeper=lambda _: None)
+        assert fetcher.fetch("https://example.org/apply") == ("inconclusive", None, error_class)
+
+
+def test_fetch_classifies_unavailable_robots_without_requesting_page():
+    def handler(request):
+        assert request.url.path == "/robots.txt"
+        return httpx.Response(500)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        fetcher = CalendarPageFetcher(client, sleeper=lambda _: None)
+        assert fetcher.fetch("https://example.org/apply") == (
+            "inconclusive",
+            None,
+            "robots_unavailable",
+        )
+
+
+@pytest.mark.parametrize(
+    ("location", "error_class"),
+    [("/apply", "redirect_limit"), ("ftp://example.org/", "bad_scheme")],
+)
+def test_fetch_classifies_redirect_failures(location, error_class):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(302, headers={"location": location})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        fetcher = CalendarPageFetcher(client, sleeper=lambda _: None)
+        assert fetcher.fetch("https://example.org/apply") == ("inconclusive", None, error_class)
+
+
+def test_triage_summary_groups_checks_and_appends_step_summary(tmp_path, monkeypatch, capsys):
+    counts = {
+        "imported": 5,
+        "skipped": 0,
+        "checked": 5,
+        "updated": 0,
+        "rolled": 0,
+        "errors": 4,
+        "verification": {
+            ("alive", None): ["live"],
+            ("inconclusive", "http_403"): ["zeta", "alpha"],
+            ("robots_disallowed", "robots_disallowed"): ["blocked"],
+            ("closed", "not_found"): ["dead"],
+        },
+    }
+    reconciliation = MagicMock(
+        spec=CalendarReconciliation,
+        source_rows=5,
+        published_total=5,
+        published_dated=4,
+        published_rolling=1,
+        pending_import=[],
+        unexplained=[],
+    )
+    path = tmp_path / "summary.md"
+    path.write_text("Previous step\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    write_summary(counts, reconciliation)
+    report = capsys.readouterr().out
+    assert "## import_coverage\n\n- Imported 5 of 5 source rows\n- Published 5" in report
+    assert (
+        "## verification\n\n- Checked 5 programme pages\n- Alive 1\n- Unconfirmed 3\n- Closed 1"
+        in report
+    )
+    assert "| inconclusive | http_403 | 2 | alpha, zeta |" in report
+    assert "| closed | not_found | 1 | dead |" in report
+    assert path.read_text(encoding="utf-8") == "Previous step\n" + report + "\n"
+
+
+@pytest.mark.parametrize(("days", "warning"), [(14, True), (15, False)])
+def test_upcoming_warning_includes_next_window_once(days, warning, capsys):
+    now = datetime(2027, 1, 1, tzinfo=IST)
+    opening = now + timedelta(days=days)
+    programme = Programme(
+        slug="test-window",
+        name="Test window",
+        organiser="Test",
+        category="research_internship",
+        url="https://example.org/apply",
+        editions=[
+            ProgrammeEdition(year=2027, status="expected", opens_at=opening, closes_at=opening),
+        ],
+    )
+    warn_upcoming_unconfirmed(programme, error_class="timeout", now=now)
+    assert capsys.readouterr().out.splitlines() == (
+        ["::warning::Calendar test-window class=timeout opens=2027-01-15"] if warning else []
+    )
+
+
+@pytest.mark.parametrize("status_code", [404, 410])
+def test_missing_page_does_not_close_or_verify_open_edition(
+    status_code, monkeypatch, caplog, capsys
+):
+    now = datetime(2027, 1, 10, tzinfo=IST)
+    checked = now - timedelta(days=2)
+    edition = ProgrammeEdition(
+        year=2027,
+        status="open",
+        opens_at=checked,
+        closes_at=now + timedelta(days=5),
+        closes_precision="day",
+        verified_at=checked,
+    )
+    programme = Programme(
+        slug="epfl-life-sciences-srp",
+        name="Life Sciences SRP",
+        organiser="EPFL",
+        category="international_research",
+        url="https://example.org/apply",
+        editions=[edition],
+    )
+    session = MagicMock(spec=Session)
+    session.scalars.return_value = [programme]
+    session.scalar.return_value = edition
+    monkeypatch.setattr(refresh_script, "import_calendar", lambda _: {"imported": 1, "skipped": 0})
+    caplog.set_level(logging.INFO)
+
+    def handler(request):
+        return httpx.Response(404 if request.url.path == "/robots.txt" else status_code)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        summary = refresh_calendar(
+            session, CalendarPageFetcher(client, sleeper=lambda _: None), now=now
+        )
+
+    assert summary["updated"] == 0
+    assert summary["verification"] == {("closed", "not_found"): [programme.slug]}
+    assert edition.status == "open"
+    assert edition.verified_at == checked
+    assert "liveness=closed class=not_found" in caplog.text
+    assert capsys.readouterr().out.splitlines() == [
+        "::warning::Calendar epfl-life-sciences-srp class=not_found closes=2027-01-15"
+    ]
 
 
 def test_roll_forward_creates_expected_once(db_session):
@@ -528,7 +717,7 @@ def test_refresh_imports_first_and_survives_one_bad_site(db_session):
         def fetch(self, url):
             if "epfl.ch" in url:
                 raise ValueError("fixture failure")
-            return "alive", (FIXTURES / "ambiguous.html").read_text()
+            return CalendarPageResult("alive", (FIXTURES / "ambiguous.html").read_text())
 
     summary = refresh_calendar(db_session, SavedPages(), now=datetime(2026, 11, 13, tzinfo=IST))
     assert summary["imported"] == len(CALENDAR_META)

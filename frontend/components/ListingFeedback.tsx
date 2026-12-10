@@ -7,29 +7,31 @@ import { Button } from "@/components/ui/button";
 import type { Facets } from "@/lib/types";
 import { emptyFilterLinks, relativeResultTime } from "@/lib/listState";
 
-function useResultClock() {
-  const [now, setNow] = useState(() => Date.now());
+function useResultClock(now?: number) {
+  const [browserNow, setBrowserNow] = useState(() => now ?? Date.now());
+  const controlled = now !== undefined;
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    if (controlled) return;
+    const timer = setInterval(() => setBrowserNow(Date.now()), 60_000);
     return () => clearInterval(timer);
-  }, []);
-  return now;
+  }, [controlled]);
+  return now ?? browserNow;
 }
 
-export function ListingFailure({ retry, loadedAt, pending = false }: { retry: () => void; loadedAt?: number | null; pending?: boolean }) {
-  const now = useResultClock();
+export function ListingFailure({ retry, loadedAt, pending = false, now }: { retry: () => void; loadedAt?: number | null; pending?: boolean; now?: number }) {
+  const current = useResultClock(now);
   return <div role="status" aria-live="polite" className="my-4 rounded-lg border border-border bg-secondary/40 p-4">
-    <p className="text-sm">{loadedAt ? `Couldn't refresh. Showing results from ${relativeResultTime(loadedAt, now)}. These results are stale and may not match your current filters.` : "Couldn't load results. Check your connection and try again."}</p>
+    <p className="text-sm">{loadedAt ? `Couldn't refresh. Showing results from ${relativeResultTime(loadedAt, current)}. These results are stale and may not match your current filters.` : "Couldn't load results. Check your connection and try again."}</p>
     <Button variant="outline" className="mt-3 min-h-11 min-w-11" disabled={pending} onClick={retry}>{pending ? "Retrying…" : "Retry"}</Button>
   </div>;
 }
 
-export function ListingSnapshotNotice({ loadedAt, expiresAt }: { loadedAt: number; expiresAt?: number }) {
+export function ListingSnapshotNotice({ loadedAt, expiresAt, now }: { loadedAt: number; expiresAt?: number; now?: number }) {
   const router = useRouter();
-  const now = useResultClock();
-  if (expiresAt === undefined || now < expiresAt) return null;
-  return <div className="my-3 text-sm text-muted-foreground" role="status" aria-live="polite" suppressHydrationWarning>
-    <p>These results were last updated <time dateTime={new Date(loadedAt).toISOString()}>{relativeResultTime(loadedAt, now)}</time> and couldn&apos;t be refreshed.</p>
+  const current = useResultClock(now);
+  if (expiresAt === undefined || current < expiresAt) return null;
+  return <div className="my-3 text-sm text-muted-foreground" role="status" aria-live="polite">
+    <p>These results were last updated <time dateTime={new Date(loadedAt).toISOString()}>{relativeResultTime(loadedAt, current)}</time> and couldn&apos;t be refreshed.</p>
     <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => router.refresh()}>Retry</Button>
   </div>;
 }

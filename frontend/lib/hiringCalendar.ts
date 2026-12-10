@@ -284,6 +284,14 @@ export function dateLabel(value: string, precision: "day" | "month" = "day"): st
   return (precision === "day" ? DAY_FORMAT : MONTH_FORMAT).format(new Date(value));
 }
 
+export function calendarVerificationText(verifiedAt: string | null, now: number): string {
+  const verified = verifiedAt ? Date.parse(verifiedAt) : NaN;
+  if (!verifiedAt || !Number.isFinite(verified)) return "Not yet confirmed on the official site";
+  const checked = dateLabel(verifiedAt);
+  return now - verified > 14 * 86_400_000
+    ? `Official page not confirmed since ${checked}` : `Official page checked ${checked}`;
+}
+
 export function programmeSummaryName(programme: Pick<CalendarItem["programme"], "name" | "organiser">): string {
   const name = programme.name.trim();
   const organiser = programme.organiser.trim();
@@ -394,7 +402,7 @@ export function registrationMonths(items: CalendarItem[], range: { from: string;
         : event.from.startsWith(month) && event.from >= range.from && event.from <= range.to);
       if (events.length) rows.push({ item: entry.item, events });
     }
-    rows.sort((left, right) => left.events[0].from.localeCompare(right.events[0].from) || left.item.programme.name.localeCompare(right.item.programme.name));
+    rows.sort((left, right) => left.events[0].from.localeCompare(right.events[0].from, "en") || left.item.programme.name.localeCompare(right.item.programme.name, "en"));
     return { month, rows };
   });
 }
@@ -427,7 +435,7 @@ export function collapseRecurrences(items: CalendarItem[], today: string): { dat
       const leftDay = closingDay(left.edition) ?? "9999";
       const rightDay = closingDay(right.edition) ?? "9999";
       if ((leftDay >= today) !== (rightDay >= today)) return leftDay >= today ? -1 : 1;
-      return leftDay.localeCompare(rightDay);
+      return leftDay.localeCompare(rightDay, "en");
     });
     const item = ordered[0];
     const rule = [item.metadata.opening_text, item.metadata.deadline_text && `Closes ${item.metadata.deadline_text}`].filter(Boolean).join(" · ");
@@ -436,37 +444,36 @@ export function collapseRecurrences(items: CalendarItem[], today: string): { dat
   return { dated, recurring };
 }
 
-export function daysUntilDeadline(item: CalendarItem, today: string, now = new Date()): number | null {
+export function daysUntilDeadline(item: CalendarItem, today: string, now?: Date): number | null {
   const day = officialDeadline(item) && closingDay(item.edition);
   if (!day) return null;
   const zone = item.edition.closes_timezone;
-  const officialToday = zone && today === todayIST(now) ? deadlineDate(now, zone) : today;
+  const officialToday = zone && now && today === todayIST(now) ? deadlineDate(now, zone) : today;
   return (Date.parse(day) - Date.parse(officialToday)) / 86_400_000;
 }
 
-export function isClosingSoon(item: CalendarItem, today: string): boolean {
-  const days = daysUntilDeadline(item, today);
+export function isClosingSoon(item: CalendarItem, today: string, now?: Date): boolean {
+  const days = daysUntilDeadline(item, today, now);
   return item.edition.status !== "closed" && days !== null && days >= 0 && days <= 30;
 }
 
-export function selectOpenNow(items: CalendarItem[], today: string): CalendarItem[] {
-  const now = new Date();
+export function selectOpenNow(items: CalendarItem[], today: string, now?: Date): CalendarItem[] {
   const ordered = items.filter((item) => item.is_open_now && (daysUntilDeadline(item, today, now) ?? 0) >= 0)
     .sort((left, right) => {
       const leftDeadline = officialDeadline(left);
       const rightDeadline = officialDeadline(right);
       return (leftDeadline ? Date.parse(leftDeadline) : Infinity) - (rightDeadline ? Date.parse(rightDeadline) : Infinity)
-        || left.programme.name.localeCompare(right.programme.name);
+        || left.programme.name.localeCompare(right.programme.name, "en");
     });
   return ordered.filter((item, index) => ordered.findIndex((other) => other.programme.slug === item.programme.slug) === index);
 }
 
-export function filterCalendarItems(items: CalendarItem[], query: CalendarQuery, today: string): CalendarItem[] {
-  const term = query.q.toLocaleLowerCase();
+export function filterCalendarItems(items: CalendarItem[], query: CalendarQuery, today: string, now?: Date): CalendarItem[] {
+  const term = query.q.toLowerCase();
   return items.filter((item) => (!query.category.length || query.category.includes(item.programme.category)) &&
-    (!term || `${item.programme.name} ${item.programme.organiser}`.toLocaleLowerCase().includes(term)) &&
+    (!term || `${item.programme.name} ${item.programme.organiser}`.toLowerCase().includes(term)) &&
     (!query.status || (query.status === "open" ? item.is_open_now : item.edition.status === query.status)) &&
-    (!query.closingSoon || isClosingSoon(item, today)) &&
+    (!query.closingSoon || isClosingSoon(item, today, now)) &&
     (!query.officialOnly || item.edition.basis === "official"));
 }
 

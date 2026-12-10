@@ -14,13 +14,13 @@ const STATUS_LABELS: Record<string,string>={
   closed: "Closed",
 };
 
-export default function CalendarFilters({ query,search,onSearch,items,today,onChange,onClear,countsKnown = true }: {
+export default function CalendarFilters({ query,search,onSearch,items,today,now,onChange,onClear,countsKnown = true }: {
   query: CalendarQuery; search: string; onSearch: (search: string) => void;
-  items: CalendarItem[]; today: string; onChange: (query: CalendarQuery) => void; onClear: () => void;
+  items: CalendarItem[]; today: string; now: Date; onChange: (query: CalendarQuery) => void; onClear: () => void;
   countsKnown?: boolean;
 }) {
   const keys=[...new Set([...CALENDAR_CATEGORIES.map(([key]) => key),...items.map((item) => item.programme.category),...query.category])];
-  const faceted=filterCalendarItems(items,{ ...query,category: [] },today);
+  const faceted=filterCalendarItems(items,{ ...query,category: [] },today,now);
   function count(category?: string) {
     const values=category? faceted.filter((item) => item.programme.category===category):faceted;
     const collapsed=collapseRecurrences(values,today);

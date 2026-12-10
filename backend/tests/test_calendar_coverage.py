@@ -17,6 +17,7 @@ from core.hiring_calendar import (
 )
 from core.models import Programme, ProgrammeEdition
 from migrations.versions.b8d1f3a5c7e9_add_government_exam_programme_category import OLD_CATEGORIES
+from pipeline.programme_verification import CalendarPageResult
 from scripts import calendar_coverage
 from scripts.import_calendar import category_for, import_calendar
 from scripts.refresh_calendar import refresh_calendar
@@ -34,7 +35,7 @@ def test_next_12_months_after_import_and_refresh(engine, today):
 
     class SavedPages:
         def fetch(self, url):
-            return "inconclusive", None
+            return CalendarPageResult("inconclusive", error_class="timeout")
 
     with engine.connect() as connection:
         transaction = connection.begin()
