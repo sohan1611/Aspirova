@@ -32,7 +32,10 @@ const sourceSerif = Source_Serif_4({
 });
 
 const SITE_URL = "https://www.aspirova.org";
-const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN;
+// The production Cloudflare zone injects its own beacon.
+const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_ZONE_WEB_ANALYTICS === "1"
+  ? undefined
+  : process.env.NEXT_PUBLIC_CF_BEACON_TOKEN;
 const TITLE = "Aspirova - Every opportunity. One place.";
 const DESCRIPTION =
   "Internships, jobs, hackathons and research programmes for students, gathered daily from company career pages and public sources. Always links to the original listing.";

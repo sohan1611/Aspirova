@@ -601,6 +601,7 @@ class SearchResponse(BaseModel):
     items: list[OpportunityListItem]
     total: int
     query: str
+    suggestion: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PlanPublic(BaseModel):

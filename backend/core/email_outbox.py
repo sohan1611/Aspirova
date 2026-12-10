@@ -12,20 +12,43 @@ import random
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from time import monotonic
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import case, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
-from core import models
+from core import email_policy, models
 from core.config import get_settings
 from core.email_budget import sent_today, utc_midnight
 
 SAFE_RETRY_WINDOW = timedelta(hours=23)  # Resend expires keys at 24 h; allow clock margin.
 Sender = Callable[..., bool]
+TERMINAL_FAILURES = ("failed", "dead")
+Outbox = models.EmailOutbox
+
+
+@dataclass
+class DeliveryMetrics:
+    attempted: int = 0
+    sent: int = 0
+    deferred_budget: int = 0
+    failed_transient: int = 0
+    failed_permanent: int = 0
+    expired: int = 0
+    superseded: int = 0
+    selector_errors: int = 0
+    recipients_processed: int = 0
+    stopped_early: int = 0
+    remaining: int = 0
+
+    def systemic_failure(self) -> bool:
+        return (
+            self.attempted >= 3 and self.attempted == self.failed_transient + self.failed_permanent
+        ) or (self.selector_errors >= 3 and self.selector_errors * 10 >= self.recipients_processed)
 
 
 @dataclass
@@ -61,6 +84,76 @@ def _address_lock(session: Session, address: str) -> None:
     session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(address, 702))))
 
 
+def _supersedable():
+    return or_(
+        (Outbox.kind == "digest") & (Outbox.attempts == 0),
+        Outbox.kind == "weekly_report",
+    )
+
+
+def _newer_intent_exists():
+    newer = aliased(Outbox)
+    return _supersedable() & (
+        select(newer.id)
+        .where(
+            newer.recipient == Outbox.recipient,
+            newer.kind == Outbox.kind,
+            tuple_(newer.created_at, newer.id) > tuple_(Outbox.created_at, Outbox.id),
+        )
+        .exists()
+    )
+
+
+def _retire(session: Session, candidates, *, now: datetime) -> dict[str, int]:
+    """Retire intents and their receipts together, without touching payloads."""
+    candidates = candidates.where(email_policy.expirable()).cte("retiring_email")
+    retired = (
+        update(Outbox)
+        .where(Outbox.id == candidates.c.id, email_policy.expirable())
+        .values(
+            status="suppressed",
+            delivery_status=candidates.c.reason,
+            last_error=case(
+                (candidates.c.reason == "expired", "Email freshness window elapsed"),
+                else_="Replaced by a newer email",
+            ),
+            updated_at=now,
+        )
+        .returning(Outbox.id, Outbox.kind, Outbox.delivery_status)
+        .cte("retired_email")
+    )
+    # Preserve the budget metadata on digest deferrals for _digest_readers.
+    receipts = (
+        update(models.Notification)
+        .where(models.Notification.outbox_id == retired.c.id)
+        .values(
+            status=case((retired.c.kind == "digest", "deferred"), else_="expired"),
+            sent_at=None,
+        )
+        .cte("retired_email_receipts")
+    )
+    return dict(
+        session.execute(
+            select(retired.c.delivery_status, func.count())
+            .group_by(retired.c.delivery_status)
+            .add_cte(receipts)
+        ).all()
+    )
+
+
+def expire_queued(session: Session, *, now: datetime | None = None) -> dict[str, int]:
+    now = now or utcnow()
+    expired = email_policy.expired_expression(now)
+    superseded = _newer_intent_exists()
+    candidates = (
+        select(Outbox.id, case((expired, "expired"), else_="superseded").label("reason"))
+        .where(or_(expired, superseded))
+        .order_by(Outbox.id)
+        .with_for_update(of=Outbox, skip_locked=True)
+    )
+    return {"expired": 0, "superseded": 0, **_retire(session, candidates, now=now)}
+
+
 def enqueue(
     session: Session,
     *,
@@ -72,39 +165,64 @@ def enqueue(
     receipts: list[dict] | None = None,
     effects: dict | None = None,
     now: datetime | None = None,
+    metrics: DeliveryMetrics | None = None,
 ) -> models.EmailOutbox:
     now = now or utcnow()
     address = to.strip().lower()
     key = dedupe_key(address, kind, identity)
-    # Resend echoes tags in delivery webhooks, including when HTTP acceptance
-    # was lost. Only a non-PII key is added; rendered email content is unchanged.
-    payload = {**payload, "tags": [{"name": "outbox_key", "value": key.removeprefix("email/")}]}
     _address_lock(session, address)
     suppressed = session.get(models.EmailSuppression, address) is not None
-    row_id = session.scalar(
-        insert(models.EmailOutbox)
-        .values(
-            user_id=user_id,
-            recipient=address,
-            kind=kind,
-            dedupe_key=key,
-            payload=payload,
-            effects=effects or {},
-            status="suppressed" if suppressed else "queued",
-            attempts=0,
-            next_attempt_at=now,
-            retryable=True,
-            created_at=now,
-            updated_at=now,
+    policy = email_policy.POLICIES.get(kind, email_policy.TRANSACTIONAL)
+    while True:
+        # Resend echoes this non-PII tag even if HTTP acceptance was lost.
+        tags = [{"name": "outbox_key", "value": key.removeprefix("email/")}]
+        row_id = session.scalar(
+            insert(Outbox)
+            .values(
+                user_id=user_id,
+                recipient=address,
+                kind=kind,
+                dedupe_key=key,
+                payload={**payload, "tags": tags},
+                effects=effects or {},
+                status="suppressed" if suppressed else "queued",
+                attempts=0,
+                next_attempt_at=now,
+                retryable=True,
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["dedupe_key"])
+            .returning(Outbox.id)
         )
-        .on_conflict_do_nothing(index_elements=["dedupe_key"])
-        .returning(models.EmailOutbox.id)
-    )
-    if row_id is None:
-        return session.scalar(
-            select(models.EmailOutbox).where(models.EmailOutbox.dedupe_key == key)
+        if row_id is not None:
+            break
+        existing = session.scalar(
+            select(Outbox)
+            .where(Outbox.dedupe_key == key)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    row = session.get(models.EmailOutbox, row_id)
+        if policy.priority not in (1, 2) or existing.provider_id or existing.uncertain_since:
+            return existing
+        if email_policy.is_expired(existing, now):
+            _expire_row(session, existing, now, metrics)
+        if existing.status != "suppressed" or existing.delivery_status != "expired":
+            return existing
+        # A still-eligible alert can reuse its listing identity, with new content
+        # and a fresh provider key. Concurrent selectors follow the same chain.
+        key = dedupe_key(address, kind, [key, "after_expiry", existing.id])
+    if policy.supersedes:
+        candidates = select(Outbox.id, literal("superseded").label("reason")).where(
+            Outbox.recipient == address,
+            Outbox.kind == kind,
+            _supersedable(),
+            tuple_(Outbox.created_at, Outbox.id) < (now, row_id),
+        )
+        counts = _retire(session, candidates, now=now)
+        if metrics is not None:
+            metrics.superseded += counts.get("superseded", 0)
+    row = session.get(Outbox, row_id)
     for receipt in receipts or []:
         session.add(
             models.Notification(
@@ -129,8 +247,21 @@ def _receipt_status(session: Session, row: models.EmailOutbox, status: str) -> N
     )
 
 
+def _expire_row(
+    session: Session, row: Outbox, now: datetime, metrics: DeliveryMetrics | None
+) -> None:
+    row.status = "suppressed"
+    row.delivery_status = "expired"
+    row.last_error = "Email freshness window elapsed"
+    row.updated_at = now
+    _receipt_status(session, row, "deferred" if row.kind == "digest" else "expired")
+    if metrics is not None:
+        metrics.expired += 1
+
+
 def reserved_notification_ids(session: Session, user_id: uuid.UUID) -> set[int]:
     """In-app notices already owned by an immutable intent must not be recomposed."""
+    # Expiry and supersession release notices for the next eligible composition.
     return {
         identity
         for effects in session.scalars(
@@ -157,47 +288,70 @@ def _notices_cancelled(session: Session, row: models.EmailOutbox, now: datetime)
     notice_ids = row.effects.get("emailed_notification_ids", [])
     if not notice_ids:
         return False
-    cancelled = False
-    for notice in session.scalars(
+    notices = session.scalars(
         select(models.Notification).where(
             models.Notification.id.in_(notice_ids),
             models.Notification.user_id == row.user_id,
         )
-    ):
+    ).all()
+    programme_ids = {
+        (notice.meta or {}).get("programme_id")
+        for notice in notices
+        if notice.type == "programme_watch"
+    } - {None}
+    listing_ids = {
+        notice.opportunity_id
+        for notice in notices
+        if notice.type in {"saved_closed", "saved_safety"}
+    } - {None}
+    programmes = {}
+    listings = {}
+    if programme_ids:
+        programmes = {
+            programme.id: programme
+            for programme in session.scalars(
+                select(models.Programme)
+                .join(models.ProgrammeWatch)
+                .where(
+                    models.Programme.id.in_(programme_ids),
+                    models.Programme.is_active.is_(True),
+                    models.ProgrammeWatch.user_id == row.user_id,
+                )
+            )
+        }
+    if listing_ids:
+        listings = {
+            item.id: item
+            for item in session.execute(
+                select(
+                    models.Opportunity.id,
+                    models.Opportunity.status,
+                    models.Opportunity.closed_at,
+                    models.Bookmark.status.label("bookmark_status"),
+                )
+                .join(models.Bookmark, models.Bookmark.opportunity_id == models.Opportunity.id)
+                .where(
+                    models.Bookmark.user_id == row.user_id, models.Opportunity.id.in_(listing_ids)
+                )
+            )
+        }
+    cancelled = False
+    for notice in notices:
         meta = notice.meta or {}
         valid = meta.get("email_pending") is not False
         if notice.type == "programme_watch":
-            programme_id = meta.get("programme_id")
-            watch = session.scalar(
-                select(models.ProgrammeWatch.id).where(
-                    models.ProgrammeWatch.user_id == row.user_id,
-                    models.ProgrammeWatch.programme_id == programme_id,
-                )
-            )
-            programme = session.get(models.Programme, programme_id) if programme_id else None
+            programme = programmes.get(meta.get("programme_id"))
             state = programme_state(programme, now=now) if programme is not None else {}
             window = next((w for w in state.get("windows", []) if w["key"] == meta.get("key")), {})
-            valid = bool(
-                valid
-                and watch
-                and programme
-                and programme.is_active
-                and window.get("basis") == "official"
-            )
+            valid = valid and window.get("basis") == "official"
         elif notice.type in {"saved_closed", "saved_safety"}:
-            bookmark = session.scalar(
-                select(models.Bookmark).where(
-                    models.Bookmark.user_id == row.user_id,
-                    models.Bookmark.opportunity_id == notice.opportunity_id,
-                )
-            )
-            opportunity = session.get(models.Opportunity, notice.opportunity_id)
-            valid = bool(valid and bookmark and opportunity)
+            opportunity = listings.get(notice.opportunity_id)
+            valid = valid and opportunity is not None
             if valid and notice.type == "saved_safety":
                 valid = opportunity.status == "withdrawn"
             elif valid:
                 valid = (
-                    bookmark.status == "saved"
+                    opportunity.bookmark_status == "saved"
                     and opportunity.closed_at is not None
                     and opportunity.status != "withdrawn"
                 )
@@ -223,17 +377,19 @@ def _accepted(session: Session, row: models.EmailOutbox, provider_id: str, now: 
     if not first_acceptance:
         return
     effects = row.effects
-    for receipt in session.scalars(
-        select(models.Notification).where(
-            models.Notification.user_id == row.user_id,
-            models.Notification.id.in_(effects.get("emailed_notification_ids", [])),
-        )
-    ):
-        receipt.meta = {
-            **(receipt.meta or {}),
-            "email_pending": False,
-            "emailed_at": now.isoformat(),
-        }
+    notice_ids = effects.get("emailed_notification_ids")
+    if notice_ids:
+        for receipt in session.scalars(
+            select(models.Notification).where(
+                models.Notification.user_id == row.user_id,
+                models.Notification.id.in_(notice_ids),
+            )
+        ):
+            receipt.meta = {
+                **(receipt.meta or {}),
+                "email_pending": False,
+                "emailed_at": now.isoformat(),
+            }
     search_id = effects.get("saved_search_id")
     if search_id:
         search = session.get(models.SavedSearch, search_id)
@@ -270,16 +426,18 @@ def attempt_delivery(
     *,
     sender: Sender | None = None,
     now: datetime | None = None,
+    metrics: DeliveryMetrics | None = None,
 ) -> bool:
     """One attempt, no sleeping. A committed lease counts even if the process dies."""
     from core.email_client import send_email
 
-    now = now or utcnow()
+    delivery_now = now
     settings = get_settings()
     address = session.scalar(
         select(models.EmailOutbox.recipient).where(models.EmailOutbox.id == row_id)
     )
     if address is None:
+        session.commit()
         return False
     _address_lock(session, address)
     row = session.scalar(
@@ -291,6 +449,7 @@ def attempt_delivery(
     if row is None:
         session.commit()
         return False
+    now = delivery_now or utcnow()
     if row.provider_id is not None:
         # A recovered webhook/response is definitive even if an operator raced
         # with it while requeueing. Never submit an accepted message again.
@@ -299,11 +458,17 @@ def attempt_delivery(
             if row.delivery_status in {"bounced", "complained", "failed", "suppressed"}
             else "sent"
         )
+        accepted = row.status == "sent"
         session.commit()
-        return row.status == "sent"
+        return accepted
     if row.status in {"sent", "dead", "failed", "suppressed"}:
+        accepted = row.status == "sent"
         session.commit()
-        return row.status == "sent"
+        return accepted
+    if email_policy.is_expired(row, now):
+        _expire_row(session, row, now, metrics)
+        session.commit()
+        return False
     if row.status == "sending" and row.lease_until and row.lease_until > now:
         session.commit()
         return False
@@ -361,7 +526,16 @@ def attempt_delivery(
     # Serialize the cap across every worker AND API process. Recompute under
     # this lock; a per-step budget snapshot alone cannot enforce a global cap.
     session.execute(text("SELECT pg_advisory_xact_lock(702, 85)"))
-    reserve = settings.email_digest_reserve if row.kind == "digest" else 0
+    now = delivery_now or utcnow()
+    if email_policy.is_expired(row, now):
+        _expire_row(session, row, now, metrics)
+        session.commit()
+        return False
+    reserve = email_policy.reserve_for(
+        row.kind,
+        digest_reserve=settings.email_digest_reserve,
+        alert_reserve=settings.email_alert_reserve,
+    )
     used = sent_today(session, now)
     if used >= max(0, settings.email_daily_budget - reserve):
         row.status = "queued"
@@ -378,6 +552,8 @@ def attempt_delivery(
                 "deferred_at": now.isoformat(),
             }
         session.commit()
+        if metrics is not None:
+            metrics.deferred_budget += 1
         return False
     session.execute(
         insert(models.EmailBudgetDay)
@@ -392,19 +568,20 @@ def attempt_delivery(
     row.lease_until = now + timedelta(seconds=settings.email_lease_seconds)
     row.updated_at = now
     token, number, payload, key = row.lease_token, row.attempts, row.payload, row.dedupe_key
+    user_id, kind = row.user_id, row.kind
     session.add(models.EmailAttempt(outbox_id=row.id, number=number, started_at=now))
     session.commit()  # durability boundary: no provider call before this commit
 
     _address_lock(session, address)
     # Deletion waits for this lock through the HTTP call and acceptance commit.
-    if row.user_id is not None:
+    if user_id is not None:
         user = session.scalar(
             select(models.User)
-            .where(models.User.id == row.user_id)
+            .where(models.User.id == user_id)
             .with_for_update(read=True, key_share=True)
             .execution_options(populate_existing=True)
         )
-        if user is None or (user.deleted_at is not None and row.kind != "account_deleted"):
+        if user is None or (user.deleted_at is not None and kind != "account_deleted"):
             session.rollback()
             return False
     row = session.scalar(
@@ -423,6 +600,8 @@ def attempt_delivery(
         return False
     submission = Submission(key, payload)
     context_token = current_submission.set(submission)
+    if metrics is not None:
+        metrics.attempted += 1
     try:
         ok = (sender or send_email)(
             payload["to"][0],
@@ -448,6 +627,8 @@ def attempt_delivery(
     row.lease_token = None
     row.lease_until = None
     if result.provider_id:
+        if metrics is not None:
+            metrics.sent += 1
         attempt.outcome = "sent"
         _accepted(session, row, result.provider_id, now)
     else:
@@ -459,6 +640,11 @@ def attempt_delivery(
             or (result.code == 409 and result.message.startswith("concurrent_idempotent_requests:"))
         )
         row.retryable = transient
+        if metrics is not None:
+            if transient:
+                metrics.failed_transient += 1
+            else:
+                metrics.failed_permanent += 1
         # A definitive rejection cannot have accepted THIS request. Preserve
         # uncertainty from any earlier request whose response was lost.
         if result.code is not None and 400 <= result.code < 500 and result.code != 408:
@@ -469,7 +655,7 @@ def attempt_delivery(
         row.next_attempt_at = now + backoff(number, result.retry_after, now)
         _receipt_status(session, row, "failed")
     session.commit()
-    return row.status == "sent"
+    return result.provider_id is not None
 
 
 def send(
@@ -487,6 +673,7 @@ def send(
     receipts: list[dict] | None = None,
     effects: dict | None = None,
     now: datetime | None = None,
+    metrics: DeliveryMetrics | None = None,
 ) -> bool:
     from core.email_client import _format_from
 
@@ -520,35 +707,95 @@ def send(
         receipts=receipts,
         effects=effects,
         now=now,
+        metrics=metrics,
     )
     row_id = row.id
     session.commit()
-    return attempt_delivery(session, row_id, sender=sender, now=now)
+    return attempt_delivery(session, row_id, sender=sender, now=now, metrics=metrics)
 
 
 def drain(
-    session: Session, *, now: datetime | None = None, limit: int = 200, sender: Sender | None = None
+    session: Session,
+    *,
+    now: datetime | None = None,
+    limit: int = 200,
+    sender: Sender | None = None,
+    metrics: DeliveryMetrics | None = None,
+    deadline: float | None = None,
 ) -> dict[str, int]:
+    metrics = metrics if metrics is not None else DeliveryMetrics()
     delivery_now = now
     now = now or utcnow()
+    retired = expire_queued(session, now=now)
     ids = list(
         session.scalars(
-            select(models.EmailOutbox.id)
+            select(Outbox.id)
             .where(
                 or_(
-                    (models.EmailOutbox.status == "queued")
-                    & (models.EmailOutbox.next_attempt_at <= now),
-                    (models.EmailOutbox.status == "sending")
-                    & (models.EmailOutbox.lease_until <= now),
+                    (Outbox.status == "queued") & (Outbox.next_attempt_at <= now),
+                    (Outbox.status == "sending") & (Outbox.lease_until <= now),
                 )
             )
-            .order_by(models.EmailOutbox.created_at, models.EmailOutbox.id)
+            .order_by(email_policy.priority_expression(), Outbox.created_at, Outbox.id)
             .limit(limit)
         )
     )
+    # Release policy-update locks before taking any per-recipient send locks.
+    session.commit()
+    metrics.expired += retired["expired"]
+    metrics.superseded += retired["superseded"]
     for row_id in ids:
-        attempt_delivery(session, row_id, now=delivery_now, sender=sender)
-    return status_counts(session)
+        if deadline is not None and monotonic() >= deadline:
+            break
+        attempt_delivery(session, row_id, now=delivery_now, sender=sender, metrics=metrics)
+    return asdict(metrics)
+
+
+def queue_health(session: Session, *, now: datetime | None = None) -> tuple[dict, int]:
+    now = now or utcnow()
+    priority = email_policy.priority_expression()
+    health = {name: {"queued": 0, "oldest_due_hours": None} for name in email_policy.PRIORITY_NAMES}
+    for index, count, oldest in session.execute(
+        select(
+            priority,
+            func.count(),
+            func.min(Outbox.created_at).filter(Outbox.next_attempt_at <= now),
+        )
+        .where(Outbox.status == "queued")
+        .group_by(priority)
+    ):
+        health[email_policy.PRIORITY_NAMES[index]] = {
+            "queued": count,
+            "oldest_due_hours": round((now - oldest).total_seconds() / 3600, 2) if oldest else None,
+        }
+    terminal = session.scalar(
+        select(func.count()).select_from(Outbox).where(Outbox.status.in_(TERMINAL_FAILURES))
+    )
+    return health, terminal
+
+
+def classify(session: Session, *, now: datetime | None = None) -> dict[str, dict[str, int]]:
+    now = now or utcnow()
+    status = case(
+        (Outbox.status.in_(TERMINAL_FAILURES), "terminal"),
+        (Outbox.uncertain_since.is_not(None), "uncertain"),
+        (email_policy.expirable() & email_policy.expired_expression(now), "would_expire"),
+        (email_policy.expirable() & _newer_intent_exists(), "would_supersede"),
+        (Outbox.next_attempt_at <= now, "eligible_now"),
+    ).label("classification")
+    classifications = (
+        select(Outbox.kind, status)
+        .where(Outbox.status.in_(("queued", *TERMINAL_FAILURES)) | (Outbox.status == "sending"))
+        .subquery()
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for kind, category, count in session.execute(
+        select(classifications.c.kind, classifications.c.classification, func.count())
+        .where(classifications.c.classification.is_not(None))
+        .group_by(classifications.c.kind, classifications.c.classification)
+    ):
+        counts.setdefault(kind, {})[category] = count
+    return counts
 
 
 def status_counts(session: Session) -> dict[str, int]:

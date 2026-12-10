@@ -14,6 +14,7 @@ export interface FeedResultData {
   items: OpportunityListItem[];
   total: number;
   open_total?: number | null;
+  suggestion?: string;
 }
 
 // Single source of truth for reading the homepage's query string. The static

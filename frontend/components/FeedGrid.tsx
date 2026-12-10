@@ -24,6 +24,7 @@ interface FeedGridProps {
   emptyActionLabel?: string;
   emptyTitle?: string;
   emptyDescription?: string;
+  suggestion?: string;
 }
 
 export default function FeedGrid({
@@ -36,6 +37,7 @@ export default function FeedGrid({
   emptyFacets,
   emptyTitle = "Nothing matches — yet.",
   emptyDescription = "Try a broader search or clear your filters — the almanac updates daily.",
+  suggestion,
 }: FeedGridProps) {
   const { isFeedPending } = useFeedNavigation();
   const gridClassName = `grid grid-cols-1 sm:grid-cols-2 gap-6 ${COLS_LG[cols]}`;
@@ -63,5 +65,5 @@ export default function FeedGrid({
     );
   }
 
-  return <ListingEmpty pathname={emptyHref} query={emptyQuery} facets={emptyFacets} title={emptyTitle} description={emptyDescription + " Try dropping the location or search term."} />;
+  return <ListingEmpty pathname={emptyHref} query={emptyQuery} facets={emptyFacets} title={emptyTitle} description={emptyDescription + " Try dropping the location or search term."} suggestion={suggestion} />;
 }

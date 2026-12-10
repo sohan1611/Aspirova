@@ -9,8 +9,9 @@ from time import monotonic, sleep
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from conftest import ARTIFACTS, site_headers
 from playwright.sync_api import Browser, Error, Page, Route, sync_playwright
+
+from conftest import ARTIFACTS, site_headers
 
 PAGES = (
     "/",
@@ -265,7 +266,7 @@ def summarize(report: dict) -> tuple[str, Counter]:
     lines = [
         "# Public accessibility audit",
         "",
-        f"Axe completed {sum('violations' in page for page in report['pages'])} "
+        f"Axe completed {completed_checks(report)} "
         f"of {report['planned']} page and viewport checks.",
         "",
         "| Impact | Rule occurrences | Affected nodes |",
@@ -297,6 +298,24 @@ def summarize(report: dict) -> tuple[str, Counter]:
         lines += ["", "## Checks with errors", ""]
         lines.extend(f"- {error}" for error in errors)
     return "\n".join(lines) + "\n", rules
+
+
+def completed_checks(report: dict) -> int:
+    return sum("violations" in page for page in report["pages"])
+
+
+def exit_code(report: dict, rules: Counter, fail_on: str | None) -> int:
+    if (
+        completed_checks(report) < report["planned"]
+        or report["errors"]
+        or any(page.get("error") for page in report["pages"])
+    ):
+        return 1
+    if fail_on == "critical":
+        return int(rules["critical"] > 0)
+    if fail_on == "serious":
+        return int(rules["critical"] + rules["serious"] > 0)
+    return 0
 
 
 def main() -> int:
@@ -337,11 +356,7 @@ def main() -> int:
             output.write(summary)
     else:
         print(summary, end="")
-    if args.fail_on == "critical":
-        return int(rules["critical"] > 0)
-    if args.fail_on == "serious":
-        return int(rules["critical"] + rules["serious"] > 0)
-    return 0
+    return exit_code(report, rules, args.fail_on)
 
 
 if __name__ == "__main__":

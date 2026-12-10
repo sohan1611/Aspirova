@@ -1,5 +1,9 @@
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api import (
     account,
@@ -8,9 +12,9 @@ from api import (
     company,
     copilot,
     csp_reports,
+    delivery,
     digest,
     dream_companies,
-    delivery,
     email_samples,
     facets,
     feed,
@@ -44,9 +48,35 @@ from core.unsubscribe import key_fingerprint
 
 settings = get_settings()
 
-app = FastAPI(title="Aspirova API", version="0.1.0")
+RELEASE_HEADER = "X-Aspirova-Release"
 
-# Order matters: Starlette makes the LAST-added middleware the outermost
+
+class ReleaseHeaderMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_with_release(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)[RELEASE_HEADER] = (
+                    os.environ.get("RENDER_GIT_COMMIT")
+                    or os.environ.get("ASPIROVA_RELEASE_SHA")
+                    or "dev"
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_with_release)
+
+
+class AspirovaAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Stamp preflight responses and 500s handled by Starlette itself.
+        return ReleaseHeaderMiddleware(super().build_middleware_stack())
+
+
+app = AspirovaAPI(title="Aspirova API", version="0.1.0")
+
+# Order matters: Starlette makes the LAST-added user middleware the outermost
 # one. ReadCache and RateLimit are added first (innermost -> middle), then
 # Timing (wraps both, so every response gets X-Total-Time-Ms/X-DB-Time-Ms,
 # including a 429 or a cache hit), then CORSMiddleware last so it wraps
@@ -63,6 +93,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
+    expose_headers=[RELEASE_HEADER],
 )
 
 app.include_router(feed.router)

@@ -182,7 +182,7 @@ def test_workday_retry_after_past_deadline_preserves_status_and_defers_host(
         second = checker.observe(workday_url("another-tenant", "two"), client)
     assert len(calls) == 1
     assert liveness._inconclusive_reason(first) == "429"
-    assert liveness._inconclusive_reason(second) == "lock_or_budget"
+    assert second["failure_reason"] == "deferred_rate_limited"
 
 
 @pytest.mark.parametrize("signal", [429, 503, "timeout"])
@@ -258,15 +258,13 @@ def test_shared_cluster_backoff_keeps_other_work_running(signal, monkeypatch, mo
     else:
         assert outcomes[1][0] == "alive"
     assert all(outcomes[i][0] == "alive" for i in (2, 3, 4))
-    assert [host for host, _ in calls[before_pause : before_pause + 2]] == [
-        "different.wd12.myworkdayjobs.com",
-        "other-source.example.org",
-    ]
-    last_failure_at = calls[before_pause - 1][1]
-    resumed_at = calls[before_pause + 2][1]
+    cluster_calls = [(host, at) for host, at in calls if ".wd5." in host]
+    last_failure_at = cluster_calls[before_pause - 1][1]
+    resumed_at = cluster_calls[before_pause][1]
+    assert all(at < resumed_at for host, at in calls if ".wd5." not in host)
     wait = liveness.WORKDAY_BACKOFF_SECONDS if signal == "timeout" else 47
     assert resumed_at == pytest.approx(last_failure_at + wait + liveness.REQUEST_DELAY_SECONDS)
-    same_cluster_times = [at for host, at in calls if ".wd5." in host]
+    same_cluster_times = [at for _, at in cluster_calls]
     assert all(
         later - earlier >= liveness.REQUEST_DELAY_SECONDS
         for earlier, later in zip(same_cluster_times, same_cluster_times[1:])
@@ -392,7 +390,7 @@ def test_source_totals_and_all_reason_buckets_in_cli(
             assert [(row.meta, row.destination_facts, row.closed_at) for row in rows] == before
             assert not notified
 
-    assert lines[:8] == [
+    assert lines[:9] == [
         f"mode: {'apply' if apply else 'dry-run'}",
         "listings scanned: 13",
         f"listings closed: {1 if apply else 2}",
@@ -401,20 +399,27 @@ def test_source_totals_and_all_reason_buckets_in_cli(
         "listings inconclusive: 9",
         f"closed verdicts not applied: {int(apply)}",
         "time budget exhausted: no",
+        "deferred_rate_limited: 0",
     ]
     assert (
         f"LIVENESS SOURCE amazon: scanned=2 alive=1 closed={int(not apply)} "
-        f"reopened={int(apply)} inconclusive=0 not_applied={int(apply)}"
+        f"reopened={int(apply)} inconclusive=0 not_applied={int(apply)} "
+        "deferred_rate_limited=0 oldest_due_hours=0.00"
     ) in lines
     assert ("LIVENESS CLOSED NOT APPLIED amazon: seen_after_scan=1" in lines) is apply
     assert (
-        "LIVENESS SOURCE workday: scanned=10 alive=0 closed=1 reopened=0 inconclusive=9 not_applied=0"
+        "LIVENESS SOURCE workday: scanned=10 alive=0 closed=1 reopened=0 inconclusive=9 "
+        "not_applied=0 deferred_rate_limited=0 oldest_due_hours=0.00"
     ) in lines
     assert (
-        "LIVENESS SOURCE other: scanned=1 alive=1 closed=0 reopened=0 inconclusive=0 not_applied=0"
+        "LIVENESS SOURCE other: scanned=1 alive=1 closed=0 reopened=0 inconclusive=0 "
+        "not_applied=0 deferred_rate_limited=0 oldest_due_hours=0.00"
     ) in lines
     assert (
         "LIVENESS INCONCLUSIVE workday: timeout=1 403=1 429=1 5xx=1 other_4xx=1 "
         "parse_or_shape=1 redirect=1 lock_or_budget=1 other=1"
     ) in lines
-    assert "private" not in "\n".join(lines)
+    assert "private" not in "\n".join(
+        line for line in lines if not line.startswith("WORKDAY TENANT ")
+    )
+    assert any(line.startswith("WORKDAY TENANT private-tenant|PrivateSite:") for line in lines)
