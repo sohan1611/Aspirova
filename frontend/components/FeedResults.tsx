@@ -141,6 +141,7 @@ export default function FeedResults({ initialData, trendingItems }: FeedResultsP
         >
           <FeedGrid
             emptyQuery={query.toString()}
+            suggestion={data.total === 0 ? data.suggestion : undefined}
             items={data.items}
             cols={request.cols}
             skeletonCount={data.items.length || Math.min(request.limit, 9)}

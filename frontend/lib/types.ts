@@ -349,6 +349,7 @@ export interface SearchResponse {
   items: OpportunityListItem[];
   total: number;
   query: string;
+  suggestion?: string;
 }
 
 export interface PlanPublic {

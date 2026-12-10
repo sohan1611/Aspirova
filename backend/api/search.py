@@ -42,6 +42,7 @@ from api.filters import (
 )
 from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import OpportunityListItem, SearchResponse
+from api.search_suggestions import corrected_query
 from core import models
 
 router = APIRouter()
@@ -84,8 +85,13 @@ def _match_strength(q: str):
         models.Opportunity.search_tsv, literal_column("'{A}'::\"char\"[]")
     )
     all_terms_match = title_company.op("@@")(func.plainto_tsquery("english", q))
-    strong = or_(models.Opportunity.category.in_(sorted(categories)), all_terms_match)
-    return case((strong, 0), else_=1)
+    if categories:
+        return case(
+            (models.Opportunity.category.in_(sorted(categories)), 0),
+            (all_terms_match, 1),
+            else_=2,
+        )
+    return case((all_terms_match, 0), else_=1)
 
 
 def _search_ordering(sort: str, relevance, student_first: bool = False, *, q: str = "") -> list:
@@ -303,6 +309,13 @@ def search_opportunities(
     predicate, relevance, total = search_predicate(db, q, base_filters)
     if total is None:
         total = _count_matches(db, base_filters, predicate)
+    if total == 0:
+        suggestion = corrected_query(db, q, CATEGORY_INTENT)
+        if suggestion:
+            matches_fts, _, matches_trigram, _ = search_expressions(suggestion)
+            # The rerun can return results through either FTS or its trigram fallback.
+            if _count_matches(db, base_filters, or_(matches_fts, matches_trigram)):
+                return SearchResponse(items=[], total=0, query=q, suggestion=suggestion)
     offset = (page - 1) * limit
     if total == 0 or offset >= total:
         return SearchResponse(items=[], total=total, query=q)
