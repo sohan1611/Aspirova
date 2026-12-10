@@ -23,7 +23,7 @@ which resolves/creates the Company row per listing rather than assuming
 one fixed company_id for the whole batch.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 
@@ -52,8 +52,10 @@ class RemoteOkAdapter:
             headers={"User-Agent": USER_AGENT},
         )
         self._last_health: Literal["ok", "degraded", "broken"] = "ok"
+        self._window_count = 0
 
     def fetch(self) -> list[RawListing]:
+        self._window_count = 0
         try:
             response = self._client.get("https://remoteok.com/api")
         except httpx.RequestError:
@@ -73,6 +75,7 @@ class RemoteOkAdapter:
         # payload[0] is RemoteOK's own legal/API-terms notice, not a job -
         # every real posting has an "id"; the notice does not.
         jobs = [job for job in payload if isinstance(job, dict) and "id" in job]
+        self._window_count = len(jobs)
 
         return build_listings(
             jobs,
@@ -113,3 +116,17 @@ class RemoteOkAdapter:
 
     def health(self) -> Literal["ok", "degraded", "broken"]:
         return self._last_health
+
+    def coverage(self) -> dict[str, Any]:
+        """The public API serves only its newest postings, not the catalogue."""
+        complete = self._last_health == "ok"
+        return {
+            "mode": "bounded_window",
+            "expected_total": None,
+            "status": "complete" if complete else "partial",
+            "note": "API serves only its newest postings; older live roles are outside the window",
+            "details": {
+                "window_raw_fetched": self._window_count,
+                "window_raw_expected": self._window_count if complete else None,
+            },
+        }

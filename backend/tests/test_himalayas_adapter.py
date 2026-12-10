@@ -94,7 +94,7 @@ def test_fetch_filters_title_only_before_returning_raw_listings(
             "himalayas",
             runner._coverage_from_adapter(adapter, "himalayas", len(raw_listings), health="ok"),
         )
-        == "COVERAGE: himalayas 2 kept from 4/4 raw window (complete; catalogue total 102211)"
+        == "COVERAGE: himalayas 2 kept from 4/4 raw window (window complete; catalogue total 102211)"
     )
     assert request_params == [{"limit": 20, "offset": 0}]
 
