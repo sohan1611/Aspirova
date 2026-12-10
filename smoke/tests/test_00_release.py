@@ -2,6 +2,8 @@
 
 import os
 import time
+import warnings
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -36,15 +38,19 @@ def test_release_stamp(expected_sha: str, page: Page, site_url: str) -> None:
                 break
             url = f"{site_url}{path}?smoke_release={nonce}"
             label = f"{method} {path}"
+            headers = site_headers(url)
             try:
                 response = page.request.fetch(
                     url,
                     method=method,
-                    headers=site_headers(url),
+                    headers=headers,
                     timeout=min(10_000, remaining_ms),
                 )
             except Error as error:
-                request_errors[label] = str(error)
+                details = str(error)
+                for value in headers.values():
+                    details = details.replace(value, "[redacted]")
+                request_errors[label] = details
                 continue
             try:
                 require_unblocked_response(response)
@@ -66,6 +72,55 @@ def test_release_stamp(expected_sha: str, page: Page, site_url: str) -> None:
         f"Expected X-Aspirova-Release={expected_sha!r} on both probes within 8 minutes."
         f" Last HTTP observations: {observed}. Latest probe errors: {request_errors}"
     )
+
+
+def test_observed_release(
+    page: Page, site_url: str, api_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    about = f"{site_url}/about?smoke_release={uuid4().hex}"
+    probes = (
+        ("Frontend", "HEAD", about, site_headers(about), "SMOKE_FRONTEND_HEAD"),
+        ("API", "GET", f"{api_url}/health", {}, "SMOKE_BACKEND_HEAD"),
+    )
+    lines = ["## Observed production releases", ""]
+    failures = []
+    drift = []
+    for service, method, url, headers, head_var in probes:
+        try:
+            response = page.request.fetch(
+                url, method=method, headers=headers, timeout=10_000, max_redirects=0
+            )
+        except Error as error:
+            lines.append(f"- {service} · request failed ({type(error).__name__})")
+            failures.append(f"{service} release could not be read")
+            continue
+        try:
+            release = response.headers.get(RELEASE_HEADER, "").strip()
+            lines.append(
+                f"- {service} · `{release or 'missing'}` (HTTP {response.status})"
+            )
+        finally:
+            response.dispose()
+        if not release or release == "dev":
+            failures.append(f"{service} returned an invalid release stamp: {release!r}")
+        elif (head := os.environ.get(head_var)) and release != head:
+            drift.append(f"{service} serves {release}, expected {head}")
+
+    lines.extend(f"- Drift · {message}" for message in drift)
+    summary = "\n".join(lines) + "\n"
+    with capsys.disabled():
+        print(summary, end="")
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary_path).open("a", encoding="utf-8") as output:
+            output.write(summary)
+
+    if drift:
+        if os.environ.get("SMOKE_DRIFT_IS_ERROR") == "1":
+            failures.extend(drift)
+        else:
+            warnings.warn(pytest.PytestWarning("; ".join(drift)), stacklevel=1)
+    if failures:
+        pytest.fail("; ".join(failures), pytrace=False)
 
 
 def test_home_html_has_no_name_helper(page: Page, site_url: str) -> None:

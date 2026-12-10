@@ -30,7 +30,7 @@ function reportOnlyPolicy(): string {
     "default-src 'self'",
     // ISR serves shared HTML without per-request nonces, so inline boot scripts
     // must still run. On enforcement this blocks scripts from unexpected hosts.
-    `script-src 'self' 'unsafe-inline' ${scripts.filter(Boolean).join(" ")}`,
+    `script-src 'self' 'unsafe-inline' ${scripts.join(" ")}`,
     `connect-src 'self' ${connections.filter(Boolean).join(" ")}`,
     `img-src 'self' ${images.filter(Boolean).join(" ")}`,
     "style-src 'self' 'unsafe-inline'",

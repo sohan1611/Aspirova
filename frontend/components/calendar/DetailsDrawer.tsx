@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import AddToCalendar from "@/components/AddToCalendar";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { calendarDeadlineEvent, calendarParams, dateLabel, registrationEvents, shortDate } from "@/lib/hiringCalendar";
+import { calendarDeadlineEvent, calendarParams, calendarVerificationText, registrationEvents, shortDate } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery } from "@/lib/hiringCalendar";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { CALENDAR_INPUT, CategoryBadge, HowToApply, OfficialLink, StatusBadge } from "./CalendarItem";
@@ -19,7 +19,7 @@ function CalendarActions({ item }: { item: CalendarItem }) {
   return event ? <AddToCalendar event={event} expanded /> : null;
 }
 
-function KeyDates({ item }: { item: CalendarItem }) {
+function KeyDates({ item, now }: { item: CalendarItem; now: number }) {
   const events = registrationEvents(item);
   const rows = [
     { label: "Registration opens", kind: "opens", value: "" },
@@ -42,12 +42,12 @@ function KeyDates({ item }: { item: CalendarItem }) {
         </tr>;
       })}</tbody>
     </table>
-    <p className="mt-3 text-xs text-muted-foreground">{item.verified_at ? `Checked ${dateLabel(item.verified_at)}` : "Awaiting a current-cycle check"}</p>
+    <p className="mt-3 text-xs text-muted-foreground">{calendarVerificationText(item.verified_at, now)}</p>
   </section>;
 }
 
-export default function DetailsDrawer({ item, query, recurringRule, loading, onClose, onRestoreFocus }: {
-  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; onClose: () => void; onRestoreFocus: () => void;
+export default function DetailsDrawer({ item, query, recurringRule, loading, now, onClose, onRestoreFocus }: {
+  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; now: number; onClose: () => void; onRestoreFocus: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [copyUrl, setCopyUrl] = useState("");
@@ -74,7 +74,7 @@ export default function DetailsDrawer({ item, query, recurringRule, loading, onC
         {item ? <div className="space-y-6">
           <div className="flex flex-wrap items-center gap-2"><CategoryBadge item={item} /><StatusBadge item={item} /></div>
           <section className="space-y-2" aria-label="Programme notifications"><ProgrammeWatchButton slug={item.programme.slug} name={item.programme.name} /><p className="text-xs leading-5 text-muted-foreground">{WATCH_UPDATES_COPY}</p></section>
-          <KeyDates item={item} />
+          <KeyDates item={item} now={now} />
           {recurringRule && <section className="space-y-2"><h3 className="text-sm font-semibold">Recurring registration</h3><p className="text-sm leading-6 text-muted-foreground">{recurringRule}</p></section>}
           <div className="flex flex-wrap items-center gap-2"><OfficialLink item={item} /><Button variant="outline" className="min-h-11" onClick={copyLink}><Copy aria-hidden="true" />Copy link</Button></div>
           {copyStatus && <p role="status" className="text-xs text-muted-foreground">{copyStatus}</p>}

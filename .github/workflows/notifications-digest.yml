@@ -28,8 +28,8 @@ name: Daily Digest
 # rather than spare capacity.
 #
 # Multiple entries are safe because every recipient is gated on
-# _already_sent_today() against the UTC calendar day: whichever firing happens
-# first does the work and the rest are no-ops. Nobody can receive two.
+# _already_sent_today() against the UTC calendar day. Later firings can resume
+# an incomplete run without sending a second digest to readers already served.
 on:
   schedule:
     - cron: "47 4 * * *" # 10:17 IST
@@ -43,37 +43,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  digest:
+  verify-unsubscribe-key:
     runs-on: ubuntu-latest
-    # The day's first run sends every digest: its digest step took 12-14 min on
-    # 2026-11-14..17 (~90 readers) and the 15-min job limit cancelled the run on
-    # 2026-11-16 and 11-17, which also skipped that run's closing-soon and
-    # saved-search alerts. Minutes are free (public repo); this is a hang guard.
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install uv
         run: pip install uv
-
       - name: Install dependencies
         run: uv sync --frozen
-
       - name: Verify unsubscribe signing key
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
         run: uv run python -m scripts.check_unsubscribe_key
 
+  company-alerts:
+    needs: verify-unsubscribe-key
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv sync --frozen
       - name: Send company alerts
-        if: ${{ !cancelled() }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
@@ -82,34 +89,51 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.notification_worker --company-alerts
 
+  digest:
+    needs: verify-unsubscribe-key
+    runs-on: ubuntu-latest
+    # On 2026-11-16 and 11-17 the previous shared 15-minute job limit
+    # cancelled digest delivery and skipped closing-soon and saved-search alerts.
+    # Give the digest a bounded run in its own job.
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv sync --frozen
       - name: Send daily digests
-        if: ${{ !cancelled() }}
-        # Its own limit leaves the job time for the independent steps below.
-        timeout-minutes: 30
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
           PYTHONUNBUFFERED: "1"
-        run: |
-          # Safe to retry: daily digests are idempotent per recipient because
-          # pipeline/notifications.py checks _already_sent_today(...) before
-          # sending and records sent digests. A rolling cap used to live here
-          # and ratcheted a day later each time; see that function's docstring.
-          for attempt in 1 2 3; do
-            uv run python -m scripts.notification_worker --digest && exit 0
-            if [ "$attempt" -lt 3 ]; then
-              delay=$((attempt * 30))
-              echo "attempt $attempt failed; retrying in ${delay}s" >&2
-              sleep "$delay"
-            fi
-          done
-          exit 1
+        run: uv run python -m scripts.notification_worker --digest --max-seconds 1200
 
+  closing-soon:
+    needs: verify-unsubscribe-key
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv sync --frozen
       - name: Send closing-soon deadline alerts
-        # Independent of the digest: a slow or failed digest must not skip it.
-        if: ${{ !cancelled() }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
@@ -118,8 +142,23 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.notification_worker --closing-soon
 
+  saved-search:
+    needs: verify-unsubscribe-key
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv sync --frozen
       - name: Send saved-search alerts
-        if: ${{ !cancelled() }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
@@ -128,11 +167,27 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: uv run python -m scripts.notification_worker --saved-search-alerts
 
+  reports-remind:
+    needs: verify-unsubscribe-key
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv sync --frozen
       - name: Remind founder about overdue reports
-        if: always() && !cancelled()
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          UNSUBSCRIBE_SECRET: ${{ secrets.UNSUBSCRIBE_SECRET }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
           WAITLIST_NOTIFY_EMAIL: ${{ secrets.WAITLIST_NOTIFY_EMAIL }}

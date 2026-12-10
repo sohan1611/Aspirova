@@ -1,6 +1,5 @@
 """Daily email alerts for new opportunities matching saved searches."""
 
-import logging
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from uuid import UUID
@@ -28,8 +27,6 @@ from core.email_templates import email_layout, text_footer
 from core.mail_recipients import lock_recipient, recipient_filters
 from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
 from pipeline.notifications import DIGEST_REPEAT_LOOKBACK, send_email
-
-logger = logging.getLogger(__name__)
 
 
 def _filter_summary(params: dict) -> str:
@@ -139,6 +136,7 @@ def send_saved_search_alerts(
     session: Session,
     *,
     now: datetime | None = None,
+    metrics: email_outbox.DeliveryMetrics | None = None,
 ) -> dict[str, int]:
     """Send each enabled saved search a one-time list of newly seen matches."""
 
@@ -157,6 +155,8 @@ def send_saved_search_alerts(
 
     for saved_search, user in saved_searches:
         result["searches"] += 1
+        if metrics is not None:
+            metrics.recipients_processed += 1
         try:
             user = lock_recipient(session, user.id)
             if user is None or not user.email:
@@ -168,6 +168,8 @@ def send_saved_search_alerts(
                 continue
             params = saved_search.params
             filters = saved_search_base_filters(params, now=now)
+            # Acceptance alone advances the cursor. Expiry releases the queued
+            # identities so the next run can recover still-eligible matches.
             new_since = saved_search.last_alerted_at or saved_search.created_at
             filters.append(listing_window(new_since, inclusive=False))
             filters.append(models.Opportunity.first_seen_at <= now)
@@ -250,6 +252,7 @@ def send_saved_search_alerts(
                     "saved_search_cutoff": now.isoformat(),
                 },
                 now=delivery_now,
+                metrics=metrics,
             )
             if sent:
                 budget.record_sent()
@@ -259,7 +262,8 @@ def send_saved_search_alerts(
                 result["emailed"] += 1
         except Exception:
             session.rollback()
-            logger.warning("email selector failure_count=1")
+            if metrics is not None:
+                metrics.selector_errors += 1
         finally:
             session.commit()
 

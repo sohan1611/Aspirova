@@ -1,22 +1,21 @@
 import { Button } from "@/components/ui/button";
 import { ChevronDown } from "lucide-react";
-import { DEADLINE_TONE_SURFACE, DEADLINE_TONE_TEXT, deadlineTone } from "@/lib/deadlineTone";
-import { addDays, closingDay, daysUntilDeadline, registrationEvents, selectOpenNow, shortDate } from "@/lib/hiringCalendar";
+import { DEADLINE_TONE_SURFACE, DEADLINE_TONE_TEXT, deadlineToneForDays } from "@/lib/deadlineTone";
+import { closingDay, daysUntilDeadline, registrationEvents, selectOpenNow, shortDate } from "@/lib/hiringCalendar";
 import type { CalendarItem } from "@/lib/hiringCalendar";
 import DeadlineTime from "./DeadlineTime";
 import { CALENDAR_FOCUS, HowToApply, OfficialLink } from "./CalendarItem";
 
-export default function OpenNow({ items, today, onSelect }: { items: CalendarItem[]; today: string; onSelect: (item: CalendarItem) => void }) {
-  const open = selectOpenNow(items, today);
+export default function OpenNow({ items, today, now, onSelect }: { items: CalendarItem[]; today: string; now: Date; onSelect: (item: CalendarItem) => void }) {
+  const open = selectOpenNow(items, today, now);
   if (!open.length) return null;
   return <section aria-labelledby="calendar-open-heading" className="rounded-xl border border-success/25 bg-emerald-50 p-3 sm:p-4">
     <h2 id="calendar-open-heading" className="text-sm font-semibold text-success"><span aria-hidden="true">● </span>Open now — apply before it closes</h2>
     <div className={`mt-3 flex max-h-[45dvh] max-w-full gap-3 overflow-auto pb-2 ${CALENDAR_FOCUS}`} tabIndex={0} role="region" aria-label="Open registration windows">
       {open.map((item) => {
-        const days = daysUntilDeadline(item, today);
+        const days = daysUntilDeadline(item, today, now);
         const day = closingDay(item.edition);
-        const tone = day && days !== null
-          ? deadlineTone(`${day}T12:00:00`, new Date(`${addDays(day, -days)}T12:00:00`)) : null;
+        const tone = days === null ? null : deadlineToneForDays(days);
         const closing = registrationEvents(item).find((event) => event.kind === "closes");
         const deadline = days !== null && day
           ? <>Closes {shortDate(day)}{item.edition.closes_precision === "minute" && item.edition.closes_at && <> at <DeadlineTime deadline={item.edition.closes_at} timezone={item.edition.closes_timezone} /></>} · {days === 0 ? "today" : `${days} ${days === 1 ? "day" : "days"} left`}</>

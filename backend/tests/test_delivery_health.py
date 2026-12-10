@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from core import email_client, email_outbox as outbox, models
 from core.email_budget import sent_today
 from core.email_events import apply_event
+from scripts import delivery_health, notification_worker
 from scripts.delivery_outage_drill import FakeResend, fake_settings, isolated_delivery_database
 
 NOW = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
@@ -65,6 +66,20 @@ def row(db):
     return db.scalar(select(models.EmailOutbox).execution_options(populate_existing=True))
 
 
+def enqueue(db, user, kind, identity, *, now=NOW, to=None):
+    to = to or user.email
+    return outbox.enqueue(
+        db,
+        kind=kind,
+        identity=identity,
+        to=to,
+        user_id=user.id,
+        payload={"to": [to], "subject": kind, "text": "Private body"},
+        receipts=[{}],
+        now=now,
+    )
+
+
 def assert_one_sent(db, fake):
     receipts = db.scalars(
         select(models.Notification).where(models.Notification.status == "sent")
@@ -73,6 +88,181 @@ def assert_one_sent(db, fake):
     assert len({r.outbox_id for r in receipts}) == 1
     assert all(payload == fake.calls[0][1] for _, payload in fake.calls)
     assert len({key for key, _ in fake.calls}) == 1
+
+
+@pytest.mark.parametrize("entrypoint", ["worker", "drain"])
+@pytest.mark.parametrize("outage", [False, True])
+def test_delivery_exit_code_uses_current_attempts(
+    delivery_db, monkeypatch, capsys, entrypoint, outage
+):
+    db, user, fake, _ = delivery_db
+    historical = enqueue(db, user, "transactional", "historical")
+    historical.status = "failed"
+    for i in range(2 if entrypoint == "worker" else 3):
+        enqueue(db, user, "transactional", i)
+    db.commit()
+    monkeypatch.setattr(outbox, "utcnow", lambda: NOW)
+    if outage:
+        fake.failures = [503] * 3
+    if entrypoint == "worker":
+        module = notification_worker
+        user_id = user.id
+
+        def select_one(session, *, metrics):
+            reader = session.get(models.User, user_id)
+            outbox.send(
+                session,
+                email_client.send_email,
+                reader.email,
+                "Private subject",
+                "",
+                "Private body",
+                kind="instant_alert",
+                identity="selected",
+                now=NOW,
+                metrics=metrics,
+            )
+
+        monkeypatch.setattr(module, "send_company_alerts", select_one)
+        monkeypatch.setattr("sys.argv", ["notification_worker", "--company-alerts"])
+    else:
+        module = delivery_health
+        monkeypatch.setattr("sys.argv", ["delivery_health", "drain"])
+    monkeypatch.setattr(module, "make_engine", db.get_bind)
+    if outage:
+        with pytest.raises(SystemExit) as exc:
+            module.main()
+        assert exc.value.code == 1
+    else:
+        module.main()
+    output = capsys.readouterr().out
+    assert len(fake.calls) == 3
+    assert "attempted=3" in output
+    assert f"sent={0 if outage else 3}" in output
+    assert f"failed_transient={3 if outage else 0}" in output
+    assert "::warning::Historical email failures terminal=1" in output
+    assert '"oldest_due_hours"' in output
+    assert user.email not in output and "Private body" not in output
+
+
+def test_drain_retires_digest_backlog_and_sends_urgent_first(delivery_db):
+    db, user, fake, _ = delivery_db
+    stale_ids = [
+        enqueue(
+            db, user, "digest", "stale", to=f"reader-{i}@example.test", now=NOW - timedelta(days=i)
+        ).id
+        for i in range(1, 11)
+    ]
+    earlier = enqueue(db, user, "digest", "earlier").id
+    metrics = outbox.DeliveryMetrics()
+    latest = outbox.enqueue(
+        db,
+        to=user.email,
+        kind="digest",
+        identity="latest",
+        payload={"to": [user.email], "subject": "current digest", "text": "private"},
+        receipts=[{}],
+        user_id=user.id,
+        now=NOW,
+        metrics=metrics,
+    )
+    assert metrics.superseded == 1
+    urgent = enqueue(db, user, "closing_soon", "urgent", now=NOW + timedelta(minutes=1))
+    db.commit()
+
+    counts = outbox.drain(db, now=NOW + timedelta(minutes=2))
+    assert counts["sent"] == counts["attempted"] == 2
+    assert counts["expired"] == 10
+    assert [payload["subject"] for _, payload in fake.calls] == ["closing_soon", "current digest"]
+    retired = [db.get(models.EmailOutbox, id_) for id_ in stale_ids]
+    assert all(
+        item.status == "suppressed" and item.delivery_status == "expired" for item in retired
+    )
+    assert all(item.payload["text"] == "Private body" for item in retired)
+    assert db.get(models.EmailOutbox, earlier).delivery_status == "superseded"
+    assert latest.status == urgent.status == "sent"
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(models.Notification)
+            .where(
+                models.Notification.status == "deferred",
+                models.Notification.outbox_id.in_([earlier, *stale_ids]),
+            )
+        )
+        == 11
+    )
+
+
+def test_expiry_preserves_transactional_and_uncertain_rows(delivery_db):
+    db, user, fake, _ = delivery_db
+    old = NOW - timedelta(days=30)
+    transactional = enqueue(db, user, "unknown_transactional", "old", now=old)
+    uncertain = enqueue(db, user, "digest", "uncertain", now=old)
+    uncertain.uncertain_since = NOW - timedelta(hours=1)
+    uncertain.next_attempt_at = NOW + timedelta(minutes=5)
+    uncertain.attempts = 1
+    fresh = enqueue(db, user, "digest", "fresh")
+    db.commit()
+    assert outbox.classify(db, now=NOW) == {
+        "unknown_transactional": {"eligible_now": 1},
+        "digest": {"uncertain": 1, "eligible_now": 1},
+    }
+    assert outbox.expire_queued(db, now=NOW) == {"expired": 0, "superseded": 0}
+    db.commit()
+    assert outbox.drain(db, now=NOW)["sent"] == 2
+    assert uncertain.status == "queued" and uncertain.uncertain_since is not None
+    assert transactional.status == fresh.status == "sent"
+    assert len(fake.calls) == 2
+
+
+def test_attempt_rechecks_digest_day_at_pickup(delivery_db):
+    db, user, fake, _ = delivery_db
+    item = enqueue(db, user, "digest", "before-midnight", now=NOW - timedelta(hours=13))
+    db.commit()
+    metrics = outbox.DeliveryMetrics()
+    assert not outbox.attempt_delivery(db, item.id, now=NOW, metrics=metrics)
+    assert item.delivery_status == "expired"
+    assert metrics.expired == 1 and metrics.attempted == 0 and not fake.calls
+
+
+def test_founder_classify_is_read_only_and_expire_applies_policy(delivery_db, monkeypatch, capsys):
+    db, user, fake, _ = delivery_db
+    stale = enqueue(db, user, "closing_soon", "stale", now=NOW - timedelta(days=2))
+    older = enqueue(db, user, "weekly_report", "older", now=NOW - timedelta(days=6))
+    newer = enqueue(db, user, "weekly_report", "newer", to="another@example.test")
+    # Simulate a weekly backlog written before enqueue-time supersession.
+    older.recipient = newer.recipient
+    db.commit()
+    monkeypatch.setattr(delivery_health, "make_engine", db.get_bind)
+    monkeypatch.setattr(outbox, "utcnow", lambda: NOW)
+    monkeypatch.setattr("sys.argv", ["delivery_health", "classify"])
+    delivery_health.main()
+    assert json.loads(capsys.readouterr().out) == {
+        "closing_soon": {"would_expire": 1},
+        "weekly_report": {"would_supersede": 1, "eligible_now": 1},
+    }
+    db.expire_all()
+    assert stale.status == older.status == "queued"
+    monkeypatch.setattr("sys.argv", ["delivery_health", "expire", "--apply"])
+    delivery_health.main()
+    assert json.loads(capsys.readouterr().out) == {"expired": 1, "superseded": 1}
+    db.expire_all()
+    assert stale.delivery_status == "expired" and older.delivery_status == "superseded"
+    assert newer.status == "queued" and not fake.calls
+
+
+def test_alerts_leave_last_three_attempts_for_urgent_and_transactional(delivery_db):
+    db, user, fake, _ = delivery_db
+    db.add(models.EmailBudgetDay(day=NOW.date(), used=81))
+    db.commit()
+    assert send(db, user, kind="instant_alert")
+    assert not send(db, user, kind="saved_search_alert")
+    assert send(db, user, kind="closing_soon")
+    assert send(db, user, kind="billing_reconciliation")
+    assert send(db, user, kind="account_deleted")
+    assert not send(db, user, kind="closing_soon", identity="full")
+    assert len(fake.calls) == 4 and sent_today(db, NOW) == 85
 
 
 @pytest.mark.parametrize(
@@ -147,18 +337,21 @@ def test_worker_crash_after_acceptance_recovers_expired_lease(delivery_db, monke
     assert_one_sent(db, fake)
 
 
-def test_budget_exhaustion_defers_without_losing_intents(delivery_db):
+def test_budget_exhaustion_defers_fresh_alert_intents(delivery_db):
     db, user, fake, settings = delivery_db
     settings.email_daily_budget = 3
     settings.email_digest_reserve = 1
-    for i in range(4):
+    for i in range(2):
         send(db, user, identity=i)
+    for i in range(2):
+        send(db, user, kind="instant_alert", identity=i)
     assert len(fake.accepted) == 2
     assert outbox.status_counts(db) == {"queued": 2, "sent": 2}
     assert sent_today(db, NOW) == 2
     send(db, user, identity="reserve", kind="closing_soon")
     assert len(fake.accepted) == 3
     assert sent_today(db, NOW) == 3
+    settings.email_alert_reserve = 0
     ids = list(
         db.scalars(select(models.EmailOutbox.id).where(models.EmailOutbox.status == "queued"))
     )
@@ -410,8 +603,10 @@ def test_next_run_automatically_drains_transient_failures(delivery_db):
     db, user, fake, _ = delivery_db
     fake.failures = [503]
     assert not send(db, user)
-    assert outbox.drain(db, now=NOW + timedelta(minutes=3)) == {"sent": 1}
-    assert outbox.drain(db, now=NOW + timedelta(minutes=4)) == {"sent": 1}
+    metrics = outbox.drain(db, now=NOW + timedelta(minutes=3))
+    assert metrics["attempted"] == metrics["sent"] == 1
+    metrics = outbox.drain(db, now=NOW + timedelta(minutes=4))
+    assert metrics["attempted"] == metrics["sent"] == 0
     assert len(fake.calls) == 2
     assert_one_sent(db, fake)
 
@@ -550,7 +745,8 @@ def test_opt_out_before_retry_prevents_future_http(delivery_db):
     assert not send(db, user)
     user.notification_prefs = {"daily_digest": False}
     db.commit()
-    assert outbox.drain(db, now=NOW + timedelta(minutes=3)) == {"suppressed": 1}
+    assert outbox.drain(db, now=NOW + timedelta(minutes=3))["attempted"] == 0
+    assert outbox.status_counts(db) == {"suppressed": 1}
     assert len(fake.calls) == 1 and len(fake.accepted) == 0
     assert (
         db.scalar(

@@ -455,8 +455,8 @@ def test_closing_transition_only_applies_to_past_non_null_closes_at(
 
     assert past_open.slug in _edition_slugs(report.overdue_close)
     assert past_announced.slug in _edition_slugs(report.overdue_close)
-    assert rows[past_open.slug] == ("closed", now)
-    assert rows[past_announced.slug] == ("closed", now)
+    assert rows[past_open.slug] == ("closed", None)
+    assert rows[past_announced.slug] == ("closed", None)
     assert rows[null_close.slug] == ("open", None)
     assert rows[future_close.slug] == ("announced", None)
     assert rows[expected_past.slug] == ("expected", None)

@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
+from time import monotonic
 
 from sqlalchemy import case, func, or_, select, union_all
 from sqlalchemy.orm import Session, aliased, joinedload, load_only
@@ -1128,7 +1129,45 @@ def _digest_readers(session: Session, now: datetime) -> list[models.User]:
     )
 
 
-def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict:
+def _mark_digest_budget_deferral(session: Session, user_id, now: datetime) -> None:
+    # The recipient lock serializes insertions. These rows have no sent_at or
+    # outbox_id, so only the digest fairness ledger sees them as delivery data.
+    start = utc_midnight(now)
+    marker = session.scalar(
+        select(models.Notification.id)
+        .where(
+            models.Notification.user_id == user_id,
+            models.Notification.type == "digest",
+            models.Notification.channel == "email",
+            models.Notification.status == "deferred",
+            models.Notification.outbox_id.is_(None),
+            models.Notification.meta["marker"].astext == "true",
+            models.Notification.meta["deferred_at"].astext >= start.isoformat(),
+            models.Notification.meta["deferred_at"].astext
+            < (start + timedelta(days=1)).isoformat(),
+        )
+        .limit(1)
+    )
+    if marker is None:
+        session.add(
+            models.Notification(
+                user_id=user_id,
+                type="digest",
+                channel="email",
+                status="deferred",
+                meta={"reason": "budget", "deferred_at": now.isoformat(), "marker": True},
+            )
+        )
+
+
+def send_daily_digests(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    metrics: email_outbox.DeliveryMetrics | None = None,
+    deadline: float | None = None,
+) -> dict:
+    metrics = metrics if metrics is not None else email_outbox.DeliveryMetrics()
     delivery_now = now
     now = _utc(now or datetime.now(timezone.utc))
     budget = EmailBudget.for_step(session, now)
@@ -1136,21 +1175,31 @@ def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict
     result = {"sent": 0, "failed": 0, "skipped_capped": 0, "skipped_empty": 0, "skipped_budget": 0}
     picks = _HackathonPicks(session, now)
 
-    for user in _digest_readers(session, now):
+    readers = [user.id for user in _digest_readers(session, now)]
+    budget_exhausted = False
+    for index, user_id in enumerate(readers):
+        if deadline is not None and monotonic() >= deadline:
+            metrics.stopped_early = 1
+            metrics.remaining = len(readers) - index
+            break
+        metrics.recipients_processed += 1
         try:
             # Sender-only advisory lock also serializes company/search selection;
             # ordinary authenticated requests retain their concurrent key-share lock.
-            locked_user = lock_recipient(session, user.id)
-            if locked_user is None:
+            user = lock_recipient(session, user_id)
+            if user is None:
                 continue
-            user = locked_user
             collect_programme_watch_changes(session, user, now)
             if not wants(user, "daily_digest"):
-                session.commit()
                 continue
             if _already_sent_today(session, user.id, "digest", now):
                 result["skipped_capped"] += 1
-                session.commit()
+                continue
+            if budget_exhausted or not budget.can_send("digest"):
+                _mark_digest_budget_deferral(session, user.id, now)
+                budget.deferred += 1
+                metrics.deferred_budget += 1
+                result["skipped_budget"] += 1
                 continue
 
             draft = compose_daily_digest(
@@ -1162,7 +1211,6 @@ def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict
             )
             if draft.empty:
                 result["skipped_empty"] += 1
-                session.commit()
                 continue
 
             meta = {
@@ -1177,6 +1225,8 @@ def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict
                     else {}
                 ),
             }
+            attempted_before = metrics.attempted
+            deferred_before = metrics.deferred_budget
             sent = email_outbox.send(
                 session,
                 send_email,
@@ -1195,18 +1245,21 @@ def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict
                     ]
                 },
                 now=delivery_now,
+                metrics=metrics,
             )
+            budget.sent += metrics.attempted - attempted_before
             if sent:
-                budget.record_sent()
                 result["sent"] += 1
-            elif not budget.can_send("digest"):
+            elif metrics.deferred_budget > deferred_before:
+                # A parallel worker can exhaust the shared budget mid-selection.
+                budget_exhausted = True
                 budget.deferred += 1
                 result["skipped_budget"] += 1
             else:
                 result["failed"] += 1
         except Exception:
             session.rollback()
-            logger.warning("email selector failure_count=1")
+            metrics.selector_errors += 1
             result["failed"] += 1
             continue
         finally:
@@ -1217,7 +1270,11 @@ def send_daily_digests(session: Session, *, now: datetime | None = None) -> dict
 
 
 def send_company_alerts(
-    session: Session, *, now: datetime | None = None, instant_only: bool = False
+    session: Session,
+    *,
+    now: datetime | None = None,
+    instant_only: bool = False,
+    metrics: email_outbox.DeliveryMetrics | None = None,
 ) -> dict:
     delivery_now = now
     now = now or datetime.now(timezone.utc)
@@ -1240,6 +1297,8 @@ def send_company_alerts(
         )
     ).all()
     for user in users:
+        if metrics is not None:
+            metrics.recipients_processed += 1
         user_id = user.id
         try:
             user = lock_recipient(session, user_id)
@@ -1298,6 +1357,8 @@ def send_company_alerts(
             candidates = [opportunity for _, opportunity, _ in rows]
             # Company and instant share this sender: at most two identity
             # queries per reader per run, never a query per listing.
+            # Accepted receipts and outstanding intents reserve roles. Expired
+            # receipts release them, so an eligible listing can be selected again.
             sent_index = (
                 load_sent_alert_index(
                     session,
@@ -1344,13 +1405,15 @@ def send_company_alerts(
                     for o in selected
                 ],
                 now=delivery_now,
+                metrics=metrics,
             )
             if sent:
                 budget.record_sent()
             result["sent" if sent else "failed"] += 1
         except Exception:
             session.rollback()
-            logger.warning("email selector failure_count=1")
+            if metrics is not None:
+                metrics.selector_errors += 1
             result["failed"] += 1
         finally:
             session.commit()
@@ -1358,21 +1421,32 @@ def send_company_alerts(
     return result
 
 
-def send_instant_alerts(session: Session, *, now: datetime | None = None) -> dict:
-    return send_company_alerts(session, now=now, instant_only=True)
+def send_instant_alerts(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    metrics: email_outbox.DeliveryMetrics | None = None,
+) -> dict:
+    return send_company_alerts(session, now=now, instant_only=True, metrics=metrics)
 
 
 def send_closing_soon_alerts(
-    session: Session, *, now: datetime | None = None, within_days: int = 3
+    session: Session,
+    *,
+    now: datetime | None = None,
+    within_days: int = 3,
+    metrics: email_outbox.DeliveryMetrics | None = None,
 ) -> dict:
+    metrics = metrics if metrics is not None else email_outbox.DeliveryMetrics()
     delivery_now = now
     now = now or datetime.now(timezone.utc)
     budget = EmailBudget.for_step(session, now)
     cutoff = now + timedelta(days=within_days)
-    result = {"users_notified": 0, "opportunities": 0, "failed": 0}
+    result = {"users_notified": 0, "opportunities": 0, "failed": 0, "deferred": 0}
     breaker = load_closure_notice_breaker(session, now)
 
     for user in session.scalars(select(models.User).where(*recipient_filters())).all():
+        metrics.recipients_processed += 1
         try:
             user = lock_recipient(session, user.id)
             if user is None:
@@ -1462,6 +1536,7 @@ def send_closing_soon_alerts(
                 receipts = [
                     {"type": "saved_listing_notice", "meta": {"notification_ids": pending_ids}}
                 ]
+            deferred_before = metrics.deferred_budget
             sent = email_outbox.send(
                 session,
                 send_email,
@@ -1476,16 +1551,20 @@ def send_closing_soon_alerts(
                 receipts=receipts,
                 effects={"emailed_notification_ids": pending_ids},
                 now=delivery_now,
+                metrics=metrics,
             )
             if sent:
                 budget.record_sent()
                 result["users_notified"] += 1
                 result["opportunities"] += len(opportunities) + len(pending)
+            elif metrics.deferred_budget > deferred_before:
+                budget.deferred += 1
+                result["deferred"] += 1
             else:
                 result["failed"] += 1
         except Exception:
             session.rollback()
-            logger.warning("email selector failure_count=1")
+            metrics.selector_errors += 1
             result["failed"] += 1
             continue
         finally:

@@ -252,7 +252,7 @@ def _cohort_intro(
             ),
         )
     except Exception:
-        logger.warning("weekly report intro generation failed; using template only", exc_info=True)
+        logger.warning("weekly_report_intro_errors=1")
         return None
 
     intro = " ".join(result.text.split()).strip()
@@ -260,7 +260,12 @@ def _cohort_intro(
     return cache[cohort]
 
 
-def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dict[str, int]:
+def send_weekly_reports(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    metrics: email_outbox.DeliveryMetrics | None = None,
+) -> dict[str, int]:
     """Build and send at most one report per eligible user per ISO week."""
     delivery_now = now
     current = _as_utc(now or datetime.now(timezone.utc))
@@ -295,6 +300,8 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
     intro_cache: dict[str, str | None] = {}
 
     for user in recipients:
+        if metrics is not None:
+            metrics.recipients_processed += 1
         try:
             user = lock_recipient(session, user.id)
             if user is None:
@@ -340,13 +347,15 @@ def send_weekly_reports(session: Session, *, now: datetime | None = None) -> dic
                     }
                 ],
                 now=delivery_now,
+                metrics=metrics,
             )
             if sent:
                 budget.record_sent()
             result["sent" if sent else "failed"] += 1
         except Exception:
             session.rollback()
-            logger.warning("email selector failure_count=1")
+            if metrics is not None:
+                metrics.selector_errors += 1
             result["failed"] += 1
             continue
         finally:

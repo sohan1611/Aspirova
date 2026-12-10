@@ -670,8 +670,8 @@ def test_read_and_retention_support_code_less_api_confirmation(db_session, sourc
     assert last_verified(row) == expected
 
 
-def test_liveness_prioritizes_visible_partial_sources_by_stale_deadline(db_session):
-    from pipeline.liveness import _select_freshness_candidates
+def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_session):
+    from pipeline.liveness import RATE_LIMIT_DEFERRED_AT, _select_freshness_candidates
 
     def candidate(source, age, checked_hours=None, **kwargs):
         meta = (
@@ -685,16 +685,16 @@ def test_liveness_prioritizes_visible_partial_sources_by_stale_deadline(db_sessi
 
     old_inventory = candidate("greenhouse", 300)
     far_from_stale = candidate("workday", 100)
-    # The open filter compares deadlines with the database clock, not NOW, so the
-    # deadline must stay in the future on the real clock too.
     near_stale = candidate(
         "workday",
         150,
-        deadline=max(NOW, datetime.now(timezone.utc)) + timedelta(days=1),
+        deadline=NOW + timedelta(days=1),
+        deadline_confidence="explicit",
     )
     rolling_overdue = candidate("remoteok", 728)
     workday_overdue = candidate("workday", 196)
     retry = candidate("workday", 210, checked_hours=26)
+    retry.meta = {**retry.meta, RATE_LIMIT_DEFERRED_AT: (NOW - timedelta(hours=1)).isoformat()}
     cooling_down = candidate("workday", 240, checked_hours=4)
     hidden = candidate("workday", 220, is_hidden=True)
     db_session.add_all(
@@ -712,11 +712,15 @@ def test_liveness_prioritizes_visible_partial_sources_by_stale_deadline(db_sessi
     db_session.flush()
     queue = _select_freshness_candidates(db_session, now=NOW, limit=4)
     assert [item.id for item in queue] == [
-        workday_overdue.id,
-        rolling_overdue.id,
         near_stale.id,
         retry.id,
+        rolling_overdue.id,
+        old_inventory.id,
     ]
+    omitted = {}
+    queue = _select_freshness_candidates(db_session, now=NOW, limit=2, oldest_unselected=omitted)
+    assert [item.id for item in queue] == [near_stale.id, rolling_overdue.id]
+    assert omitted["greenhouse"] == NOW - timedelta(hours=156)
 
 
 def test_stale_destination_diagnostic_reports_only_opt_in_counts(db_session, capsys):

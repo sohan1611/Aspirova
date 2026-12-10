@@ -2,6 +2,7 @@
 
 import re
 import socket
+from contextlib import AbstractContextManager
 from html import unescape
 from datetime import datetime, timezone
 from ipaddress import ip_address
@@ -51,6 +52,14 @@ class CheckBudgetExceeded(Exception):
     """The check could not start a request within its time budget."""
 
 
+class RateLimitDeferred(Exception):
+    """The destination is cooling down or its rate-limit circuit is open."""
+
+
+class ForbiddenHostSkipped(Exception):
+    """The destination has returned a burst of 403 responses in this run."""
+
+
 def public_dns(host: str, port: int) -> bool:
     """Reject private DNS answers too; never send a request to a known internal host."""
     try:
@@ -95,6 +104,7 @@ def inspect_destination(
     resolve: Callable[[str, int], bool] = public_dns,
     request_url: str | None = None,
     request: Callable[[str], httpx.Response | None] | None = None,
+    stream: Callable[[str], AbstractContextManager[httpx.Response]] | None = None,
     allowed_board: tuple[str, str] | None = None,
     expected_title: str | None = None,
     valid_response: Callable[[httpx.Response], bool] | None = None,
@@ -157,7 +167,12 @@ def inspect_destination(
                 body = response.text[:MAX_BODY_BYTES]
             else:
                 # A streaming cap prevents giant/dripping parked pages occupying a worker.
-                with client.stream("GET", current, follow_redirects=False) as response:
+                stream_response = (
+                    stream(current)
+                    if stream is not None
+                    else client.stream("GET", current, follow_redirects=False)
+                )
+                with stream_response as response:
                     data = bytearray()
                     # A terminal status is enough even if its error body stalls.
                     if response.status_code not in {404, 410}:
@@ -321,6 +336,12 @@ def inspect_destination(
             return result
         except httpx.TimeoutException:
             result["failure_reason"] = "timeout"
+            return result
+        except RateLimitDeferred:
+            result["failure_reason"] = "deferred_rate_limited"
+            return result
+        except ForbiddenHostSkipped:
+            result["failure_reason"] = "skipped_403"
             return result
         except CheckBudgetExceeded:
             result["failure_reason"] = "lock_or_budget"

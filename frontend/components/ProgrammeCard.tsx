@@ -6,6 +6,7 @@ import { deadlineDate } from "@/lib/calendar";
 import { formatDateUtc } from "@/lib/date";
 import CompanyFavicon from "@/components/CompanyFavicon";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatProgrammeCategory, getProgrammeStatusDisplay, programmeClosingPrecision, programmePath } from "@/lib/programmes";
@@ -64,7 +65,7 @@ export default function ProgrammeCard({ programme }: { programme: ProgrammeCardD
       <div className="mt-auto pt-5">
         {open && officialUrl ? <div className="min-h-[5.75rem]">
           <DeadlineSwitch deadline={deadline} expired={detailsButton}>
-            <Button asChild className="min-h-11 w-full"><a href={officialUrl} target="_blank" rel="noopener noreferrer">Apply now<ExternalLink className="size-4" aria-hidden="true" /></a></Button>
+            <GatedExternalLink asButton href={officialUrl} className="min-h-11 w-full">Apply now<ExternalLink className="size-4" aria-hidden="true" /></GatedExternalLink>
             <HoverPrefetchLink href={path} className="mt-1 flex min-h-11 items-center justify-center text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Details<span className="sr-only"> for {programme.name}</span></HoverPrefetchLink>
           </DeadlineSwitch>
         </div> : detailsButton}

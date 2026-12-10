@@ -64,10 +64,20 @@ test("stale search retains cards with a time and Retry, while suppressing counts
   assert.doesNotMatch(html, /0 opportunities|Nothing matches/);
 });
 
+test("spelling suggestion changes only the search term and resets pagination", () => {
+  query = new URLSearchParams("q=gogle&location=Delhi&company=A&company=B&page=2");
+  settled = { status: "empty", data: { ...empty, suggestion: "google" }, loadedAt: 123, error: null, retrying: false };
+  const html = renderer().render();
+  assert.match(html, /No results for “gogle”. Did you mean/);
+  assert.match(html, /href="\/\?q=google&amp;location=Delhi&amp;company=A&amp;company=B"[^>]*>google<\/a>\?/);
+});
+
 test("failed refresh of a previous zero shows only failure, never the old empty copy", () => {
-  query = new URLSearchParams("q=data");
-  settled = { status: "failed", data: empty, loadedAt: 123, error: "503", retrying: false };
-  assert.doesNotMatch(renderer().render(), /Nothing matches|0 opportunities|Clear all filters/);
+  query = new URLSearchParams("q=gogle");
+  settled = { status: "failed", data: { ...empty, suggestion: "google" }, loadedAt: 123, error: "503", retrying: false };
+  const html = renderer().render();
+  assert.match(html, /Retry/);
+  assert.doesNotMatch(html, /Nothing matches|0 opportunities|Clear all filters|Did you mean/);
 });
 
 for (const failure of ["503", "network", "invalid JSON"]) {

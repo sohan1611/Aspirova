@@ -15,7 +15,8 @@ export const metadata: Metadata = {
 };
 
 export default async function CalendarPage() {
-  const query = parseCalendarParams(new URLSearchParams(), todayIST());
+  const now = new Date();
+  const query = parseCalendarParams(new URLSearchParams(), todayIST(now));
   const { data } = await withBuildFallback(
     () => fetchCalendar(query, undefined, 21600),
     result => result.items.length + result.rolling.length,
@@ -23,7 +24,7 @@ export default async function CalendarPage() {
   return (
     <main className="mx-auto w-full min-w-0 max-w-6xl px-4 py-6 sm:px-6 sm:py-10">
       <CalendarHeader />
-      <HiringCalendar initialQuery={query} initialData={data} />
+      <HiringCalendar initialQuery={query} initialData={data} initialNow={now.getTime()} />
     </main>
   );
 }

@@ -11,6 +11,7 @@ import OnboardingLauncher from "@/components/OnboardingLauncher";
 import ReferralCapture from "@/components/ReferralCapture";
 import { ThemeProvider } from "@/components/theme-provider";
 import DeferredToaster from "@/components/DeferredToaster";
+import { APPLY_GATE_SCRIPT } from "@/lib/applyGate";
 import { AUTH_PENDING_SCRIPT } from "@/lib/authPending";
 import { HOW_IT_WORKS_DISMISSED_SCRIPT } from "@/lib/howItWorks";
 import "./globals.css";
@@ -32,7 +33,10 @@ const sourceSerif = Source_Serif_4({
 });
 
 const SITE_URL = "https://www.aspirova.org";
-const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN;
+// The production Cloudflare zone injects its own beacon.
+const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_ZONE_WEB_ANALYTICS === "1"
+  ? undefined
+  : process.env.NEXT_PUBLIC_CF_BEACON_TOKEN;
 const TITLE = "Aspirova - Every opportunity. One place.";
 const DESCRIPTION =
   "Internships, jobs, hackathons and research programmes for students, gathered daily from company career pages and public sources. Always links to the original listing.";
@@ -70,6 +74,7 @@ export default function RootLayout({
       <head>
         {/* Decide likely auth state before first paint to avoid signed-out flashes. */}
         <script dangerouslySetInnerHTML={{ __html: AUTH_PENDING_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: APPLY_GATE_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: HOW_IT_WORKS_DISMISSED_SCRIPT }} />
       </head>
       <body className="min-h-full flex flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">

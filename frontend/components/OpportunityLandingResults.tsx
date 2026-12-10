@@ -142,6 +142,7 @@ export default function OpportunityLandingResults({
       >
         <FeedGrid
           emptyQuery={query.toString()}
+          suggestion={data.total === 0 ? data.suggestion : undefined}
           emptyFacets={facetsData?.facets}
           items={data.items}
           reserveRows={basePath === "/jobs" || basePath === "/internships"}

@@ -195,6 +195,44 @@ pending notice for a subsequent digest. A UTC range replaces a database-local
 DATE comparison for the company/digest daily cap. No live provider test, full
 pgvector suite, production migration, deployment or commit/push was performed.
 
+## 2026-12-10 recovery
+
+| Priority | Kinds | Freshness | Slots reserved for higher priorities |
+| --- | --- | --- | --- |
+| 0 | Transactional, including account deletion, billing, reports, waitlist and unrecognized kinds | No expiry | 0 |
+| 1 | `closing_soon`, including saved-listing safety and closure notices | 24 hours | 0 |
+| 2 | `instant_alert`, `saved_search_alert` | 72 hours | 3 |
+| 3 | `digest` | Current UTC day. A new digest supersedes older queued digests with zero attempts. | 10 |
+| 4 | `weekly_report` | 7 days. A new report supersedes older queued reports. | 10 |
+
+Workers retire stale or superseded queued intents before draining by priority
+and then creation time. They retain the payload and mark the intent suppressed
+with an expired or superseded delivery status. Digests retain deferred receipts
+for the next day's fairness ranking. Other retired receipts become expired.
+Uncertain sends retain their original retry window and provider key. Attempts
+still share 85 slots per UTC day on Resend Free. Historical failed and dead
+rows raise a queue-health warning. Workers exit 1 for an uncaught exception,
+three or more delivery attempts that all fail, or at least three selector
+errors affecting at least 10% of recipients processed in the current run.
+
+```sh
+uv run python -m scripts.delivery_health classify
+uv run python -m scripts.delivery_health expire --apply
+```
+
+Start with `classify` for a read-only count by kind and policy outcome.
+`eligible_now` counts due, usable intents, and `terminal` counts failed and
+dead rows. Future retries without uncertainty and completed deliveries stay
+out of the classification. Workers normally apply this policy automatically.
+
+To recover a specific expired intent, privately confirm the payload is still
+current and the original has no provider ID or uncertainty. In one
+transaction set its status to `queued`, `next_attempt_at` and `updated_at` to
+`now()`, and `delivery_status` and `last_error` to `NULL`. Also set
+`created_at` to `now()` to explicitly renew its freshness window. Otherwise the
+next drain will expire it again. Keep its key, payload, attempt history and
+receipts. The normal suppression and budget checks still apply.
+
 ## Draft PR description
 
 **Title:** Persist email delivery attempts and recover safely from provider outages

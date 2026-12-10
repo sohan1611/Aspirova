@@ -142,6 +142,7 @@ class Settings(BaseSettings):
     # Free-plan application cap; leave headroom for external Auth SMTP.
     email_daily_budget: int = Field(default=85, ge=0)
     email_digest_reserve: int = Field(default=10, ge=0)
+    email_alert_reserve: int = Field(default=3, ge=0)
     email_max_attempts: int = Field(default=6, ge=1)
     email_lease_seconds: int = Field(default=300, ge=60)
     resend_webhook_secret: str = ""

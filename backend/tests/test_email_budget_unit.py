@@ -21,7 +21,9 @@ def test_snapshot_queries_once_and_checks_are_local(monkeypatch):
     for _ in range(100):
         assert not budget.can_send("digest")
         assert budget.remaining() == 3
-    for kind in ("closing_soon", "saved_search_alert", "weekly_report"):
+    for kind in ("instant_alert", "saved_search_alert", "weekly_report"):
+        assert not budget.can_send(kind)
+    for kind in ("closing_soon", "waitlist", "billing_reconciliation"):
         assert budget.can_send(kind)
         budget.record_sent()
     assert not budget.can_send("instant_alert")
@@ -45,5 +47,7 @@ def test_utc_midnight_uses_utc_day():
 def test_budget_settings_are_env_driven(monkeypatch):
     monkeypatch.setenv("EMAIL_DAILY_BUDGET", "10")
     monkeypatch.setenv("EMAIL_DIGEST_RESERVE", "3")
+    monkeypatch.setenv("EMAIL_ALERT_RESERVE", "2")
     settings = Settings(_env_file=None)
     assert (settings.email_daily_budget, settings.email_digest_reserve) == (10, 3)
+    assert settings.email_alert_reserve == 2

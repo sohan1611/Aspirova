@@ -143,6 +143,7 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
         >
           <FeedGrid
             emptyQuery={query.toString()}
+            suggestion={data.total === 0 ? data.suggestion : undefined}
             items={data.items}
             reserveRows
             cols={request.cols}
