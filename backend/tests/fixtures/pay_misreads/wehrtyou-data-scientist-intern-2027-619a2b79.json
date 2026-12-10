@@ -1,0 +1,24 @@
+{
+  "slug": "wehrtyou-data-scientist-intern-2027-619a2b79",
+  "title": "Data Scientist Intern - 2027",
+  "category": "internship",
+  "country": "GB",
+  "fetched_on": "2026-12-10",
+  "api_url": "https://aspirova-api.onrender.com/opportunity/wehrtyou-data-scientist-intern-2027-619a2b79",
+  "note": "Arbeitnow London role lists a New York USD band first; the London GBP band is this listing's pay (stored as 5,800 USD/week before).",
+  "description_raw": "Hudson River Trading (HRT) is seeking highly motivated full-time students to join our Data Science Summer Internship Program. Data is a cornerstone of HRT's trading strategies, serving as the raw fuel that powers research, automated trading, and risk management. While Algorithm Developers focus on statistical modeling and Software Engineers focus on the systems that power our trading, HRT Data Scientists focus on extracting useful information from the vast volume of data available in the world. Data Scientists are responsible for normalizing and validating vendor data, extracting features from quantitative and textual data, applying rigorous quality checks, and investigating methodologies for providing the highest quality data for research and trading.\n\nWhat to Expect\n\n- A hands-on introduction to data, modeling, and engineering practices in the algorithmic trading industry\n- Independent data investigation projects in Python using open-source libraries such as pandas and polars\n- Opportunities to learn all about HRT's research and trading infrastructure, even in areas you may not be working in directly\n- Technical project work and mentorship, with the opportunity to gain a deeper understanding of global financial markets\n- Plenty of opportunities to connect with fellow interns, participate in team events, and explore the unique culture, food, and experiences that make each HRT office location and cities special\n\nQualifications\n\n- You are a full-time student pursuing a degree in a STEM field — a computer science background is not required\n- Programming experience with Python at the level of \"Python for Data Analysis\" by Wes McKinney\n- A curiosity for working with data and finding insights\n- Independent data projects, kaggle competitions, and such are a plus\n- Exceptional attention to detail\n- Strong communication skills\n\nWe offer a weekly base salary offer in addition to a competitive signing bonus, company-paid housing, meals, and other perks.\n\nNew York: Weekly base salary of 5,800 USD\nLondon: Weekly base salary of 4,350 GBP\n\nWe do not allow multiple applications. Please apply to the ONE role you are most interested in and we will consider you for all open positions when reviewing your application.\nCulture\n\nHudson River Trading (HRT) brings a scientific approach to trading financial products. We have built one of the world's most sophisticated computing environments for research and development. Our researchers are at the forefront of innovation in the world of algorithmic trading.\n\nAt HRT we welcome a variety of expertise: mathematics and computer science, physics and engineering, media and tech. We're a community of self-starters who are motivated by the excitement of being at the cutting edge of automation in every part of our organization—from trading, to business operations, to recruiting and beyond. We value openness and transparency, and celebrate great ideas from HRT veterans and new hires alike. At HRT we're friends and colleagues – whether we are sharing a meal, playing the latest board game, or writing elegant code. We embrace a culture of togetherness that extends far beyond the walls of our office.\n\nFeel like you belong at HRT? Our goal is to find the best people and bring them together to do great work in a place where everyone is valued. HRT is proud of our diverse staff; we have offices all over the globe and benefit from our varied and unique perspectives. HRT is an equal opportunity employer; so whoever you are we'd love to get to know you.\n\nPlease be advised: Use of AI tools by an applicant during interviews or assessments is strictly prohibited, unless otherwise instructed or agreed upon. We employ various methods to evaluate the authenticity of candidate responses. If we determine that AI assistance was used by an applicant during an interview or an assessment, we reserve the right to immediately end the interview or assessment, disqualify the applicant's candidacy and/or rescind any job offers extended.\n\nYou can review our Global Applicant Privacy Notice, which explains how we process applicant information.\n\nFind more English Speaking Jobs in United Kingdom on Arbeitnow",
+  "previous_compensation": {
+    "max": 5800.0,
+    "min": 5800.0,
+    "period": "week",
+    "source": "text",
+    "currency": "USD"
+  },
+  "expected_compensation": {
+    "min": 4350.0,
+    "max": 4350.0,
+    "currency": "GBP",
+    "period": "week",
+    "source": "text"
+  }
+}
