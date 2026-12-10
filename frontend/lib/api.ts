@@ -343,13 +343,14 @@ export async function getFacets(
     category?: FeedParams["category"] | string | string[];
     source?: "opportunities" | "programmes";
   } = {},
+  revalidateSeconds = 3600,
 ): Promise<ListingSnapshot<Facets>> {
   const search = new URLSearchParams();
   if (params.kind) search.set("kind", params.kind);
   appendStringParams(search, "category", params.category);
   if (params.source) search.set("source", params.source);
   const query = search.toString();
-  return fetchListing<Facets>(`${API_URL}/facets${query ? "?" + query : ""}`, 3600, "object");
+  return fetchListing<Facets>(`${API_URL}/facets${query ? "?" + query : ""}`, revalidateSeconds, "object");
 }
 export async function searchOpportunities(
   q: string,

@@ -22,7 +22,7 @@ function reportOnlyPolicy(): string {
   const scripts = [checkout, "https://static.cloudflareinsights.com"];
   const connections = [api, supabase, razorpayApi, "https://cloudflareinsights.com"];
   const images = [
-    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com",
+    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com", "https://*.gstatic.com",
     "https://lh3.googleusercontent.com", "https://avatars.githubusercontent.com",
   ];
 

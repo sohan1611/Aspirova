@@ -11,6 +11,7 @@ import {
   opportunityCountLabel,
 } from "@/lib/competitionsQuery";
 import { withBuildFallback } from "@/lib/buildFallback";
+import { feedCardData } from "@/lib/opportunityCardData";
 import type { FeedResultData } from "@/lib/feedQuery";
 
 const DESCRIPTION =
@@ -69,7 +70,8 @@ function DefaultCompetitions({ data }: { data: FeedResultData | null }) {
 
 export default async function CompetitionsPage() {
   const request = defaultCompetitionsRequest();
-  const { data } = await withBuildFallback(() => loadCompetitions(request, PAGE_REVALIDATE), result => result.items.length);
+  const { data: fullData } = await withBuildFallback(() => loadCompetitions(request, PAGE_REVALIDATE), result => result.items.length);
+  const data = feedCardData(fullData);
 
   return (
     <main className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 sm:py-10 lg:px-10 xl:px-12">

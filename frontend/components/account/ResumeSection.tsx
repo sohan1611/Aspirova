@@ -3,7 +3,7 @@
 import { ExternalLink, FileText, Loader2, Lock, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
 import Link from "next/link";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { ConfirmDialog, SectionHeader, SettingsCard } from "@/components/account/primitives";
 import ScoreRing from "@/components/ScoreRing";
 import { Button } from "@/components/ui/button";

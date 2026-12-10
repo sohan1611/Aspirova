@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
-import AuthWidget from "@/components/AuthWidget";
+import LazyAuthWidget from "@/components/LazyAuthWidget";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSessionState } from "@/lib/useSession";
@@ -40,12 +40,15 @@ export default function GatedExternalLink({
 
   const openPendingGate = useEffectEvent(openGate);
   useEffect(() => {
-    if (!href) return;
+    const anchor = anchorRef.current;
+    if (!href || !anchor) return;
+    anchor.dataset.applyGateReady = "";
     window.__aspirovaApplyGateReady = true;
     if (window.__aspirovaPendingApply === gateId) {
       delete window.__aspirovaPendingApply;
       queueMicrotask(() => openPendingGate());
     }
+    return () => { delete anchor.dataset.applyGateReady; };
   }, [gateId, href]);
 
   function handleClick(event: MouseEvent<HTMLAnchorElement>) {
@@ -111,8 +114,8 @@ export default function GatedExternalLink({
               </Button>
             ) : (
               <div className="min-h-0 overflow-y-auto">
-                <AuthWidget />
-                {signInExtra}
+                {open && <LazyAuthWidget />}
+                {open && signInExtra}
               </div>
             ))}
           </DialogContent>

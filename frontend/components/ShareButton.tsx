@@ -2,7 +2,7 @@
 
 import { MessageCircle, Share2 } from "lucide-react";
 import { useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { getReferralMe } from "@/lib/api";
 import { useHydrated } from "@/lib/useHydrated";

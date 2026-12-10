@@ -35,3 +35,5 @@ export function markOnboardingComplete(): void {
 export function getServerOnboardingState(): boolean {
   return false;
 }
+
+export const OPEN_ONBOARDING_EVENT = "aspirova:open-onboarding";

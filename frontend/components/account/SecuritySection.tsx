@@ -5,7 +5,7 @@ import { Download, KeyRound, Loader2, LockKeyhole, LogOut, Mail, MonitorSmartpho
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PasswordInput } from "@/components/PasswordInput";
 import AuthWidget, { GitHubIcon, GoogleIcon } from "@/components/AuthWidget";
 import { ConfirmDialog, SectionHeader, SettingsCard, SettingsRow, StatusPill } from "@/components/account/primitives";

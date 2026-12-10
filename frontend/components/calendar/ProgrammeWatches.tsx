@@ -3,10 +3,10 @@
 import { Bell, BellRing, ChevronDown } from "lucide-react";
 import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { loadedList, failedList, type ListState } from "@/lib/listState";
 import { ListingFailure } from "@/components/ListingFeedback";
-import AuthWidget from "@/components/AuthWidget";
+import AuthWidget from "@/components/LazyAuthWidget";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { addProgrammeWatch, getProgrammeWatches, removeProgrammeWatch, WATCH_UPDATES_COPY } from "@/lib/programmeWatches";

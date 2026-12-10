@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { getCountry } from "@/lib/countries";
 import { requestOnboarding, useFieldProfile } from "@/lib/fieldProfile";
 import { useSkillNames } from "@/lib/personalizationSkills";
-import { buildFeedTerms } from "@/lib/taxonomy";
 import { cn } from "@/lib/utils";
 
 const COUNTRY_STORAGE_KEY = "aspirova.country";
@@ -48,17 +47,18 @@ export default function ForYouControl() {
     () => null,
   );
   const countryCode = storedCountryCode && getCountry(storedCountryCode) ? storedCountryCode : null;
-  const terms = buildFeedTerms(profile, skillNames);
   const isForYou =
     (searchParams.get("view") === "foryou" || Boolean(searchParams.get("skills")?.trim())) &&
     !searchParams.get("q");
 
-  function activateForYou() {
+  async function activateForYou() {
     if (profile.interests.length === 0 && skillNames.length === 0) {
       requestOnboarding();
       return;
     }
 
+    const { buildFeedTerms } = await import("@/lib/taxonomy");
+    const terms = buildFeedTerms(profile, skillNames);
     const params = new URLSearchParams(searchParams.toString());
     params.delete("q");
     params.set("view", "foryou");

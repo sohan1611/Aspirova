@@ -1,9 +1,9 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useId, useState } from "react";
-import { toast } from "sonner";
-import AuthWidget from "@/components/AuthWidget";
+import { toast } from "@/lib/toast";
+import AuthWidget from "@/components/LazyAuthWidget";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -26,6 +26,7 @@ function EmailMatchesButtonContent({
   params: SavedSearchParams;
   disabled?: boolean;
 }) {
+  const router = useRouter();
   const session = useSession();
   const accessToken = session?.access_token;
   const searchParams = useSearchParams();
@@ -62,7 +63,7 @@ function EmailMatchesButtonContent({
       if (editing) {
         await updateSavedSearch(accessToken, Number(editSearch), { params });
         toast.success("Saved search updated", {
-          action: { label: "Saved searches", onClick: () => { window.location.href = "/account?section=saved"; } },
+          action: { label: "Saved searches", onClick: () => router.push("/account?section=saved") },
         });
       } else {
         await createSavedSearch(accessToken, {
@@ -71,7 +72,7 @@ function EmailMatchesButtonContent({
           alerts_enabled: alertsEnabled,
         });
         toast.success(alertsEnabled ? "We'll email you new matches" : "Search saved", {
-          action: { label: "Settings", onClick: () => { window.location.href = "/account?section=saved"; } },
+          action: { label: "Settings", onClick: () => router.push("/account?section=saved") },
         });
       }
       setOpen(false);

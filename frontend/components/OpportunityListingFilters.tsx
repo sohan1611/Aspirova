@@ -1,35 +1,22 @@
 "use client";
-import EligibilityFilters from "@/components/EligibilityFilters";
+import dynamic from "next/dynamic";
 import { ELIGIBILITY_FILTER_KEYS } from "@/lib/eligibility";
 
-import { ArrowUpDown, GraduationCap, Loader2 } from "lucide-react";
+import { ArrowUpDown, GraduationCap } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import RoleSignalFilters from "@/components/RoleSignalFilters";
-import { ROLE_FILTER_KEYS, ROLE_OPTIONS, roleFilterLabel } from "@/lib/roleSignalQuery";
+import { useEffect, useState } from "react";
+import { ROLE_FILTER_KEYS, ROLE_OPTIONS } from "@/lib/roleSignalQuery";
 import ListingSearchInput from "@/components/ListingSearchInput";
 import {
   activeSingleValue,
   activeValues,
-  countedStatusLabel,
   CountedAdvancedFilterShell,
-  optionLabel,
-  setRepeatedParam,
   type CountedFacetsStatus,
   type SearchParamReader,
 } from "@/components/CountedAdvancedFilterShell";
-import {
-  ActiveFilterChips,
-  CountedMultiSelectGroup,
-  CountedSingleSelectGroup,
-  FilterPanelSection,
-  type ActiveFilterChip,
-} from "@/components/CountedFilterControls";
 import { useFeedNavigation } from "@/components/FeedNavigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -37,14 +24,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { getFacets, type FeedParams } from "@/lib/api";
 import {
   applyOpportunityListingLocation,
-  clearOpportunityListingFilters,
   defaultOpportunityListingLocationOptions,
   getOpportunityListingLocation,
-  loadOpportunityListingControlCounts,
   opportunityListingHref,
   OPPORTUNITY_EXPERIENCE_OPTIONS,
   type OpportunityListingCountedFilters,
@@ -55,6 +39,10 @@ import {
 import type { Facets } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { parseSortParams, writeSortParams, type UiSort } from "@/lib/sortParams";
+
+const OpportunityListingAdvancedPanel = dynamic(() => import("./OpportunityListingAdvancedPanel"), {
+  loading: () => <p role="status" className="p-4 text-sm text-muted-foreground">Loading filters...</p>,
+});
 
 export type OpportunityListingFacetsStatus = CountedFacetsStatus;
 
@@ -117,7 +105,7 @@ function loadOpportunityListingFacetsOnce(
 
   const promise = Promise.all([
     getFacets(getFacetRequest(baseQuery)),
-    loadOpportunityListingControlCounts(baseQuery),
+    import("@/lib/opportunityListingCounts").then(({ loadOpportunityListingControlCounts }) => loadOpportunityListingControlCounts(baseQuery)),
   ]).then(([facets, counts]) => {
     const data = { facets, ...counts };
     listingFacetsCache.set(key, data);
@@ -174,23 +162,14 @@ export function useOpportunityListingFacets(
   return { data: cached ?? data, facetsStatus: cached ? "loaded" : facetsStatus };
 }
 
-function sourceOptions(data: OpportunityListingFacetsData | null) {
+export function opportunitySourceOptions(data: OpportunityListingFacetsData | null) {
   if (data?.sourceOptions.length) return data.sourceOptions;
   return SOURCE_FILTER_OPTIONS.map((option) => ({ ...option, count: undefined }));
 }
 
-function experienceOptions(data: OpportunityListingFacetsData | null) {
+export function opportunityExperienceOptions(data: OpportunityListingFacetsData | null) {
   if (data?.experienceOptions.length) return data.experienceOptions;
   return OPPORTUNITY_EXPERIENCE_OPTIONS.map((option) => ({ ...option, count: undefined }));
-}
-
-function companyOptions(data: OpportunityListingFacetsData | null) {
-  if (data?.facets.company_counts?.length) return data.facets.company_counts;
-  return (data?.facets.companies ?? []).map((company) => ({
-    value: company,
-    label: company,
-    count: undefined,
-  }));
 }
 
 export function getOpportunityListingAdvancedFilterCount(
@@ -202,162 +181,6 @@ export function getOpportunityListingAdvancedFilterCount(
     (activeSingleValue(searchParams, "experience") ? 1 : 0) +
     ELIGIBILITY_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length +
     ROLE_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length
-  );
-}
-
-function OpportunityListingAdvancedPanel({
-  basePath,
-  data,
-  facetsStatus,
-  isPending,
-  idPrefix,
-  onClose,
-}: {
-  basePath: OpportunityListingPath;
-  data: OpportunityListingFacetsData | null;
-  facetsStatus: OpportunityListingFacetsStatus;
-  isPending: boolean;
-  idPrefix: string;
-  onClose?: () => void;
-}) {
-  const searchParams = useSearchParams();
-  const { navigate } = useFeedNavigation();
-  const [companySearch, setCompanySearch] = useState("");
-
-  function commit(params: URLSearchParams) {
-    params.delete("page");
-    navigate(opportunityListingHref(basePath, params));
-  }
-
-  function toggleCompany(value: string) {
-    const params = new URLSearchParams(searchParams.toString());
-    const values = activeValues(searchParams, "company");
-    const nextValues = values.includes(value)
-      ? values.filter((currentValue) => currentValue !== value)
-      : [...values, value];
-    setRepeatedParam(params, "company", nextValues);
-    commit(params);
-  }
-
-  function setSingleParam(key: string, value: string | null) {
-    const params = new URLSearchParams(searchParams.toString());
-    if (value) params.set(key, value);
-    else params.delete(key);
-    commit(params);
-  }
-
-  function clearAdvancedFilters() {
-    const params = new URLSearchParams(searchParams.toString());
-    for (const key of ["company", "source", "experience", ...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS] as const) {
-      params.delete(key);
-    }
-    commit(params);
-    onClose?.();
-  }
-
-  const companies = companyOptions(data);
-  const companyNeedle = companySearch.trim().toLowerCase();
-  const visibleCompanies = useMemo(() => {
-    if (!companyNeedle) return companies;
-    return companies.filter((option) =>
-      option.label.toLowerCase().includes(companyNeedle),
-    );
-  }, [companies, companyNeedle]);
-  const emptyLabel = countedStatusLabel(facetsStatus);
-  const hasActiveFilters = getOpportunityListingAdvancedFilterCount(searchParams) > 0;
-
-  return (
-    <div aria-busy={isPending} className="space-y-5 p-4">
-      {facetsStatus === "loading" && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <Loader2
-            className="h-4 w-4 animate-spin motion-reduce:animate-none"
-            aria-hidden="true"
-          />
-          Loading counts...
-        </p>
-      )}
-      {facetsStatus === "error" && (
-        <p className="text-sm text-muted-foreground" role="status">
-          Counts unavailable.
-        </p>
-      )}
-
-      {(basePath === "/jobs" || basePath === "/internships") && (
-        <RoleSignalFilters
-          searchParams={searchParams}
-          onChange={setSingleParam}
-          internships={basePath === "/internships"}
-          disabled={isPending}
-          idPrefix={idPrefix}
-        />
-      )}
-
-      <EligibilityFilters searchParams={searchParams} onChange={commit} disabled={isPending} idPrefix={idPrefix} />
-
-      <FilterPanelSection title="Company">
-        <div className="grid gap-3">
-          <Label htmlFor={`${idPrefix}-company-search`} className="sr-only">
-            Search companies
-          </Label>
-          <Input
-            id={`${idPrefix}-company-search`}
-            type="search"
-            placeholder="Search companies"
-            value={companySearch}
-            disabled={isPending}
-            onChange={(event) => setCompanySearch(event.target.value)}
-          />
-          <CountedMultiSelectGroup
-            label="Company"
-            options={visibleCompanies}
-            values={activeValues(searchParams, "company")}
-            onToggle={toggleCompany}
-            disabled={isPending}
-            emptyLabel={companyNeedle ? "No company matches" : emptyLabel}
-          />
-        </div>
-      </FilterPanelSection>
-
-      <FilterPanelSection title="Source">
-        <CountedSingleSelectGroup
-          label="Source"
-          options={sourceOptions(data)}
-          value={activeSingleValue(searchParams, "source")}
-          onSelect={(value) => setSingleParam("source", value)}
-          disabled={isPending}
-          emptyLabel={emptyLabel}
-        />
-      </FilterPanelSection>
-
-      <FilterPanelSection title="Experience">
-        <CountedSingleSelectGroup
-          label="Experience"
-          options={experienceOptions(data)}
-          value={activeSingleValue(searchParams, "experience")}
-          onSelect={(value) => setSingleParam("experience", value)}
-          disabled={isPending}
-          emptyLabel={emptyLabel}
-        />
-      </FilterPanelSection>
-
-      {hasActiveFilters && (
-        <>
-          <Separator />
-          <div className="flex justify-end">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={isPending}
-              onClick={clearAdvancedFilters}
-            >
-              Clear all
-            </Button>
-          </div>
-        </>
-      )}
-    </div>
   );
 }
 
@@ -393,6 +216,9 @@ export function OpportunityListingAdvancedFilters({
           facetsStatus={facetsStatus}
           isPending={isPending}
           idPrefix={idPrefix}
+          hasActiveFilters={activeFilterCount > 0}
+          sources={opportunitySourceOptions(data)}
+          experiences={opportunityExperienceOptions(data)}
           onClose={onClose}
         />
       )}
@@ -535,152 +361,6 @@ export function OpportunityListingFilterBar({
     </div>
   );
 }
-
-export function OpportunityListingActiveFilterChips({
-  basePath,
-  baseQuery,
-  data,
-}: {
-  basePath: OpportunityListingPath;
-  baseQuery: FeedParams;
-  data: OpportunityListingFacetsData | null;
-}) {
-  const searchParams = useSearchParams();
-  const query = new URLSearchParams(searchParams.toString());
-  const { navigate, isFeedPending: isPending } = useFeedNavigation();
-  const locationOptions =
-    data?.locationOptions ?? defaultOpportunityListingLocationOptions(baseQuery);
-
-  function commit(params: URLSearchParams) {
-    params.delete("page");
-    navigate(opportunityListingHref(basePath, params));
-  }
-
-  function removeSingleParam(key: string) {
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete(key);
-    commit(params);
-  }
-
-  function removeCompany(value: string) {
-    const params = new URLSearchParams(searchParams.toString());
-    const nextValues = activeValues(searchParams, "company").filter(
-      (currentValue) => currentValue !== value,
-    );
-    setRepeatedParam(params, "company", nextValues);
-    commit(params);
-  }
-
-  function removeLocation() {
-    const params = new URLSearchParams(searchParams.toString());
-    applyOpportunityListingLocation(params, "all", baseQuery);
-    commit(params);
-  }
-
-  function clearAllFilters() {
-    const params = new URLSearchParams(searchParams.toString());
-    clearOpportunityListingFilters(params);
-    commit(params);
-  }
-
-  const filters: ActiveFilterChip[] = [];
-  const { uiSort } = parseSortParams(searchParams);
-  if (uiSort !== "newest") {
-    const label = uiSort === "deadline" ? "Closing soon" : "Highest paid";
-    filters.push({ id: "sort", label, humanLabel: label, onRemove: () => removeSingleParam("sort") });
-  }
-  const q = activeSingleValue(searchParams, "q");
-  if (q) {
-    filters.push({
-      id: "q",
-      label: `Search: "${q}"`,
-      humanLabel: `Search: "${q}"`,
-      onRemove: () => removeSingleParam("q"),
-    });
-  }
-
-  const location = getOpportunityListingLocation(query, baseQuery);
-  const hasLocationFilter =
-    activeSingleValue(searchParams, "scope") ||
-    activeSingleValue(searchParams, "country") ||
-    (activeSingleValue(searchParams, "remote") &&
-      activeSingleValue(searchParams, "remote") !== String(baseQuery.remote));
-  if (hasLocationFilter) {
-    const label =
-      activeSingleValue(searchParams, "remote") === "false"
-        ? "On-site"
-        : optionLabel(locationOptions, location);
-    filters.push({
-      id: "location",
-      label,
-      humanLabel: `Location: ${label}`,
-      onRemove: removeLocation,
-    });
-  }
-
-  for (const value of activeValues(searchParams, "company")) {
-    const label = optionLabel(data?.facets.company_counts, value);
-    filters.push({
-      id: `company:${value}`,
-      label,
-      humanLabel: `Company: ${label}`,
-      onRemove: () => removeCompany(value),
-    });
-  }
-
-  const source = activeSingleValue(searchParams, "source");
-  if (source) {
-    const label = optionLabel(sourceOptions(data), source);
-    filters.push({
-      id: "source",
-      label,
-      humanLabel: `Source: ${label}`,
-      onRemove: () => removeSingleParam("source"),
-    });
-  }
-
-  const experience = activeSingleValue(searchParams, "experience");
-  if (experience) {
-    const label = optionLabel(experienceOptions(data), experience);
-    filters.push({
-      id: "experience",
-      label,
-      humanLabel: `Experience: ${label}`,
-      onRemove: () => removeSingleParam("experience"),
-    });
-  }
-
-  for (const key of ROLE_FILTER_KEYS) {
-    const value = activeSingleValue(searchParams, key);
-    if (!value) continue;
-    const label = roleFilterLabel(key, value);
-    filters.push({ id: key, label, humanLabel: label, onRemove: () => removeSingleParam(key) });
-  }
-
-  const visa = activeSingleValue(searchParams, "visa");
-  if (visa === "needs") {
-    filters.push({ id: "visa", label: "I need visa sponsorship", humanLabel: "I need visa sponsorship", onRemove: () => removeSingleParam("visa") });
-  }
-
-  const clearableFilterCount =
-    (uiSort !== "newest" ? 1 : 0) +
-    (hasLocationFilter ? 1 : 0) +
-    activeValues(searchParams, "company").length +
-    (source ? 1 : 0) +
-    (experience ? 1 : 0) +
-    (visa === "needs" ? 1 : 0) +
-    ROLE_FILTER_KEYS.filter((key) => activeSingleValue(searchParams, key)).length;
-
-  return (
-    <ActiveFilterChips
-      filters={filters}
-      disabled={isPending}
-      onClearAll={clearAllFilters}
-      showClearAll={clearableFilterCount > 0}
-    />
-  );
-}
-
 
 export function OpportunityListingRoleChips({ basePath }: { basePath: OpportunityListingPath }) {
   const searchParams = useSearchParams();

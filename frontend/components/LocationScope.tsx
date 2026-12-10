@@ -2,7 +2,7 @@
 
 import { Pencil } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { CountryPicker } from "@/components/CountryPicker";
 import { useFeedNavigation } from "@/components/FeedNavigation";
 import { Button } from "@/components/ui/button";

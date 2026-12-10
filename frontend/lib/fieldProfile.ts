@@ -1,3 +1,4 @@
+import { OPEN_ONBOARDING_EVENT } from "./onboarding";
 import { useCallback, useSyncExternalStore } from "react";
 import { type FieldProfile } from "@/lib/taxonomy";
 import { normalizeProfile } from "@/lib/profilePreferences";
@@ -5,7 +6,7 @@ import { useHydrated } from "@/lib/useHydrated";
 
 export const FIELD_PROFILE_STORAGE_KEY = "aspirova.field_profile";
 export const FIELD_PROFILE_EVENT = "aspirova:field-profile-change";
-export const OPEN_ONBOARDING_EVENT = "aspirova:open-onboarding";
+export { OPEN_ONBOARDING_EVENT };
 
 interface FieldProfileSnapshot {
   profile: FieldProfile;

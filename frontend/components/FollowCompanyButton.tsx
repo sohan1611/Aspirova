@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
-import { toast } from "sonner";
-import AuthWidget from "@/components/AuthWidget";
+import { toast } from "@/lib/toast";
+import AuthWidget from "@/components/LazyAuthWidget";
 import DomainPicker from "@/components/DomainPicker";
 import { Button } from "@/components/ui/button";
 import {

@@ -5,7 +5,7 @@ import { ListingFailure } from "@/components/ListingFeedback";
 import { Bookmark } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useBookmarks } from "@/components/BookmarksProvider";
 import HeaderAuth from "@/components/HeaderAuth";
 import OpportunityCard from "@/components/OpportunityCard";

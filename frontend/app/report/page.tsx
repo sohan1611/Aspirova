@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { ReportIssueForm } from "@/components/ReportIssueDialog";
+import ReportIssueForm from "@/components/ReportIssueForm";
 
 export const metadata: Metadata = {
   title: "Report a problem",

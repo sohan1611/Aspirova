@@ -3,12 +3,8 @@
 import { ChevronDown } from "lucide-react";
 import { usePathname } from "next/navigation";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { useState, type ComponentType } from "react";
+import type { OpportunitiesMenuProps } from "./OpportunitiesMenu";
 import { cn } from "@/lib/utils";
 
 const OPPORTUNITY_LINKS = [
@@ -32,28 +28,46 @@ const ACTIVE_CLASS = "text-primary after:bg-primary";
 
 export default function HeaderNav() {
   const pathname = usePathname();
+  const [loadedMenu, setLoadedMenu] = useState<{
+    component: ComponentType<OpportunitiesMenuProps>;
+    focusFirstItem: boolean;
+  } | null>(null);
+  const Menu = loadedMenu?.component;
   const opportunitiesActive =
     pathname === "/" || pathname.startsWith("/opportunity/") ||
     OPPORTUNITY_LINKS.some(({ href }) => href !== "/" && (pathname === href || pathname.startsWith(`${href}/`)));
+  const triggerClass = cn(NAV_CLASS, opportunitiesActive && ACTIVE_CLASS);
+
+  function openOpportunities(focusFirstItem: boolean) {
+    void import("./OpportunitiesMenu").then(({ default: OpportunitiesMenu }) => {
+      setLoadedMenu({ component: OpportunitiesMenu, focusFirstItem });
+    }).catch(() => {
+      // The trigger remains available so the menu can be opened again.
+    });
+  }
+
   return (
     <nav aria-label="Main navigation" className="hidden min-w-0 items-center gap-5 xl:flex">
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          className={cn(NAV_CLASS, opportunitiesActive && ACTIVE_CLASS)}
+      {Menu ? (
+        <Menu links={OPPORTUNITY_LINKS} pathname={pathname} className={triggerClass} active={opportunitiesActive} focusFirstItem={loadedMenu.focusFirstItem} />
+      ) : (
+        <button
+          type="button"
+          className={triggerClass}
           aria-current={opportunitiesActive ? "page" : undefined}
+          aria-haspopup="menu"
+          aria-expanded={false}
+          onClick={(event) => openOpportunities(event.detail === 0)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              openOpportunities(true);
+            }
+          }}
         >
           Opportunities <ChevronDown className="size-3" aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          {OPPORTUNITY_LINKS.map(({ href, label }) => (
-            <DropdownMenuItem key={href} asChild>
-              <HoverPrefetchLink href={href} aria-current={pathname === href ? "page" : undefined}>
-                {label}
-              </HoverPrefetchLink>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </button>
+      )}
       {NAV_LINKS.map(({ href, label }) => {
         const active = pathname === href || pathname.startsWith(`${href}/`) ||
           (href === "/programmes" && pathname.startsWith("/programme/"));

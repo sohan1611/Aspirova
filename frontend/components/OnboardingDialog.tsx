@@ -9,7 +9,7 @@ import {
   useTransition,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { CountryPicker } from "@/components/CountryPicker";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,12 +20,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { saveProfilePreferences, storeCountryCode, syncAccountPreferences, useStoredCountryCode } from "@/lib/country";
+import { saveProfilePreferences, storeCountryCode, useStoredCountryCode } from "@/lib/country";
 import { getCountry } from "@/lib/countries";
-import {
-  OPEN_ONBOARDING_EVENT,
-  useFieldProfile,
-} from "@/lib/fieldProfile";
+import { useFieldProfile } from "@/lib/fieldProfile";
 import { markOnboardingComplete } from "@/lib/onboarding";
 import { readStoredSkillNames } from "@/lib/personalizationSkills";
 import {
@@ -94,13 +91,12 @@ function stepAnnouncement(step: OnboardingStep): string {
   return "Step 3 of 3: Your interests";
 }
 
-export default function OnboardingDialog() {
+export default function OnboardingDialog({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useSession();
   const { profile: storedProfile, hydrated } = useFieldProfile();
   const storedCountryCode = useStoredCountryCode();
-  const [requestedOpen, setRequestedOpen] = useState(false);
   const [draft, setDraft] = useState<FieldProfileDraft | null>(null);
   const [draftCountryCode, setDraftCountryCode] = useState<string | null>(null);
   const [step, setStep] = useState<OnboardingStep>("stream");
@@ -109,26 +105,6 @@ export default function OnboardingDialog() {
   const stepHeadingId = useId();
   const countryLabelId = useId();
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
-  const syncedUserRef = useRef<string | null>(null);
-  const accessToken = session?.access_token;
-  const userId = session?.user.id;
-
-  useEffect(() => {
-    if (!accessToken || !userId) {
-      syncedUserRef.current = null;
-      return;
-    }
-    if (syncedUserRef.current === userId) return;
-    let cancelled = false;
-    syncAccountPreferences(accessToken, () => !cancelled)
-      .then(() => {
-        if (!cancelled) syncedUserRef.current = userId;
-      })
-      .catch(() => {
-        // Background sync: stay quiet and try again on the next page load.
-      });
-    return () => { cancelled = true; };
-  }, [accessToken, userId]);
 
   const selectedDraft = draft ?? draftFromProfile(storedProfile);
   const selectedStream = getStream(selectedDraft.stream);
@@ -137,46 +113,21 @@ export default function OnboardingDialog() {
     : undefined;
   const selectedCountryCode = draftCountryCode ?? storedCountryCode;
   const selectedCountry = getCountry(selectedCountryCode);
-  const open = hydrated && requestedOpen;
   const isBusy = isSaving || isPending;
 
   useEffect(() => {
-    function handleOpenRequest() {
-      setDraft(null);
-      setDraftCountryCode(null);
-      setStep("stream");
-      setRequestedOpen(true);
-    }
-
-    window.addEventListener(OPEN_ONBOARDING_EVENT, handleOpenRequest);
-    return () => window.removeEventListener(OPEN_ONBOARDING_EVENT, handleOpenRequest);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
+    if (!hydrated) return;
 
     const frame = window.requestAnimationFrame(() => {
       stepHeadingRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, step]);
-
-  function resetDraft() {
-    setDraft(null);
-    setDraftCountryCode(null);
-    setStep("stream");
-  }
+  }, [hydrated, step]);
 
   function handleOpenChange(nextOpen: boolean) {
-    if (nextOpen) {
-      setRequestedOpen(true);
-      return;
-    }
-
-    setRequestedOpen(false);
-    resetDraft();
-
+    if (nextOpen) return;
     markOnboardingComplete();
+    onClose();
   }
 
   function handleStreamSelect(streamKey: string) {
@@ -239,8 +190,7 @@ export default function OnboardingDialog() {
 
   function handleSkip() {
     markOnboardingComplete();
-    setRequestedOpen(false);
-    resetDraft();
+    onClose();
   }
 
   async function handleShowFeed() {
@@ -272,8 +222,7 @@ export default function OnboardingDialog() {
       }
 
       markOnboardingComplete();
-      setRequestedOpen(false);
-      resetDraft();
+      onClose();
 
       const params = new URLSearchParams(searchParams.toString());
       params.delete("q");
@@ -305,7 +254,7 @@ export default function OnboardingDialog() {
   if (!hydrated) return null;
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[min(44rem,calc(100vh-2rem))] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <p className="eyebrow">A more useful starting point</p>

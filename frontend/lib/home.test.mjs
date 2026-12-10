@@ -21,7 +21,7 @@ const load = testModuleLoader(overrides, { URL });
 const { closingSoonItems, calendarPreviewItems, DESK_BLOCKS } = load("lib/home.ts");
 const Hero = load("components/SignedOutHero.tsx").default;
 const Preview = load("components/HomePreviews.tsx").default;
-const { HomeDeskView } = load("components/HomeDesk.tsx");
+const { HomeDeskView } = load("components/SignedInHomeDesk.tsx");
 const now = Date.parse("2026-11-18T00:00:00Z");
 
 function role(slug, extra = {}) {

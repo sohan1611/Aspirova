@@ -28,7 +28,7 @@ export interface ProgrammeStatusDisplay {
   tone: ProgrammeStatusTone;
 }
 
-export function programmeClosingPrecision(edition: ProgrammeEditionItem | null | undefined): DeadlinePrecision | null {
+export function programmeClosingPrecision(edition: Pick<ProgrammeEditionItem, "closes_at" | "closes_precision" | "notes" | "status"> | null | undefined): DeadlinePrecision | null {
   if (!edition?.closes_at) return null;
   if (edition.notes?.includes("calendar_deadline_rolling") && !edition.notes.includes("calendar_exact_closes_at")) return null;
   if (edition.status === "expected") return "month";
@@ -49,7 +49,7 @@ export function programmePath(slug: string): string {
 }
 
 export function getProgrammeStatusDisplay(
-  edition: ProgrammeEditionItem | null | undefined,
+  edition: Pick<ProgrammeEditionItem, "status" | "opens_at" | "closes_at"> | null | undefined,
   typicalWindow: string | null | undefined,
   now: Date = new Date(),
 ): ProgrammeStatusDisplay {
