@@ -17,8 +17,7 @@ on:
     inputs:
       expected_sha:
         type: string
-        required: false
-        default: ""
+        required: true
 
 permissions:
   contents: read
@@ -45,6 +44,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.expected_sha || github.sha }}
+          fetch-depth: 0
+      - name: Record frontend and backend heads
+        if: inputs.expected_sha == ''
+        working-directory: .
+        run: |
+          # Match the frontend/** push path filter in deploy-cloudflare.yml.
+          SMOKE_FRONTEND_HEAD=$(git log -1 --format=%H origin/master -- frontend)
+          SMOKE_BACKEND_HEAD=$(git log -1 --format=%H origin/master -- backend render.yaml)
+          echo "SMOKE_FRONTEND_HEAD=$SMOKE_FRONTEND_HEAD" >> "$GITHUB_ENV"
+          echo "SMOKE_BACKEND_HEAD=$SMOKE_BACKEND_HEAD" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -73,3 +82,21 @@ jobs:
           echo 'See frontend/RELEASE.md for release triage and manual rollback.'
           echo 'From frontend/ with a Cloudflare API token, run npx wrangler deployments list'
           echo 'Then run npx wrangler rollback <version-id> for the last known-good version.'
+
+  visitor-canary:
+    # GitHub's datacenter IPs can be challenged. Check residential access manually.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SMOKE_SITE_URL: https://www.aspirova.org
+      SMOKE_API_URL: https://aspirova-api.onrender.com
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe public pages without WAF bypass
+        run: python smoke/canary.py
