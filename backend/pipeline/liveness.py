@@ -8,20 +8,20 @@ Greenhouse or Jobicy removal pages close rows.
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from heapq import heappop, heappush
+from html import unescape
 from threading import Lock, TIMEOUT_MAX
 from time import monotonic, sleep
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 import httpx
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    and_,
     case,
     cast,
     column,
@@ -36,7 +36,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from api.filters import open_opportunity_filters
 from core import models
 from core.freshness import (
     SOURCE_CADENCE,
@@ -61,6 +60,8 @@ from crawlers.workday import (
 from pipeline.retirement import ROLLING_WINDOW_SOURCES, meta_without_closed_reason
 from pipeline.destination_check import (
     CheckBudgetExceeded,
+    ForbiddenHostSkipped,
+    RateLimitDeferred,
     inspect_destination,
     observation_liveness,
     public_dns,
@@ -79,10 +80,13 @@ DEFAULT_CONCURRENCY = 10
 BATCH_SIZE = 50
 HTTP_TIMEOUT_SECONDS = 10.0
 WORKDAY_BACKOFF_SECONDS = 30.0
-WORKDAY_MAX_BACKOFF_SECONDS = 480.0
 WORKDAY_TIMEOUT_BURST = 3
 FORBIDDEN_BURST = 3
-WORKDAY_LIST_PAGE_CAP = 16
+WORKDAY_LIST_PAGE_CAP = 6
+SHORT_RETRY_AFTER_SECONDS = 60.0
+RATE_LIMIT_DEFERRED = "deferred_rate_limited"
+RATE_LIMIT_DEFERRED_AT = "liveness_rate_limit_deferred_at"
+TIME_KINDS = ("http", "sleep", "lock")
 # The Tier 1 crawl workflow schedules liveness once a day.
 FRESHNESS_RUN_INTERVAL = timedelta(days=1)
 PARTIAL_SOURCES = ROLLING_WINDOW_SOURCES | {"workday", "amazon", "hackerearth"}
@@ -111,6 +115,7 @@ class LivenessCandidate:
     ats_board_id: str | None = None
     title: str | None = None
     source: str | None = None
+    due_at: datetime | None = None
 
 
 Check = tuple[LivenessCandidate, CheckStatus, dict | None]
@@ -125,6 +130,8 @@ class LivenessSourceCounts:
     inconclusive: int = 0
     reopened: int = 0
     skipped: int = 0
+    deferred_rate_limited: int = 0
+    oldest_due_hours: float = 0.0
     reasons: Counter[str] = field(default_factory=Counter)
     not_applied_reasons: Counter[str] = field(default_factory=Counter)
 
@@ -134,6 +141,11 @@ class LivenessResult(LivenessSourceCounts):
     timed_out: bool = False
     gone: int = 0
     workday_list: Counter[str] = field(default_factory=Counter)
+    workday_tenants: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    source_time: dict[str, dict[str, float]] = field(default_factory=dict)
+    workday_cluster_time: dict[str, dict[str, float]] = field(default_factory=dict)
+    total_time: dict[str, float] = field(default_factory=dict)
+    elapsed_seconds: float = 0.0
     by_source: dict[str, LivenessSourceCounts] = field(
         default_factory=lambda: defaultdict(LivenessSourceCounts)
     )
@@ -209,6 +221,141 @@ def _workday_cluster(url: str) -> str | None:
     return host.rsplit(".", 3)[-3] if host else None
 
 
+def _host_key(url: str) -> str | None:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return _workday_cluster(url) or (host.removeprefix("www.") if host else None)
+
+
+def _source_name(candidate: LivenessCandidate) -> str:
+    return candidate.source if candidate.source in SOURCE_CADENCE else "other"
+
+
+class LivenessTime:
+    """Merge concurrent intervals so totals describe wall-clock time."""
+
+    def __init__(self) -> None:
+        self.intervals: dict[tuple[str, str | None, str], list[tuple[float, float]]] = defaultdict(
+            list
+        )
+        self._lock = Lock()
+
+    @contextmanager
+    def measure(self, source: str, cluster: str | None, kind: str) -> Iterator[None]:
+        start = monotonic()
+        try:
+            yield
+        finally:
+            end = monotonic()
+            with self._lock:
+                self.intervals[source, cluster, kind].append((start, end))
+
+    @staticmethod
+    def _seconds(intervals: list[tuple[float, float]]) -> float:
+        seconds = 0.0
+        end = float("-inf")
+        for start, stop in sorted(intervals):
+            seconds += max(0.0, stop - max(start, end))
+            end = max(end, stop)
+        return seconds
+
+    def totals(self, *, source: str | None = None, cluster: str | None = None) -> dict[str, float]:
+        by_kind: dict[str, list[tuple[float, float]]] = {kind: [] for kind in TIME_KINDS}
+        for (entry_source, entry_cluster, kind), intervals in self.intervals.items():
+            if (source is None or source == entry_source) and (
+                cluster is None or cluster == entry_cluster
+            ):
+                by_kind[kind].extend(intervals)
+        return {
+            **{kind: self._seconds(intervals) for kind, intervals in by_kind.items()},
+            "active": self._seconds([entry for items in by_kind.values() for entry in items]),
+        }
+
+
+class RequestLimits:
+    """Rate-limit state shared by every request in one liveness run."""
+
+    def __init__(self, deadline: float, timing: LivenessTime) -> None:
+        self.deadline = deadline
+        self.timing = timing
+        self.cooldown_until: dict[str, float] = {}
+        self._consecutive: Counter[str] = Counter()
+        self._open: set[str] = set()
+        self._locks: dict[str, Any] = {}
+        self._guard = Lock()
+
+    def deferred(self, key: str | None, *, at: float | None = None) -> bool:
+        return key in self._open or (
+            self._consecutive.get(key, 0) > 0
+            and (monotonic() if at is None else at) < self.cooldown_until.get(key, 0)
+        )
+
+    def record(self, key: str, response: httpx.Response | None, *, workday: bool) -> bool:
+        if response is None or response.status_code not in ({429, 503} if workday else {429}):
+            self._consecutive.pop(key, None)
+            return False
+        self._consecutive[key] += 1
+        after = retry_after_seconds(response)
+        if after is not None and after < SHORT_RETRY_AFTER_SECONDS:
+            delay = after
+        elif self._consecutive[key] >= 2:
+            self._open.add(key)
+            self.cooldown_until.pop(key, None)
+            return True
+        else:
+            delay = max(WORKDAY_BACKOFF_SECONDS, after or 0.0)
+        self.cooldown_until[key] = monotonic() + delay
+        return True
+
+    @contextmanager
+    def slot(self, key: str, source: str, cluster: str | None) -> Iterator[None]:
+        with self._guard:
+            lock = self._locks.setdefault(key, Lock())
+        with self.acquire(lock, source, cluster):
+            if self.deferred(key):
+                raise RateLimitDeferred
+            if monotonic() >= self.deadline:
+                raise CheckBudgetExceeded
+            yield
+
+    @contextmanager
+    def acquire(self, lock: Any, source: str, cluster: str | None) -> Iterator[None]:
+        with self.timing.measure(source, cluster, "lock"):
+            acquired = lock.acquire(timeout=min(TIMEOUT_MAX, max(0, self.deadline - monotonic())))
+        if not acquired:
+            raise CheckBudgetExceeded
+        try:
+            yield
+        finally:
+            lock.release()
+
+    @contextmanager
+    def stream(
+        self, client: httpx.Client, url: str, source: str, forbidden: ForbiddenHosts | None
+    ) -> Iterator[httpx.Response]:
+        host = urlsplit(url).hostname or ""
+        key = host.removeprefix("www.")
+        with self.slot(key, source, None):
+            # Recheck under the host lock for redirects arriving from other hosts.
+            if forbidden is not None and forbidden.blocked(host):
+                raise ForbiddenHostSkipped
+            with self.timing.measure(source, None, "http"):
+                received_status = False
+                try:
+                    with client.stream("GET", url, follow_redirects=False) as response:
+                        received_status = True
+                        self.record(key, response, workday=False)
+                        if forbidden is not None:
+                            forbidden.record(host, response.status_code)
+                        yield response
+                except httpx.RequestError:
+                    if not received_status:
+                        self.record(key, None, workday=False)
+                    raise
+
+
 def _valid_workday_detail(response: httpx.Response) -> bool:
     try:
         return job_posting_info(response.json()) is not None
@@ -216,15 +363,30 @@ def _valid_workday_detail(response: httpx.Response) -> bool:
         return False
 
 
+def _workday_posting_path(path: str) -> tuple[bytes, ...]:
+    # Decode individual segments so an encoded slash cannot change path identity.
+    return tuple(unquote_to_bytes(segment) for segment in path.removesuffix("/").split("/"))
+
+
+def _workday_title_query(candidate: LivenessCandidate) -> str:
+    return " ".join(unescape(candidate.title or "").split())
+
+
+class WorkdayPageCapReached(Exception):
+    """This tenant has used its list request allowance across all sites."""
+
+
 class WorkdayLivenessChecker:
     """Check the posting API while retaining the crawler's tenant pacing."""
 
-    def __init__(self, deadline: float = float("inf")) -> None:
+    def __init__(self, deadline: float = float("inf"), limits: RequestLimits | None = None) -> None:
         self.deadline = deadline
-        self.cooldown_until: dict[str, float] = {}
+        self.limits = limits or RequestLimits(deadline, LivenessTime())
+        self.cooldown_until = self.limits.cooldown_until
         self.consecutive_timeouts: Counter[str] = Counter()
         self.forbidden = ForbiddenHosts()
-        self.backoffs: dict[str, float] = {}
+        self._list_attempts: Counter[str] = Counter()
+        self._page_lock = Lock()
 
     def _request(
         self,
@@ -233,6 +395,7 @@ class WorkdayLivenessChecker:
         url: str,
         *,
         on_attempt: Callable[[], None] | None = None,
+        source: str = "workday",
         **kwargs: Any,
     ) -> httpx.Response | None:
         host = urlsplit(url).hostname or ""
@@ -242,9 +405,9 @@ class WorkdayLivenessChecker:
 
         def paced_sleep(delay: float) -> None:
             if monotonic() + delay >= self.deadline:
-                self.cooldown_until[cluster] = self.deadline
                 raise CheckBudgetExceeded
-            sleep(delay)
+            with self.limits.timing.measure(source, cluster, "sleep"):
+                sleep(delay)
 
         def defer(delay: float) -> None:
             self.cooldown_until[cluster] = monotonic() + delay
@@ -259,17 +422,21 @@ class WorkdayLivenessChecker:
         def once() -> httpx.Response:
             nonlocal last_response, last_error
             paced_sleep(REQUEST_DELAY_SECONDS)
+            if monotonic() >= self.deadline:
+                raise CheckBudgetExceeded
             try:
                 if on_attempt is not None:
                     on_attempt()
-                response = client.request(
-                    method,
-                    url,
-                    headers={"User-Agent": USER_AGENT},
-                    follow_redirects=False,
-                    **kwargs,
-                )
+                with self.limits.timing.measure(source, cluster, "http"):
+                    response = client.request(
+                        method,
+                        url,
+                        headers={"User-Agent": USER_AGENT},
+                        follow_redirects=False,
+                        **kwargs,
+                    )
             except httpx.RequestError as exc:
+                self.limits.record(cluster, None, workday=True)
                 last_response, last_error = None, exc
                 if isinstance(exc, httpx.TimeoutException):
                     self.consecutive_timeouts[cluster] += 1
@@ -282,18 +449,13 @@ class WorkdayLivenessChecker:
             last_response, last_error = response, None
             self.consecutive_timeouts.pop(cluster, None)
             self.forbidden.record(cluster, response.status_code)
-            if response.status_code in {429, 503}:
-                backoff = self.backoffs.get(cluster, WORKDAY_BACKOFF_SECONDS)
-                self.backoffs[cluster] = min(backoff * 2, WORKDAY_MAX_BACKOFF_SECONDS)
-                defer(max(backoff, retry_after_seconds(response) or 0.0))
-            if response.is_success:
-                self.backoffs.pop(cluster, None)
+            if self.limits.record(cluster, response, workday=True):
+                # The scheduler can run other hosts during the cooldown.
+                raise CheckBudgetExceeded
             return response
 
         lock = tenant_lock(f"https://{host}")
-        if not lock.acquire(timeout=min(TIMEOUT_MAX, max(0, self.deadline - monotonic()))):
-            raise CheckBudgetExceeded
-        try:
+        with self.limits.slot(cluster, source, cluster), self.limits.acquire(lock, source, cluster):
             if self.forbidden.blocked(cluster) or monotonic() < self.cooldown_until.get(cluster, 0):
                 raise CheckBudgetExceeded
             try:
@@ -307,10 +469,15 @@ class WorkdayLivenessChecker:
             if last_error is not None:
                 raise last_error
             return retried.response
-        finally:
-            lock.release()
 
-    def observe(self, url: str, client: httpx.Client, *, expected_title: str | None = None) -> dict:
+    def observe(
+        self,
+        url: str,
+        client: httpx.Client,
+        *,
+        expected_title: str | None = None,
+        source: str = "workday",
+    ) -> dict:
         endpoints = cxs_endpoints(url)
         if endpoints is None:
             return {
@@ -326,7 +493,7 @@ class WorkdayLivenessChecker:
             url,
             client,
             request_url=endpoints[1],
-            request=lambda target: self._request(client, "GET", target),
+            request=lambda target: self._request(client, "GET", target, source=source),
             expected_title=expected_title,
             valid_response=_valid_workday_detail,
         )
@@ -340,34 +507,50 @@ class WorkdayLivenessChecker:
         counts: Counter[str] = Counter()
         parts = urlsplit(endpoint)
         host = parts.hostname or ""
+        tenant = host.split(".", 1)[0]
+        cluster = _workday_cluster(endpoint) or host
+        if self.limits.deferred(cluster):
+            return [_skip(candidate, RATE_LIMIT_DEFERRED) for candidate in candidates], counts
         if not public_dns(host, 443):
             counts["other"] += 1
             return [_skip(candidate, "list_unmatched") for candidate in candidates], counts
 
-        by_detail: dict[str, list[LivenessCandidate]] = defaultdict(list)
+        board = endpoint.removesuffix("/jobs")
+        by_detail: dict[tuple[bytes, ...], list[LivenessCandidate]] = defaultdict(list)
         for candidate in candidates:
             endpoints = cxs_endpoints(candidate.apply_url)
-            if endpoints is not None:
-                by_detail[endpoints[1]].append(candidate)
-        titles = [(candidate.title or "").casefold() for candidate in candidates]
+            if endpoints is not None and endpoints[0] == endpoint:
+                by_detail[_workday_posting_path(endpoints[1].removeprefix(board))].append(candidate)
+        titles = [_workday_title_query(candidate).casefold() for candidate in candidates]
         weights = {term: sum(term in title for title in titles) for term in SEARCH_TERMS}
         terms = sorted(
             (term for term in SEARCH_TERMS if weights[term]), key=weights.get, reverse=True
         )
         queue = deque((term, 0, 0) for term in (terms or [""]))
         matches: list[Check] = []
-        board = endpoint.removesuffix("/jobs")
-        cluster = _workday_cluster(endpoint) or host
         domain = registrable_domain(host)
+        rate_limited = False
+
+        def has_pages() -> bool:
+            with self._page_lock:
+                return self._list_attempts[tenant] < WORKDAY_LIST_PAGE_CAP
 
         def read_page(
             term: str, offset: int, *, exact_title: bool = False
         ) -> tuple[int, int, list[dict[str, Any]]] | None:
+            nonlocal rate_limited
+
             def count_request() -> None:
+                with self._page_lock:
+                    if self._list_attempts[tenant] >= WORKDAY_LIST_PAGE_CAP:
+                        raise WorkdayPageCapReached
+                    self._list_attempts[tenant] += 1
                 counts["requests"] += 1
                 if exact_title:
                     counts["exact_title_requests"] += 1
 
+            if not has_pages():
+                return None
             try:
                 response = self._request(
                     client,
@@ -379,6 +562,11 @@ class WorkdayLivenessChecker:
             except httpx.TimeoutException:
                 counts["timeout"] += 1
                 return None
+            except WorkdayPageCapReached:
+                return None
+            except RateLimitDeferred:
+                rate_limited = True
+                return None
             except CheckBudgetExceeded:
                 counts["lock_or_budget"] += 1
                 return None
@@ -387,6 +575,7 @@ class WorkdayLivenessChecker:
                 return None
             if response is None or not response.is_success:
                 code = response.status_code if response is not None else None
+                rate_limited = code in {429, 503}
                 reason = (
                     str(code) if code in {404, 410} else _inconclusive_reason({"http_status": code})
                 )
@@ -413,7 +602,7 @@ class WorkdayLivenessChecker:
                 # The exact tenant, site and external posting path are required.
                 # Search text, title and requisition-like bullet fields alone
                 # cannot prove the listing identified by a different path.
-                for candidate in by_detail.pop(board + path, ()):
+                for candidate in by_detail.pop(_workday_posting_path(path), ()):
                     matches.append(
                         (
                             candidate,
@@ -435,7 +624,8 @@ class WorkdayLivenessChecker:
 
         first_pages: set[str] = set()
         term_sweep_failed = False
-        for _ in range(WORKDAY_LIST_PAGE_CAP):
+        # Leave one page for a targeted lookup when broad results fill the cap.
+        for _ in range(WORKDAY_LIST_PAGE_CAP - bool(any(titles))):
             if not queue or not by_detail:
                 break
             term, offset, total = queue.popleft()
@@ -452,11 +642,12 @@ class WorkdayLivenessChecker:
                 queue.append((term, offset + PAGE_SIZE, total))
 
         if not term_sweep_failed:
-            by_title: dict[str, set[str]] = defaultdict(set)
+            by_title: dict[str, set[tuple[bytes, ...]]] = defaultdict(set)
             for detail, rows in by_detail.items():
                 for candidate in rows:
-                    if candidate.title and candidate.title.strip():
-                        by_title[candidate.title].add(detail)
+                    term = _workday_title_query(candidate)
+                    if term:
+                        by_title[term].add(detail)
             for title, details in by_title.items():
                 if title in first_pages or not any(detail in by_detail for detail in details):
                     continue
@@ -472,9 +663,13 @@ class WorkdayLivenessChecker:
         for rows in by_detail.values():
             for candidate in rows:
                 reason = (
-                    "list_absent"
-                    if candidate.title and candidate.title in first_pages
-                    else unmatched
+                    RATE_LIMIT_DEFERRED
+                    if rate_limited
+                    else (
+                        "list_absent"
+                        if _workday_title_query(candidate) in first_pages
+                        else unmatched
+                    )
                 )
                 if reason == "list_absent":
                     counts["list_absent"] += 1
@@ -490,10 +685,12 @@ def fetch_destination_observation(
     allowed_board: tuple[str, str] | None = None,
     expected_title: str | None = None,
     forbidden_hosts: ForbiddenHosts | None = None,
+    limits: RequestLimits | None = None,
+    source: str = "workday",
 ) -> dict:
     if _workday_host(url):
         observation = (workday_checker or WorkdayLivenessChecker()).observe(
-            url, client, expected_title=expected_title
+            url, client, expected_title=expected_title, source=source
         )
         # CXS has no HTML fallback; rescue needs positive same-posting evidence.
         return observation
@@ -503,7 +700,12 @@ def fetch_destination_observation(
         allowed_board=allowed_board,
         expected_title=expected_title,
         host_blocked=forbidden_hosts.blocked if forbidden_hosts else None,
-        record_response=forbidden_hosts.record if forbidden_hosts else None,
+        record_response=forbidden_hosts.record if forbidden_hosts and limits is None else None,
+        stream=(
+            (lambda target: limits.stream(client, target, source, forbidden_hosts))
+            if limits is not None
+            else None
+        ),
     )
 
 
@@ -535,6 +737,10 @@ def _select_candidates(session: Session, *, limit: int) -> list[LivenessCandidat
             models.Company.ats_type,
             models.Company.ats_board_id,
             models.Opportunity.primary_source,
+            func.greatest(
+                models.Opportunity.last_seen_at + text("interval '4 days'"),
+                cast(checked_at, DateTime(timezone=True)) + text("interval '3 days'"),
+            ).label("due_at"),
         )
         .outerjoin(models.Company, models.Opportunity.company_id == models.Company.id)
         .where(
@@ -567,13 +773,19 @@ def _select_candidates(session: Session, *, limit: int) -> list[LivenessCandidat
             ats_type=row.ats_type,
             ats_board_id=row.ats_board_id,
             source=row.primary_source,
+            due_at=row.due_at,
         )
         for row in rows
     ]
 
 
 def _select_freshness_candidates(
-    session: Session, *, limit: int, rescue: bool = False, now: datetime
+    session: Session,
+    *,
+    limit: int,
+    rescue: bool = False,
+    now: datetime,
+    oldest_unselected: dict[str | None, datetime] | None = None,
 ) -> list[LivenessCandidate]:
     """The scheduled service also checks dated listings and partial feeds.
 
@@ -583,17 +795,25 @@ def _select_freshness_candidates(
     from pipeline.expire import FULL_INVENTORY_SOURCES
 
     checked = cast(models.Opportunity.meta["liveness_checked_at"].astext, DateTime(timezone=True))
+    deferred = cast(models.Opportunity.meta[RATE_LIMIT_DEFERRED_AT].astext, DateTime(timezone=True))
     verified = verified_expression()
-    retry_due = or_(
-        checked.is_(None),
-        checked
-        < now
-        - func.make_interval(
-            0, 0, 0, 0, RESCUE_RECHECK_HOURS if rescue else cadence_value("check_hours")
-        ),
+    check_interval = func.make_interval(
+        0, 0, 0, 0, RESCUE_RECHECK_HOURS if rescue else cadence_value("check_hours")
     )
-    priority = (cadence_value("priority"), checked.asc().nulls_first(), verified.asc())
+    retry_due = or_(checked.is_(None), checked < now - check_interval)
+    recorded_deferral = (
+        deferred.is_not(None)
+        & or_(checked.is_(None), deferred > checked)
+        & or_(verified.is_(None), deferred > verified)
+    )
+    priority = (
+        recorded_deferral.desc(),
+        cadence_value("priority"),
+        checked.asc().nulls_first(),
+        verified.asc(),
+    )
     if rescue:
+        due_at = func.greatest(models.Opportunity.closed_at, checked + check_interval)
         eligible = (
             (models.Opportunity.closed_at >= now - timedelta(days=RESCUE_WINDOW_DAYS))
             & (models.Opportunity.closed_at <= now)
@@ -619,37 +839,42 @@ def _select_freshness_candidates(
         )
     else:
         stale_at = verified + func.make_interval(0, 0, 0, 0, cadence_value("stale_hours"))
-        eligible = (
-            or_(
-                models.Opportunity.closed_at.is_(None),
-                models.Opportunity.meta["closed_reason"].astext == "rolling_window_ttl",
-            )
-            & (verified < now - func.make_interval(0, 0, 0, 0, cadence_value("check_hours")))
-            & (stale_at <= now + FRESHNESS_RUN_INTERVAL)
-        )
-        urgent = case(
-            (
-                models.Opportunity.primary_source.in_(PARTIAL_SOURCES)
-                & (stale_at <= now + FRESHNESS_RUN_INTERVAL),
-                and_(*open_opportunity_filters(require_recent_verification=False)),
+        due_at = func.coalesce(
+            func.greatest(
+                verified + check_interval,
+                stale_at - FRESHNESS_RUN_INTERVAL,
+                checked + check_interval,
             ),
-            else_=False,
+            models.Opportunity.first_seen_at,
         )
-        # Try urgent postings that have no attempt since their last confirmation
-        # first so a persistent block cannot use the whole daily budget on retries.
+        eligible = or_(
+            models.Opportunity.closed_at.is_(None),
+            models.Opportunity.meta["closed_reason"].astext == "rolling_window_ttl",
+        ) & or_(
+            verified.is_(None),
+            (verified < now - check_interval) & (stale_at <= now + FRESHNESS_RUN_INTERVAL),
+        )
+        urgent = (
+            (models.Opportunity.deadline_confidence == "explicit")
+            & (models.Opportunity.deadline > now)
+            & (models.Opportunity.deadline <= now + timedelta(days=7))
+        )
         priority = (
-            case((urgent, case((checked > verified, 1), else_=0)), else_=2),
-            case((urgent, stale_at)).asc(),
-            *priority,
+            urgent.is_(True).desc(),
+            recorded_deferral.desc(),
+            verified.asc().nulls_first(),
+            cadence_value("priority"),
+            checked.asc().nulls_first(),
         )
-    rows = session.execute(
+    candidates = (
         select(
             models.Opportunity.id,
             models.Opportunity.apply_url,
             models.Company.ats_type,
             models.Company.ats_board_id,
             models.Opportunity.title,
-            models.Opportunity.primary_source,
+            models.Opportunity.primary_source.label("source"),
+            cast(due_at, DateTime(timezone=True)).label("due_at"),
         )
         .outerjoin(models.Company, models.Company.id == models.Opportunity.company_id)
         .where(
@@ -660,10 +885,39 @@ def _select_freshness_candidates(
             eligible,
             retry_due,
         )
-        .order_by(*priority, models.Opportunity.id)
-        .limit(limit)
-    ).all()
-    return [LivenessCandidate(*row) for row in rows]
+    )
+    order = (*priority, models.Opportunity.id)
+    if oldest_unselected is not None and not rescue and limit > 1:
+        # Reserve queue slots too, so a full Workday backlog cannot hide all
+        # non-Workday work from the alternating dispatcher.
+        is_workday = (models.Opportunity.primary_source == "workday").is_(True)
+        ranked = candidates.add_columns(
+            is_workday.label("is_workday"),
+            func.row_number().over(order_by=order).label("risk_rank"),
+            func.row_number().over(partition_by=is_workday, order_by=order).label("source_rank"),
+        ).cte("ranked_liveness")
+        preferred = ~ranked.c.is_workday & (ranked.c.source_rank <= max(1, limit * 2 // 5))
+        chosen = (
+            select(ranked).order_by(preferred.desc(), ranked.c.risk_rank).limit(limit).subquery()
+        )
+        selection = select(*(chosen.c[col.key] for col in candidates.selected_columns)).order_by(
+            chosen.c.risk_rank
+        )
+    else:
+        selection = candidates.order_by(*order).limit(limit)
+    rows = [LivenessCandidate(*row) for row in session.execute(selection)]
+    if oldest_unselected is not None and len(rows) == limit:
+        omitted = candidates.where(
+            models.Opportunity.id.not_in([row.id for row in rows])
+        ).subquery()
+        oldest_unselected.update(
+            session.execute(
+                select(omitted.c.source, func.min(omitted.c.due_at)).group_by(omitted.c.source)
+            )
+            .tuples()
+            .all()
+        )
+    return rows
 
 
 def _reopen_verified(
@@ -735,36 +989,56 @@ def _checked_batches(
     batch_size: int,
     deadline: float,
     cooldown_until: dict[str, float],
+    timing: LivenessTime | None = None,
 ) -> Iterator[list[Check]]:
-    # One in-flight check per Workday data centre (wdN), even across tenants.
-    # With the existing request delay, each data centre is capped at two
-    # request starts per second, including retries. Other URLs use the pool.
     clusters = [_workday_cluster(candidate.apply_url) for candidate in candidates]
-    followers: dict[str, deque[int]] = defaultdict(deque)
-    ready: list[int] = []
+    hosts = [_host_key(candidate.apply_url) for candidate in candidates]
+    slots: dict[str, dict[str, deque[int]]] = defaultdict(lambda: defaultdict(deque))
+    followers: dict[str, deque[int]] = {}
+    workday_ready: list[int] = []
+    other_ready: list[int] = []
     cooling: list[tuple[float, int]] = []
-    for index, cluster in enumerate(clusters):
-        if cluster is None or cluster not in followers:
-            heappush(ready, index)
-        if cluster is not None:
-            followers[cluster].append(index)
+
+    def ready(index: int) -> None:
+        heappush(workday_ready if clusters[index] else other_ready, index)
+
+    for index, (host, cluster) in enumerate(zip(hosts, clusters)):
+        if host is None:
+            ready(index)
+        else:
+            tenant = (urlsplit(candidates[index].apply_url).hostname or "") if cluster else host
+            slots[host][tenant].append(index)
+    for host, tenants in slots.items():
+        queues = deque(tenants.values())
+        ordered: deque[int] = deque()
+        while queues:
+            queue = queues.popleft()
+            ordered.append(queue.popleft())
+            if queue:
+                queues.append(queue)
+        followers[host] = ordered
+        ready(ordered[0])
+
+    prefer_workday = bool(workday_ready and (not other_ready or workday_ready[0] < other_ready[0]))
 
     workers = min(concurrency, batch_size)
     with ThreadPoolExecutor(max_workers=workers) as executor:
         pending: dict[Future, int] = {}
         batch: list[Check] = []
-        while ready or pending or cooling:
+        while workday_ready or other_ready or pending or cooling:
             now = monotonic()
             while cooling and cooling[0][0] <= now:
                 _, index = heappop(cooling)
-                heappush(ready, index)
+                ready(index)
             while (
-                ready
+                (workday_ready or other_ready)
                 and len(pending) < workers
                 and len(batch) < batch_size
                 and monotonic() < deadline
             ):
-                index = heappop(ready)
+                use_workday = bool(workday_ready and (prefer_workday or not other_ready))
+                index = heappop(workday_ready if use_workday else other_ready)
+                prefer_workday = not use_workday
                 pending[executor.submit(checker, candidates[index])] = index
 
             next_ready = cooling[0][0] if cooling else deadline
@@ -776,7 +1050,18 @@ def _checked_batches(
                         yield batch[start : start + batch_size]
                     batch = []
                 elif resumes_in_budget:
-                    sleep(max(0.0, next_ready - monotonic()))
+                    candidate_index = cooling[0][1]
+                    timer = (
+                        timing.measure(
+                            _source_name(candidates[candidate_index]),
+                            clusters[candidate_index],
+                            "sleep",
+                        )
+                        if timing is not None
+                        else nullcontext()
+                    )
+                    with timer:
+                        sleep(max(0.0, next_ready - monotonic()))
                 else:
                     break
                 continue
@@ -789,16 +1074,16 @@ def _checked_batches(
             completed, _ = wait(pending, timeout=wait_seconds, return_when=FIRST_COMPLETED)
             for future in completed:
                 index = pending.pop(future)
-                cluster = clusters[index]
-                if cluster is not None:
-                    queue = followers[cluster]
+                host = hosts[index]
+                if host is not None:
+                    queue = followers[host]
                     queue.popleft()
                     if queue:
-                        resumes_at = cooldown_until.get(cluster, 0.0)
+                        resumes_at = cooldown_until.get(host, 0.0)
                         if resumes_at > monotonic():
                             heappush(cooling, (resumes_at, queue[0]))
                         else:
-                            heappush(ready, queue[0])
+                            ready(queue[0])
                 try:
                     batch.extend(future.result())
                 except Exception:
@@ -898,6 +1183,45 @@ def _stamp_checked(session: Session, opportunity_ids: list[int], detected_at: da
     )
 
 
+def _remember_rate_limit(
+    session: Session, candidates: list[LivenessCandidate], detected_at: datetime
+) -> None:
+    opportunity = models.Opportunity
+    checked = cast(opportunity.meta["liveness_checked_at"].astext, DateTime(timezone=True))
+    previous = cast(opportunity.meta[RATE_LIMIT_DEFERRED_AT].astext, DateTime(timezone=True))
+    session.execute(
+        update(opportunity)
+        .where(
+            tuple_(opportunity.id, opportunity.apply_url).in_(
+                [(row.id, row.apply_url) for row in candidates]
+            ),
+            opportunity.status == "active",
+            without_safety_flag(),
+            without_manual_override(),
+            or_(checked.is_(None), checked < detected_at),
+            or_(previous.is_(None), previous < detected_at),
+        )
+        .values(
+            meta=func.coalesce(
+                func.nullif(opportunity.meta, text("'null'::jsonb")), text("'{}'::jsonb")
+            ).op("||")(
+                func.jsonb_build_object(
+                    RATE_LIMIT_DEFERRED_AT, detected_at.astimezone(timezone.utc).isoformat()
+                )
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _workday_tenant(candidate: LivenessCandidate) -> str | None:
+    endpoints = cxs_endpoints(candidate.apply_url)
+    if endpoints is None:
+        return None
+    tenant, site, _ = endpoints[0].split("/wday/cxs/", 1)[1].split("/")
+    return f"{tenant}|{site}"
+
+
 def _store_observations(
     session: Session,
     checks: list[tuple[LivenessCandidate, LivenessStatus]],
@@ -993,15 +1317,25 @@ def check_listing_liveness(
         raise ValueError("batch_size must be at least 1")
 
     detected_at = now or datetime.now(timezone.utc)
-    deadline = monotonic() + max_seconds
+    started = monotonic()
+    deadline = started + max_seconds
+    oldest_unselected: dict[str | None, datetime] = {}
     # Freeze every value before a commit can expire ORM state supplied by a caller.
     candidates = (
-        _select_freshness_candidates(session, limit=limit, rescue=rescue, now=detected_at)
+        _select_freshness_candidates(
+            session,
+            limit=limit,
+            rescue=rescue,
+            now=detected_at,
+            oldest_unselected=oldest_unselected,
+        )
         if freshness_mode or rescue
         else _select_candidates(session, limit=limit)
     )
     result = LivenessResult()
-    workday_checker = WorkdayLivenessChecker(deadline)
+    timing = LivenessTime()
+    limits = RequestLimits(deadline, timing)
+    workday_checker = WorkdayLivenessChecker(deadline, limits)
     forbidden_hosts = ForbiddenHosts()
     boards: dict[str, list[LivenessCandidate]] = defaultdict(list)
     if freshness_mode and not rescue and checker is None:
@@ -1011,6 +1345,29 @@ def check_listing_liveness(
     sweeps = {rows[0].id: (endpoint, rows) for endpoint, rows in boards.items() if len(rows) > 1}
     followers = {candidate.id for _, rows in sweeps.values() for candidate in rows[1:]}
     sweep_counts: dict[int, Counter[str]] = {}
+    deferred: list[LivenessCandidate] = []
+    processed: set[int] = set()
+    checked_ids: set[int] = set()
+
+    def record_rate_limit(candidate: LivenessCandidate) -> None:
+        deferred.append(candidate)
+        result.deferred_rate_limited += 1
+        result.by_source[_source_name(candidate)].deferred_rate_limited += 1
+
+    def record_tenant(
+        candidate: LivenessCandidate, status: CheckStatus, reason: str | None
+    ) -> None:
+        tenant = _workday_tenant(candidate)
+        if tenant is None:
+            return
+        verdict = {"alive": "verified", "closed": "absent"}.get(status, "unknown")
+        outcome = {
+            RATE_LIMIT_DEFERRED: "rate_limited",
+            "list_absent": "absent",
+            "list_unmatched": "unmatched",
+        }.get(reason, verdict)
+        result.workday_tenants[tenant][outcome] += 1
+
     slugs = (
         dict(
             session.execute(
@@ -1045,6 +1402,10 @@ def check_listing_liveness(
                 ]
             cluster = _workday_cluster(candidate.apply_url)
             sweep = sweeps.get(candidate.id)
+            if limits.deferred(_host_key(candidate.apply_url)):
+                return [
+                    _skip(row, RATE_LIMIT_DEFERRED) for row in (sweep[1] if sweep else [candidate])
+                ]
             if cluster is not None and workday_checker.forbidden.blocked(cluster):
                 return [_skip(row, "skipped_403") for row in (sweep[1] if sweep else [candidate])]
             if sweep is not None:
@@ -1053,7 +1414,8 @@ def check_listing_liveness(
                 return checks
             if rescue:
                 # Rescue is serial in the worker, at most one posting per second.
-                sleep(RESCUE_DELAY_SECONDS)
+                with timing.measure(_source_name(candidate), cluster, "sleep"):
+                    sleep(RESCUE_DELAY_SECONDS)
             board = (
                 (candidate.ats_type, candidate.ats_board_id)
                 if candidate.ats_type and candidate.ats_board_id
@@ -1066,9 +1428,12 @@ def check_listing_liveness(
                 allowed_board=board,
                 expected_title=candidate.title,
                 forbidden_hosts=forbidden_hosts,
+                limits=limits,
+                source=_source_name(candidate),
             )
-            if observation.get("failure_reason") == "skipped_403":
-                return [_skip(candidate, "skipped_403")]
+            reason = observation.get("failure_reason")
+            if reason in {"skipped_403", RATE_LIMIT_DEFERRED}:
+                return [_skip(candidate, reason)]
             return [(candidate, observation_liveness(observation), observation)]
 
         for batch in _checked_batches(
@@ -1078,6 +1443,7 @@ def check_listing_liveness(
             batch_size=batch_size,
             deadline=deadline,
             cooldown_until=workday_checker.cooldown_until,
+            timing=timing,
         ):
             checks = [(candidate, status) for candidate, status, _ in batch if status != "skipped"]
             observations = {
@@ -1126,9 +1492,15 @@ def check_listing_liveness(
                 }
 
             result.gone += len(gone_ids)
+            checked_ids.update(candidate.id for candidate, _ in checks)
             for candidate, status, observation in batch:
-                source = candidate.source if candidate.source in SOURCE_CADENCE else "other"
-                counts = result.by_source[source]
+                processed.add(candidate.id)
+                reason = observation.get("failure_reason") if observation else None
+                record_tenant(candidate, status, reason)
+                if reason == RATE_LIMIT_DEFERRED:
+                    record_rate_limit(candidate)
+                    continue
+                counts = result.by_source[_source_name(candidate)]
                 for total in (result, counts):
                     if status == "skipped":
                         total.skipped += 1
@@ -1148,9 +1520,38 @@ def check_listing_liveness(
                         total.inconclusive += 1
                         total.reasons[_inconclusive_reason(observation)] += 1
 
+    cutoff = min(monotonic(), deadline)
+    for candidate in candidates:
+        if candidate.id not in processed:
+            limited = limits.deferred(_host_key(candidate.apply_url), at=cutoff)
+            if limited:
+                record_rate_limit(candidate)
+            else:
+                result.timed_out = True
+            record_tenant(candidate, "skipped", RATE_LIMIT_DEFERRED if limited else None)
+        if candidate.id not in checked_ids and candidate.due_at is not None:
+            due_at = oldest_unselected.get(candidate.source, candidate.due_at)
+            oldest_unselected[candidate.source] = min(due_at, candidate.due_at)
+        result.by_source.setdefault(_source_name(candidate), LivenessSourceCounts())
+    if apply and deferred:
+        _remember_rate_limit(session, deferred, detected_at)
+        if commit_each_batch:
+            session.commit()
+
+    for source, due_at in oldest_unselected.items():
+        counts = result.by_source[source if source in SOURCE_CADENCE else "other"]
+        age = (detected_at - due_at).total_seconds() / 3600
+        counts.oldest_due_hours = max(counts.oldest_due_hours, age)
     for counts in sweep_counts.values():
         result.workday_list.update(counts)
-    result.timed_out = result.scanned + result.skipped < len(candidates) or bool(
-        result.workday_list["lock_or_budget"]
-    )
+    result.elapsed_seconds = monotonic() - started
+    result.timed_out |= bool(candidates) and result.elapsed_seconds >= max_seconds
+    result.timed_out |= bool(result.workday_list["lock_or_budget"])
+    result.source_time = {source: timing.totals(source=source) for source in result.by_source}
+    clusters = {_workday_cluster(candidate.apply_url) for candidate in candidates}
+    clusters.update(cluster for _, cluster, _ in timing.intervals)
+    result.workday_cluster_time = {
+        cluster: timing.totals(cluster=cluster) for cluster in clusters if cluster is not None
+    }
+    result.total_time = timing.totals()
     return result
