@@ -1239,6 +1239,53 @@ def test_direct_dedup_merge_upgrades_board_link_and_later_board_change_cannot_un
     assert changed == set()
 
 
+@pytest.mark.parametrize("dedup_path", ["title_match", "identity"])
+def test_current_board_link_replaces_a_former_boards_dead_link(db_session, seeded, dedup_path):
+    """Sophos moved Lever -> Ashby; matched rows kept 404ing Lever links (audit N-14)."""
+    old_board, new_board, company = seeded
+    company.ats_type = "lever"
+    old_raw, old_norm = _source_role("lever", "old-role", "https://jobs.lever.co/acme/1")
+    opportunity, _ = _ingest(db_session, old_board.id, company.id, old_raw, old_norm)
+    assert opportunity.primary_source == "lever"
+    company.ats_type = "ashby"
+    db_session.flush()
+    new_raw, new_norm = _source_role("ashby", "new-role", "https://jobs.ashbyhq.com/acme/1")
+    if dedup_path == "identity":
+        # A row merged before the fix: the Ashby raw already points at it.
+        company.ats_type = "lever"
+        _ingest(db_session, new_board.id, company.id, new_raw, new_norm)
+        company.ats_type = "ashby"
+        db_session.flush()
+        assert opportunity.apply_url == old_norm.apply_url
+    changed = set()
+    moved, is_new = _ingest(
+        db_session, new_board.id, company.id, new_raw, new_norm, changed_slugs=changed
+    )
+    db_session.flush()
+    assert not is_new and moved.id == opportunity.id
+    assert moved.apply_url == new_norm.apply_url
+    assert moved.primary_source == "ashby"
+    assert changed == {moved.slug}
+
+
+def test_a_second_direct_board_that_is_not_current_keeps_the_link(db_session, seeded):
+    current, other, company = seeded
+    company.ats_type = "lever"
+    raw, normalized = _source_role("lever", "current-role", "https://jobs.lever.co/acme/2")
+    opportunity, _ = _ingest(db_session, current.id, company.id, raw, normalized)
+    other_raw, other_norm = _source_role(
+        "greenhouse", "other-role", "https://boards.greenhouse.io/acme/jobs/2"
+    )
+    changed = set()
+    merged, is_new = _ingest(
+        db_session, other.id, company.id, other_raw, other_norm, changed_slugs=changed
+    )
+    assert not is_new and merged.id == opportunity.id
+    assert merged.apply_url == normalized.apply_url
+    assert merged.primary_source == "lever"
+    assert changed == set()
+
+
 def test_another_job_board_does_not_replace_the_canonical_link(db_session, seeded):
     first, second, company = seeded
     raw, normalized = _source_role("arbeitnow", "first-board", "https://arbeitnow.com/1")

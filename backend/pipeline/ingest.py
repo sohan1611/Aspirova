@@ -352,9 +352,27 @@ def _ensure_provenance(
 
 
 def _would_upgrade_direct_apply_url(opportunity: models.Opportunity, raw: RawListing) -> bool:
+    if raw.source_slug not in DIRECT_SOURCE_SLUGS:
+        return False
+    if classify_destination(opportunity.apply_url, None).kind == "job_board":
+        return True
+    return _left_former_board(opportunity, raw)
+
+
+def _left_former_board(opportunity: models.Opportunity, raw: RawListing) -> bool:
+    """The company's current board wins over a board it moved away from.
+
+    After an ATS move (Sophos: Lever -> Ashby) the new board's postings dedup
+    onto the old rows, keep them fresh, and leave the old ATS's dead apply
+    link in place: 41 live Sophos rows 404'd on 2026-12-10 (audit N-14).
+    A company has one ats_type, so this cannot flip-flop between two boards.
+    """
+    company = opportunity.company
     return (
-        raw.source_slug in DIRECT_SOURCE_SLUGS
-        and classify_destination(opportunity.apply_url, None).kind == "job_board"
+        opportunity.primary_source in DIRECT_SOURCE_SLUGS
+        and opportunity.primary_source != raw.source_slug
+        and company is not None
+        and company.ats_type == raw.source_slug
     )
 
 
