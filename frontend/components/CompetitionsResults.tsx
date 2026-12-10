@@ -95,6 +95,7 @@ export default function CompetitionsResults({ initialData }: CompetitionsResults
       >
         <FeedGrid
           emptyQuery={query.toString()}
+          suggestion={data.total === 0 ? data.suggestion : undefined}
           emptyFacets={facets}
           items={data.items}
           cols={3}
