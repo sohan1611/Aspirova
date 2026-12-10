@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest became 26.04 on 2026-12-07; Playwright --with-deps cannot find its font packages there
     timeout-minutes: 25
     defaults:
       run:
@@ -85,7 +85,7 @@ jobs:
 
   visitor-canary:
     # GitHub's datacenter IPs can be challenged. Check residential access manually.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest became 26.04 on 2026-12-07; Playwright --with-deps cannot find its font packages there
     timeout-minutes: 5
     env:
       SMOKE_SITE_URL: https://www.aspirova.org

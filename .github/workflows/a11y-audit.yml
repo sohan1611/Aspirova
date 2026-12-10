@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest became 26.04 on 2026-12-07; Playwright --with-deps cannot find its font packages there
     timeout-minutes: 20
     defaults:
       run:
