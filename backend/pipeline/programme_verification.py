@@ -10,8 +10,10 @@ from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
 import re
+import ssl
 from time import monotonic
 from time import sleep
+from typing import Literal, NamedTuple
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 from zoneinfo import ZoneInfo
@@ -73,6 +75,21 @@ _MONTH_RE = re.compile(
 )
 
 
+class CalendarPageResult(NamedTuple):
+    liveness: Literal["alive", "closed", "robots_disallowed", "inconclusive"]
+    html: str | None = None
+    error_class: str | None = None
+
+
+def _connect_error_class(exc: httpx.ConnectError) -> str:
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return "tls_error"
+        cause = cause.__cause__
+    return "connect_error"
+
+
 class CalendarPageFetcher:
     """Serial, robots-aware fetcher, including policy checks after redirects."""
 
@@ -112,16 +129,19 @@ class CalendarPageFetcher:
             self.robots[origin] = policy
         return self.robots[origin]
 
-    def fetch(self, url: str) -> tuple[str, str | None]:
+    def fetch(self, url: str) -> CalendarPageResult:
         try:
             for _ in range(6):
                 if urlsplit(url).scheme not in {"https", "http"}:
-                    return "inconclusive", None
-                policy = self._policy(url)
+                    return CalendarPageResult("inconclusive", error_class="bad_scheme")
+                try:
+                    policy = self._policy(url)
+                except httpx.HTTPError:
+                    return CalendarPageResult("inconclusive", error_class="robots_unavailable")
                 if policy is None:
-                    return "inconclusive", None
+                    return CalendarPageResult("inconclusive", error_class="robots_unavailable")
                 if not policy.can_fetch(USER_AGENT, url):
-                    return "robots_disallowed", None
+                    return CalendarPageResult("robots_disallowed", error_class="robots_disallowed")
                 delay = max(1, policy.crawl_delay(USER_AGENT) or policy.crawl_delay("*") or 1)
                 rate = policy.request_rate(USER_AGENT) or policy.request_rate("*")
                 if rate and rate.requests:
@@ -130,16 +150,32 @@ class CalendarPageFetcher:
                 if response.is_redirect:
                     url = urljoin(url, response.headers.get("location", ""))
                     continue
-                if response.status_code in {404, 410}:
-                    return "closed", None
+                status = response.status_code
+                if status in {404, 410}:
+                    return CalendarPageResult("closed", error_class="not_found")
+                if status in {403, 429}:
+                    return CalendarPageResult("inconclusive", error_class=f"http_{status}")
+                if response.is_server_error:
+                    return CalendarPageResult("inconclusive", error_class="http_5xx")
+                if response.is_client_error:
+                    return CalendarPageResult("inconclusive", error_class="http_other_4xx")
                 if not response.is_success:
-                    return "inconclusive", None
-                if "html" not in response.headers.get("content-type", "text/html"):
-                    return "alive", None
-                return "alive", response.text
+                    return CalendarPageResult("inconclusive", error_class="http_unexpected_status")
+                html = (
+                    response.text
+                    if "html" in response.headers.get("content-type", "text/html")
+                    else None
+                )
+                return CalendarPageResult("alive", html)
+        except httpx.TimeoutException:
+            return CalendarPageResult("inconclusive", error_class="timeout")
+        except httpx.ConnectError as exc:
+            return CalendarPageResult("inconclusive", error_class=_connect_error_class(exc))
+        except (httpx.InvalidURL, ValueError):
+            return CalendarPageResult("inconclusive", error_class="bad_url")
         except httpx.HTTPError:
-            return "inconclusive", None
-        return "inconclusive", None
+            return CalendarPageResult("inconclusive", error_class="http_error")
+        return CalendarPageResult("inconclusive", error_class="redirect_limit")
 
 
 _OFFICIAL_BOUNDARY_RE = re.compile(
@@ -489,7 +525,7 @@ def _close_overdue_editions(session: Session, *, edition_ids: list[int], now: da
             models.ProgrammeEdition.closes_precision.is_distinct_from("unknown"),
             models.ProgrammeEdition.closes_at < now,
         )
-        .values(status="closed", verified_at=now)
+        .values(status="closed")
     )
     session.flush()
     return int(result.rowcount or 0)

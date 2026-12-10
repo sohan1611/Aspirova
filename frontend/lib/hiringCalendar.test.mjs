@@ -5,12 +5,20 @@ import { testModuleLoader } from "../scripts/test-module.mjs";
 const {
   addDays, calendarDays, calendarParams, currentCycleYear, monthRange,
   openingInMonth, parseCalendarParams, presetRange, programmeSummaryName, rangeError, shiftMonth, todayIST, validDay, windowText,
-  calendarDeadlineEvent, categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
+  calendarDeadlineEvent, calendarVerificationText, categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
   filterCalendarItems, howToApply, isClosingSoon, keyDatesText, monthPrecisionItems, monthsInRange,
   officialDeadline, periodRange, registrationEvents, registrationMonths, selectOpenNow, stepPeriod, timelineWindow,
 } = testModuleLoader()("lib/hiringCalendar.ts");
 
 const today = "2026-11-13";
+
+test("official page copy distinguishes recent, stale and missing evidence", () => {
+  const checked = "2026-11-13T00:00:00+05:30";
+  const cutoff = Date.parse(checked) + 14 * 86_400_000;
+  assert.equal(calendarVerificationText(null, cutoff), "Not yet confirmed on the official site");
+  assert.equal(calendarVerificationText(checked, cutoff), "Official page checked 13 Nov 2026");
+  assert.equal(calendarVerificationText(checked, cutoff + 1), "Official page not confirmed since 13 Nov 2026");
+});
 
 test("compact programme names include the organiser without repeating names or acronyms", () => {
   const cases = [

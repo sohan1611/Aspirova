@@ -11,6 +11,10 @@ export function deadlineTone(deadlineIso: string, now: Date): DeadlineTone | nul
     Date.UTC(deadline.getFullYear(), deadline.getMonth(), deadline.getDate()) -
     Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
   ) / 86_400_000;
+  return deadlineToneForDays(days);
+}
+
+export function deadlineToneForDays(days: number): DeadlineTone | null {
   if (days < 0) return null;
   if (days <= 1) return "imminent";
   if (days <= 7) return "near";

@@ -1,8 +1,12 @@
 """Daily conservative calendar refresh. Usage: uv run python -m scripts.refresh_calendar."""
 
-from datetime import datetime
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 import json
 import logging
+import os
+from pathlib import Path
+from typing import TypedDict
 
 import httpx
 from sqlalchemy import select
@@ -10,11 +14,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
 from core.db import make_engine
-from core.calendar_reconciliation import reconcile_calendar
+from core.calendar_public import build_calendar
+from core.calendar_reconciliation import CalendarReconciliation, reconcile_calendar
 from core.hiring_calendar import (
     DEADLINE_FIELDS,
     IST,
     IST_NAME,
+    calendar_closing_boundary,
     calendar_metadata,
     hard_closing,
     has_rolling_deadline,
@@ -26,12 +32,89 @@ from core.hiring_calendar import (
 from core.models import Programme, ProgrammeEdition
 from pipeline.programme_verification import (
     CalendarPageFetcher,
+    CalendarPageResult,
     extract_official_calendar_boundaries,
 )
 from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 from scripts.import_calendar import import_calendar
 
 logger = logging.getLogger(__name__)
+
+
+class CalendarRefreshSummary(TypedDict):
+    imported: int
+    skipped: int
+    checked: int
+    updated: int
+    rolled: int
+    errors: int
+    verification: dict[tuple[str, str | None], list[str]]
+
+
+def warn_upcoming_unconfirmed(programme: Programme, *, error_class: str, now: datetime) -> None:
+    today = now.astimezone(IST).date()
+    horizon = today + timedelta(days=14)
+    calendar = build_calendar(
+        [programme], today, horizon, categories=[], statuses=[], q="", now=now
+    )
+    boundaries: list[tuple[date, str]] = []
+    for item in calendar.items:
+        edition = item.edition
+        if edition.status == "closed":
+            continue
+        closing = calendar_closing_boundary(edition.closes_at, edition.closes_timezone)
+        for kind, value in (
+            ("opens", edition.opens_at),
+            ("closes", None if item.metadata.deadline_rolling else closing),
+        ):
+            if value is not None and today <= (day := value.astimezone(IST).date()) <= horizon:
+                boundaries.append((day, kind))
+    if boundaries:
+        day, kind = min(boundaries, key=lambda boundary: boundary[0])
+        print(f"::warning::Calendar {programme.slug} class={error_class} {kind}={day.isoformat()}")
+
+
+def write_summary(summary: CalendarRefreshSummary, reconciliation: CalendarReconciliation) -> None:
+    groups = summary["verification"]
+    unconfirmed = sum(
+        len(slugs)
+        for (outcome, _), slugs in groups.items()
+        if outcome in {"inconclusive", "robots_disallowed"}
+    )
+    closed = len(groups.get(("closed", "not_found"), []))
+    lines = [
+        "## import_coverage",
+        "",
+        f"- Imported {summary['imported']} of {reconciliation.source_rows} source rows",
+        f"- Published {reconciliation.published_total} ({reconciliation.published_dated} dated, "
+        f"{reconciliation.published_rolling} rolling)",
+        f"- Skipped {summary['skipped']}; pending import {len(reconciliation.pending_import)}; "
+        f"unexplained {len(reconciliation.unexplained)}",
+        "",
+        "## verification",
+        "",
+        f"- Checked {summary['checked']} programme pages",
+        f"- Alive {len(groups.get(('alive', None), []))}",
+        f"- Unconfirmed {unconfirmed}",
+        f"- Closed {closed} (HTTP 404/410)",
+        f"- Refresh failures {summary['errors'] - unconfirmed - closed}",
+        f"- Edition changes {summary['updated']}; projected editions {summary['rolled']}",
+        "",
+        "| Liveness | Error class | Count | Programmes |",
+        "| --- | --- | ---: | --- |",
+    ]
+    failures = [
+        (outcome, error_class, slugs)
+        for (outcome, error_class), slugs in groups.items()
+        if error_class is not None
+    ]
+    for outcome, error_class, slugs in sorted(failures):
+        lines.append(f"| {outcome} | {error_class} | {len(slugs)} | {', '.join(sorted(slugs))} |")
+    report = "\n".join(lines) + "\n"
+    print(report, end="")
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary_path).open("a", encoding="utf-8") as handle:
+            handle.write(report + "\n")
 
 
 def apply_page(
@@ -123,9 +206,18 @@ def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) 
 
 def refresh_calendar(
     session: Session, fetcher: CalendarPageFetcher, *, now: datetime | None = None
-) -> dict[str, int]:
+) -> CalendarRefreshSummary:
     now = now or datetime.now(IST)
-    summary = {**import_calendar(session), "checked": 0, "updated": 0, "rolled": 0, "errors": 0}
+    imported = import_calendar(session)
+    summary: CalendarRefreshSummary = {
+        "imported": imported["imported"],
+        "skipped": imported["skipped"],
+        "checked": 0,
+        "updated": 0,
+        "rolled": 0,
+        "errors": 0,
+        "verification": defaultdict(list),
+    }
     programmes = list(
         session.scalars(
             select(Programme)
@@ -148,15 +240,21 @@ def refresh_calendar(
                     continue
                 latest = max(editions, key=lambda edition: edition.year)
                 try:
-                    liveness, html = fetcher.fetch(programme.url)
+                    page = fetcher.fetch(programme.url)
                 except Exception as exc:
                     logger.warning(
                         "Calendar %s fetch failed (%s)", programme.slug, type(exc).__name__
                     )
-                    liveness, html = "inconclusive", None
+                    page = CalendarPageResult("inconclusive", error_class="fetch_error")
                 summary["checked"] += 1
-                logger.info("Calendar %s liveness=%s", programme.slug, liveness)
-                if liveness in {"inconclusive", "robots_disallowed", "closed"}:
+                summary["verification"][page.liveness, page.error_class].append(programme.slug)
+                logger.info(
+                    "Calendar %s liveness=%s class=%s",
+                    programme.slug,
+                    page.liveness,
+                    page.error_class or "-",
+                )
+                if page.liveness != "alive":
                     summary["errors"] += 1
                 for edition in editions:
                     # Intake applications can fall in the preceding year.
@@ -164,12 +262,20 @@ def refresh_calendar(
                     cycle_start = month_date(max(1, edition.year - 1), 1)
                     changed = apply_page(
                         edition,
-                        (html if edition is latest and not meta.get("recurrence") else None),
+                        # A missing page never closes an edition. Date-driven
+                        # transitions still apply independently of liveness.
+                        (
+                            page.html
+                            if edition is latest
+                            and page.liveness == "alive"
+                            and not meta.get("recurrence")
+                            else None
+                        ),
                         now=now,
                         cycle_start=cycle_start,
                         deadline_rolling=has_rolling_deadline(meta, edition.notes),
                     )
-                    if edition is latest and liveness == "alive":
+                    if edition is latest and page.liveness == "alive":
                         edition.verified_at = now
                     summary["updated"] += int(changed)
                     summary["rolled"] += int(roll_forward(session, edition, now=now))
@@ -193,6 +299,11 @@ def refresh_calendar(
                             ProgrammeEdition.year == latest.year + 1,
                         )
                     )
+                if page.liveness != "alive":
+                    session.expire(programme, ["editions"])
+                    warn_upcoming_unconfirmed(
+                        programme, error_class=page.error_class or "fetch_error", now=now
+                    )
         except Exception as exc:
             summary["errors"] += 1
             # Exception text may contain DB parameters. Only log the type.
@@ -213,7 +324,7 @@ def main() -> None:
             "Calendar reconciliation %s", json.dumps(reconciliation.to_dict(), sort_keys=True)
         )
         failed = bool(reconciliation.pending_import or reconciliation.unexplained)
-    logger.info("Calendar summary %s", summary)
+    write_summary(summary, reconciliation)
     if failed:
         raise SystemExit(1)
 

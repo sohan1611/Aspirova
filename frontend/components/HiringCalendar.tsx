@@ -15,20 +15,16 @@ import { ProgrammeWatchSummary } from "@/components/calendar/ProgrammeWatches";
 import { calendarParams, collapseRecurrences, fetchCalendar, filterCalendarItems, monthRange, parseCalendarParams, registrationEvents, todayIST } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery, CalendarResponse } from "@/lib/hiringCalendar";
 
-export default function HiringCalendar({ initialQuery, initialData }: {
-  initialQuery: CalendarQuery; initialData: CalendarResponse | null;
-}) {
-  return <HiringCalendarContent initialQuery={initialQuery} initialData={initialData} />;
-}
-
-function HiringCalendarContent({ initialQuery, initialData }: {
-  initialQuery: CalendarQuery; initialData: CalendarResponse | null;
+export default function HiringCalendar({ initialQuery, initialData, initialNow }: {
+  initialQuery: CalendarQuery; initialData: CalendarResponse | null; initialNow: number;
 }) {
   const [query, setQuery] = useState(initialQuery);
-  const [state, setState] = useState<ListState<CalendarResponse> | null>(initialData ? loadedList(initialData, initialData.items.length + initialData.rolling.length, initialData.loadedAt) : failedList<CalendarResponse>(null));
+  const [state, setState] = useState<ListState<CalendarResponse> | null>(() => initialData ? loadedList(initialData, initialData.items.length + initialData.rolling.length, initialData.loadedAt ?? initialNow) : failedList<CalendarResponse>(null));
   const data = state?.data ?? null;
   const error = state?.status === "failed";
-  const [today, setToday] = useState(initialQuery.from);
+  const [now, setNow] = useState(initialNow);
+  const clock = new Date(now);
+  const today = now === initialNow ? initialQuery.from : todayIST(clock);
   const [search, setSearch] = useState(initialQuery.q);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -54,16 +50,19 @@ function HiringCalendarContent({ initialQuery, initialData }: {
   useEffect(() => {
     const restore = () => {
       if (searchTimer.current) clearTimeout(searchTimer.current);
-      const next = parseCalendarParams(new URLSearchParams(window.location.search), todayIST());
+      const current = new Date();
+      const next = parseCalendarParams(new URLSearchParams(window.location.search), todayIST(current));
       queryRef.current = next;
       setQuery(next);
       setSearch(next.q);
-      setToday(todayIST());
+      setNow(current.getTime());
     };
     queueMicrotask(restore);
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
     window.addEventListener("popstate", restore);
     return () => {
       window.removeEventListener("popstate", restore);
+      clearInterval(timer);
       if (searchTimer.current) clearTimeout(searchTimer.current);
     };
   }, []);
@@ -116,7 +115,7 @@ function HiringCalendarContent({ initialQuery, initialData }: {
     const entries = [...(data?.items ?? []), ...(data?.rolling ?? [])];
     return [...new Map(entries.map((item) => [item.id, item])).values()];
   }, [data]);
-  const filtered = filterCalendarItems(all, query, today);
+  const filtered = filterCalendarItems(all, query, today, clock);
   const rollingIds = new Set(data?.rolling.map((item) => item.id) ?? []);
   const undated = filtered.filter((item) => rollingIds.has(item.id) || !registrationEvents(item).length);
   const dated = filtered.filter((item) => !undated.includes(item));
@@ -136,10 +135,11 @@ function HiringCalendarContent({ initialQuery, initialData }: {
         items={all}
         countsKnown={!!data && !error && !loading}
         today={today}
+        now={clock}
         onChange={changeWithSearch}
         onClear={clearFilters}
       />
-      {!error && <OpenNow items={filtered} today={today} onSelect={selectItem} />}
+      {!error && <OpenNow items={filtered} today={today} now={clock} onSelect={selectItem} />}
       <div id="calendar-results" tabIndex={-1} ref={fallbackFocus} className="min-w-0 scroll-mt-20 space-y-4 outline-none">
         <PeriodControl query={query} today={today} onChange={changeWithSearch} />
         <div role="status" aria-live="polite" className="flex min-h-5 flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -150,8 +150,8 @@ function HiringCalendarContent({ initialQuery, initialData }: {
             </>
           ) : !error && data ? <span>{count} {count === 1 ? "programme" : "programmes"}</span> : null}
         </div>
-        {error && <ListingFailure retry={() => setRetry(value => value + 1)} loadedAt={data && count > 0 ? state?.loadedAt : null} pending={loading} />}
-        {state?.loadedAt && !error && <ListingSnapshotNotice loadedAt={state.loadedAt} expiresAt={data?.expiresAt} />}
+        {error && <ListingFailure retry={() => setRetry(value => value + 1)} loadedAt={data && count > 0 ? state?.loadedAt : null} pending={loading} now={now} />}
+        {state?.loadedAt && !error && <ListingSnapshotNotice loadedAt={state.loadedAt} expiresAt={data?.expiresAt} now={now} />}
         {!data && loading && (
           <div className="space-y-3" aria-label="Loading calendar">
             <Skeleton className="h-24 motion-reduce:animate-none" />
@@ -191,6 +191,7 @@ function HiringCalendarContent({ initialQuery, initialData }: {
         query={query}
         recurringRule={collapsed.recurring.find(({ item }) => item.programme.slug === selectedItem?.programme.slug)?.rule}
         loading={loading}
+        now={now}
         onClose={() => change({ ...query, item: "" })}
         onRestoreFocus={() => {
           if (lastTrigger.current?.isConnected) lastTrigger.current.focus();
