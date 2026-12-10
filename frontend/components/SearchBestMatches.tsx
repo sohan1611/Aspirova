@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useId } from "react";
 import CompanyFavicon from "@/components/CompanyFavicon";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import { windowText } from "@/lib/hiringCalendar";
 import { useSearchRelatedResults } from "@/lib/listingResults";
 import { safeExternalUrl } from "@/lib/safeUrl";
@@ -44,7 +45,7 @@ export function SearchBestMatchesView({ data, q, excludeCompanyNames }: {
                 <span className="font-medium">{edition.basis === "official" ? "Official" : "Tentative · historical trend"}</span>
                 {" · "}{windowText({ edition, metadata: { deadline_rolling: programme.deadline_rolling } })}
               </> : "Dates not announced yet"}</p>
-              {officialUrl && <a href={officialUrl} target="_blank" rel="noopener noreferrer" className={`${linkClass} mt-1 break-all text-sm`}>Official site ↗ · {new URL(officialUrl).hostname}</a>}
+              {officialUrl && <GatedExternalLink href={officialUrl} className={`${linkClass} mt-1 break-all text-sm`}>Official site ↗ · {new URL(officialUrl).hostname}</GatedExternalLink>}
             </article>
           );
         })}

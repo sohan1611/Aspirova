@@ -1,7 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammeWatchButton } from "./ProgrammeWatches";
 import { categoryColour, categoryLabel, howToApply, keyDatesText } from "@/lib/hiringCalendar";
@@ -42,9 +42,9 @@ export function applicationDeadline(item: CalendarItem): string | null {
 export function OfficialLink({ item }: { item: CalendarItem }) {
   const url = safeExternalUrl(item.programme.url);
   if (!url) return <p className="text-xs text-muted-foreground">Application link awaiting confirmation. See how to apply.</p>;
-  return <Button asChild variant={item.is_open_now ? "default" : "outline"} className="min-h-11">
-    <a href={url} target="_blank" rel="noopener noreferrer"><DeadlineSwitch deadline={applicationDeadline(item)} expired="Official site">{item.is_open_now ? "Apply now →" : "Official site"}</DeadlineSwitch><ArrowUpRight aria-hidden="true" /></a>
-  </Button>;
+  return <GatedExternalLink asButton href={url} variant={item.is_open_now ? "default" : "outline"} className="min-h-11">
+    <DeadlineSwitch deadline={applicationDeadline(item)} expired="Official site">{item.is_open_now ? "Apply now →" : "Official site"}</DeadlineSwitch><ArrowUpRight aria-hidden="true" />
+  </GatedExternalLink>;
 }
 
 export function HowToApply({ item }: { item: CalendarItem }) {

@@ -4,12 +4,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import CompanyFavicon from "@/components/CompanyFavicon";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import DeadlineTime from "@/components/calendar/DeadlineTime";
 import { deadlineDate } from "@/lib/calendar";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { getProgramme } from "@/lib/api";
 import { formatDate, formatDateUtc } from "@/lib/date";
 import { safeExternalUrl } from "@/lib/safeUrl";
@@ -110,16 +110,14 @@ function EditionRow({
         </p>
       )}
       {editionSourceUrl && (
-        <a
+        <GatedExternalLink
           href={editionSourceUrl}
-          target="_blank"
-          rel="noopener noreferrer"
           className="mt-3 inline-flex max-w-full items-center gap-1.5 break-all text-sm font-medium text-primary underline-offset-4 transition-colors hover:text-primary/80 hover:underline"
         >
           Edition source
           <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="sr-only"> (opens in a new tab)</span>
-        </a>
+        </GatedExternalLink>
       )}
     </li>
   );
@@ -233,29 +231,17 @@ export default async function ProgrammePage({ params }: PageProps) {
         >
           <div>
             <div className="flex flex-wrap gap-3">
-              <Button size="lg" variant={isOpen ? "default" : "outline"} asChild>
-                <a
-                  href={officialUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <DeadlineSwitch deadline={deadline} expired="Official programme page">{isOpen ? "Official application page" : "Official programme page"}</DeadlineSwitch>
+              <GatedExternalLink asButton href={officialUrl} size="lg" variant={isOpen ? "default" : "outline"}>
+                <DeadlineSwitch deadline={deadline} expired="Official programme page">{isOpen ? "Official application page" : "Official programme page"}</DeadlineSwitch>
+                <ExternalLink className="size-4" aria-hidden="true" />
+                <span className="sr-only"> (opens in a new tab)</span>
+              </GatedExternalLink>
+              {showEditionSource && (
+                <GatedExternalLink asButton href={currentSourceUrl ?? officialUrl} size="lg" variant="outline">
+                  Current edition source
                   <ExternalLink className="size-4" aria-hidden="true" />
                   <span className="sr-only"> (opens in a new tab)</span>
-                </a>
-              </Button>
-              {showEditionSource && (
-                <Button size="lg" variant="outline" asChild>
-                  <a
-                    href={currentSourceUrl ?? officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Current edition source
-                    <ExternalLink className="size-4" aria-hidden="true" />
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </a>
-                </Button>
+                </GatedExternalLink>
               )}
             </div>
             <p className="mt-3 max-w-2xl text-xs leading-5 text-muted-foreground">
@@ -290,16 +276,14 @@ export default async function ProgrammePage({ params }: PageProps) {
             </section>
             <section className="rounded-xl border border-border bg-card p-5 shadow-soft">
               <p className="eyebrow">Official home</p>
-              <a
+              <GatedExternalLink
                 href={officialUrl}
-                target="_blank"
-                rel="noopener noreferrer"
                 className="mt-3 inline-flex max-w-full items-center gap-1.5 break-all text-sm font-medium text-primary underline-offset-4 transition-colors hover:text-primary/80 hover:underline"
               >
                 <Globe2 className="size-4 shrink-0" aria-hidden="true" />
                 {programme.url}
                 <span className="sr-only"> (opens in a new tab)</span>
-              </a>
+              </GatedExternalLink>
             </section>
           </aside>
         </div>

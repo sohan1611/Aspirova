@@ -1,3 +1,4 @@
+import GatedExternalLink from "@/components/GatedExternalLink";
 import { programmeEligibility, UNCONFIRMED_ELIGIBILITY } from "@/lib/programmeEligibility";
 import { safeExternalUrl } from "@/lib/safeUrl";
 
@@ -7,6 +8,6 @@ export default function ProgrammeEligibility({ value, officialUrl }: {
   const text = programmeEligibility(value);
   const href = safeExternalUrl(officialUrl);
   return text === UNCONFIRMED_ELIGIBILITY && href
-    ? <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{text}<span className="sr-only"> (opens in a new tab)</span></a>
+    ? <GatedExternalLink href={href} className="inline-flex min-h-11 items-center text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{text}<span className="sr-only"> (opens in a new tab)</span></GatedExternalLink>
     : <span>{text}</span>;
 }

@@ -50,7 +50,7 @@ test("strip labels entities, canonical pages, honest official host and official 
   assert.match(html, />Company<\/p>/);
   assert.match(html, /12 open roles/);
   assert.match(html, /Official site ↗ · summerofcode.withgoogle.com/);
-  assert.match(html, /href="https:\/\/summerofcode.withgoogle.com\/programs\?cycle=2027" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html, /href="https:\/\/summerofcode.withgoogle.com\/programs\?cycle=2027" target="_blank" rel="noopener noreferrer"[^>]* data-apply-gate="[^"]+"/);
   assert.match(html, /<span class="font-medium">Official<\/span> · Opens 1 Feb 2027 · Deadline 31 Mar 2027/);
   assert.doesNotMatch(html, /aria-live/);
   assert.ok(html.indexOf("Programme ·") < html.indexOf(">Company</p>"));
