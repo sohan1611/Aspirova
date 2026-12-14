@@ -2,6 +2,7 @@ import { withBuildFallback } from "@/lib/buildFallback";
 import type { Metadata } from "next";
 import { cache } from "react";
 import { type FeedParams, getFeed } from "@/lib/api";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import { ROLE_OPTIONS } from "@/lib/roleSignalQuery";
 
 export type BrowseCategory = "internship" | "job";
@@ -97,7 +98,7 @@ function categoryPages(category: BrowseCategory): BrowseConfig[] {
       query: {
         category,
         role: role.value,
-        prefer_country: "IN",
+        prefer_country: SERVER_DEFAULT_COUNTRY,
         status: "open",
         limit: BROWSE_LIMIT,
       },

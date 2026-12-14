@@ -11,7 +11,7 @@ export default function FeedCountryPreference({
   preferredCountry: string | null;
 }) {
   const country = getCountry(countryCode);
-  if (!country) return null;
+  if (!country) return <span aria-hidden="true" className="mt-1 block min-h-4" />;
   return (
     <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
       {preferredCountry && <span>Showing {country.name} first</span>}

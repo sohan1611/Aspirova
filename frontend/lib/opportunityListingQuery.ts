@@ -26,7 +26,7 @@ export interface OpportunityListingRequest {
   forStudents: boolean;
   students?: boolean;
   filters: FeedParams;
-  prefer_country?: string;
+  prefer_country?: string | null;
   canReusePrerendered: boolean;
   usesServerPagination: boolean;
 }
@@ -274,7 +274,7 @@ export function loadOpportunityListingData(
   return getFeed(
     {
       ...request.filters,
-      prefer_country: request.prefer_country ?? request.filters.prefer_country,
+      prefer_country: request.prefer_country === null ? undefined : request.prefer_country ?? request.filters.prefer_country,
       sort: request.sort,
       students: request.students,
       page: request.page,

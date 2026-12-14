@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { ListingSnapshotNotice, ListingUnavailable } from "@/components/ListingFeedback";
+import FeedCountryPreference from "@/components/FeedCountryPreference";
 import FeedGrid from "@/components/FeedGrid";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import FeedResults from "@/components/FeedResults";
@@ -13,6 +14,7 @@ import { withBuildFallback } from "@/lib/buildFallback";
 import { getFeed, getStats, getTrending } from "@/lib/api";
 import { fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalendar";
 import { type FeedResultData, defaultFeedRequest, loadFeedData } from "@/lib/feedQuery";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import { feedCardData } from "@/lib/opportunityCardData";
 import type { StatsResponse } from "@/lib/types";
 
@@ -57,6 +59,7 @@ function DefaultFeed({
             {typeof data.open_total === "number"
               ? `${data.open_total.toLocaleString("en-IN")} open jobs and internships`
               : `${data.total.toLocaleString("en-IN")} opportunities`}
+            <FeedCountryPreference countryCode={SERVER_DEFAULT_COUNTRY} preferredCountry={SERVER_DEFAULT_COUNTRY} />
           </p>
         </div>
         <TopCompanies />

@@ -1,6 +1,7 @@
 import { withBuildFallback } from "@/lib/buildFallback";
 import type { Metadata } from "next";
 import { type FeedParams, getFeed } from "@/lib/api";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import type { OpportunityListingPath } from "@/lib/opportunityListingQuery";
 import { buildPagePath } from "@/lib/pagination";
 
@@ -98,7 +99,7 @@ export async function loadLandingPage(
   page: number,
 ) {
   return (await withBuildFallback(
-    () => getFeed({ ...config.query, page, limit: LANDING_LIMIT }, LANDING_REVALIDATE),
+    () => getFeed({ prefer_country: SERVER_DEFAULT_COUNTRY, ...config.query, page, limit: LANDING_LIMIT }, LANDING_REVALIDATE),
     data => data.items.length,
   )).data;
 }

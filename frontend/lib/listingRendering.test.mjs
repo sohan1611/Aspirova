@@ -17,17 +17,41 @@ const overrides = {
   "@/components/ui/button": { Button },
   "@/components/FeedNavigation": { FeedNavigationProvider: container, useFeedNavigation: () => ({ isFeedPending: false }) },
   "@/lib/listingResults": { useListingResults: () => ({ settled, retry() {} }), useSearchRelatedResults: () => null },
-  "@/lib/feedPreference": { useFeedCountry: () => "IN", usePreferredCountry: () => null },
+  "@/lib/feedPreference": { useFeedPreference: () => ({ countryCode: "IN", preferredCountry: "IN", hydrated: false }) },
   "@/components/OpportunityCard": component(({ item }) => React.createElement("article", null, item.title)),
   "@/components/OpportunityCardSkeleton": component(() => React.createElement("div", { "data-skeleton": true })),
   "@/lib/externalCompanies": { findExternalCompany: () => undefined },
 };
-for (const name of ["FeedCountryPreference", "FeedViewControls", "ForYouControl", "MostViewed", "PersonalisePrompt", "SearchFilters", "SourceCompanyCard", "TopCompanies", "RecentlyViewed", "HomeDesk", "SignedOutHero", "StatsBar"]) overrides["@/components/" + name] = hidden;
+for (const name of ["FeedViewControls", "ForYouControl", "MostViewed", "PersonalisePrompt", "SearchFilters", "SourceCompanyCard", "TopCompanies", "RecentlyViewed", "HomeDesk", "SignedOutHero", "StatsBar"]) overrides["@/components/" + name] = hidden;
 
 function renderer(fetch = async () => { throw new Error("Unexpected API request"); }, globals = {}) {
   const load = testModuleLoader(overrides, { fetch, ...globals });
   return { load, render: () => renderToStaticMarkup(React.createElement(load("components/FeedResults.tsx").default, { initialData: empty, trendingItems: [] })) };
 }
+
+test("the static home and landing fallbacks label their initial India order", async () => {
+  const suspend = component(() => { throw new Promise(() => {}); });
+  const load = testModuleLoader({
+    ...overrides,
+    "@/components/FeedResults": suspend,
+    "@/components/OpportunityLandingResults": suspend,
+  }, {
+    fetch: async url => {
+      if (url.includes("/calendar?")) return Response.json({ items: [], rolling: [], months: [], from: "2026-11-18", to: "2027-11-17" });
+      if (url.endsWith("/stats")) return Response.json({ opportunities: 0 });
+      return Response.json(empty);
+    },
+  });
+  const home = await load("app/(feed)/page.tsx").default();
+  const landing = React.createElement(load("components/OpportunityLandingPage.tsx").default, {
+    initialData: empty, title: "Jobs", intro: "Jobs", basePath: "/jobs", query: { category: "job" }, page: 1, limit: 20,
+  });
+  for (const element of [home, landing]) {
+    const html = renderToStaticMarkup(element);
+    assert.match(html, /Showing India first/);
+    assert.match(html, /Show global order/);
+  }
+});
 
 for (const label of ["main feed", "search"]) {
   for (const status of [429, 500, 502, 503, 504, "network", "invalid JSON"]) {
