@@ -18,7 +18,8 @@ import {
 } from "@/components/OpportunityListingFilters";
 import { Button } from "@/components/ui/button";
 import type { FeedParams } from "@/lib/api";
-import { useFeedCountry, usePreferredCountry } from "@/lib/feedPreference";
+import { resolveFeedOrder } from "@/lib/feedOrder";
+import { useFeedPreference } from "@/lib/feedPreference";
 import type { FeedResultData } from "@/lib/feedQuery";
 import { useListingResults } from "@/lib/listingResults";
 import { ROLE_FILTER_KEYS } from "@/lib/roleSignalQuery";
@@ -64,10 +65,9 @@ export default function OpportunityLandingResults({
   });
   const [facetsRequested, setFacetsRequested] = useState(false);
   const { data: facetsData, facetsStatus } = useOpportunityListingFacets(baseQuery, facetsRequested);
-  const countryCode = useFeedCountry();
-  const preferredCountry = usePreferredCountry();
+  const { countryCode, preferredCountry, hydrated } = useFeedPreference();
   const preferenceApplies =
-    ["/jobs", "/internships", "/remote"].includes(basePath) &&
+    (request.canReusePrerendered || ["/jobs", "/internships", "/remote"].includes(basePath)) &&
     !request.q &&
     !request.filters.scope &&
     !request.filters.country &&
@@ -75,7 +75,9 @@ export default function OpportunityLandingResults({
     !query.has("country") &&
     request.sort !== "deadline";
   const preference = preferenceApplies ? preferredCountry : null;
-  const queryKey = JSON.stringify([query.toString(), request.page, preference]);
+  const order = resolveFeedOrder(preference, hydrated);
+  const prefer_country = order.prefer_country ?? (request.canReusePrerendered && preferenceApplies ? null : undefined);
+  const queryKey = JSON.stringify([query.toString(), request.page, prefer_country]);
 
   // Results are held outside React, keyed by the query string - see
   // lib/listingResults.ts for why component state could not hold them on these
@@ -83,10 +85,11 @@ export default function OpportunityLandingResults({
   const { settled, retry } = useListingResults(
     basePath,
     queryKey,
-    !request.canReusePrerendered || preference !== null,
-    () => loadOpportunityListingData({ ...request, prefer_country: preference ?? undefined }),
+    !request.canReusePrerendered || order.shouldRefetch,
+    () => loadOpportunityListingData({ ...request, prefer_country }),
     initialData,
     request.q,
+    hydrated,
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.

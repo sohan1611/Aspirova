@@ -1,5 +1,6 @@
 import { ELIGIBILITY_FILTER_KEYS, parseEligibilityParams } from "@/lib/eligibility";
 import { type FeedParams, getFeed, getForYou, searchOpportunities } from "@/lib/api";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import { parseRoleSignalParams, ROLE_FILTER_KEYS } from "@/lib/roleSignalQuery";
 import { parseSortParams, type UiSort } from "@/lib/sortParams";
 import type { OpportunityListItem } from "@/lib/types";
@@ -205,5 +206,5 @@ export function loadFeedData(
 // at all. Anything a visitor's URL adds makes isCleanDefaultFeed false, which is
 // the client component's signal to fetch instead of reusing the prerender.
 export function defaultFeedRequest(): FeedRequest {
-  return parseFeedRequest(new URLSearchParams());
+  return { ...parseFeedRequest(new URLSearchParams()), prefer_country: SERVER_DEFAULT_COUNTRY };
 }

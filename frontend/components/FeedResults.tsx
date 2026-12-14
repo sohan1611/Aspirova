@@ -15,7 +15,8 @@ import PersonalisePrompt from "@/components/PersonalisePrompt";
 import SearchFilters from "@/components/SearchFilters";
 import TopCompanies from "@/components/TopCompanies";
 import { Button } from "@/components/ui/button";
-import { useFeedCountry, usePreferredCountry } from "@/lib/feedPreference";
+import { resolveFeedOrder } from "@/lib/feedOrder";
+import { useFeedPreference } from "@/lib/feedPreference";
 import { findExternalCompany } from "@/lib/externalCompanies";
 import { type FeedResultData, loadFeedData, parseFeedRequest } from "@/lib/feedQuery";
 import { useListingResults } from "@/lib/listingResults";
@@ -47,8 +48,7 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
   const query = new URLSearchParams(searchParams.toString());
   const request = parseFeedRequest(query);
 
-  const countryCode = useFeedCountry();
-  const preferredCountry = usePreferredCountry();
+  const { countryCode, preferredCountry, hydrated } = useFeedPreference();
   const preferenceApplies =
     !request.q &&
     !request.isForYou &&
@@ -56,7 +56,8 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
     !query.has("country") &&
     request.sort !== "deadline";
   const preference = preferenceApplies ? preferredCountry : null;
-  const queryKey = JSON.stringify([query.toString(), preference]);
+  const { shouldRefetch, prefer_country } = resolveFeedOrder(preference, hydrated);
+  const queryKey = JSON.stringify([query.toString(), prefer_country]);
 
   // Results are held outside React, keyed by route plus query string - see
   // lib/listingResults.ts for why component state could not hold them on these
@@ -64,10 +65,11 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
   const { settled, retry } = useListingResults(
     "/",
     queryKey,
-    !request.canReusePrerenderedFeed || preference !== null,
-    () => loadFeedData({ ...request, prefer_country: preference ?? undefined }),
+    !request.canReusePrerenderedFeed || shouldRefetch,
+    () => loadFeedData({ ...request, prefer_country }),
     initialData,
     request.q,
+    hydrated,
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.

@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { getCountry } from "@/lib/countries";
 import { useStoredCountryCode } from "@/lib/country";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import { useHydrated } from "@/lib/useHydrated";
 
 export const FEED_ORDER_STORAGE_KEY = "aspirova.feedOrder";
@@ -35,23 +36,21 @@ export function setGlobalFeedOrder(global: boolean): void {
   window.dispatchEvent(new Event(FEED_ORDER_EVENT));
 }
 
-// Also used for the opt-in label while global order is selected.
-export function useFeedCountry(): string | null {
-  const storedCountry = useStoredCountryCode();
-  const hydrated = useHydrated();
-  if (!hydrated) return null;
+function browserFeedCountry(storedCountry: string | null): string | null {
   const country = getCountry(storedCountry);
   if (country) return country.code;
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return zone === "Asia/Kolkata" || zone === "Asia/Calcutta" ? "IN" : null;
+    return zone === "Asia/Kolkata" || zone === "Asia/Calcutta" ? SERVER_DEFAULT_COUNTRY : null;
   } catch {
     return null;
   }
 }
 
-export function usePreferredCountry(): string | null {
-  const country = useFeedCountry();
+export function useFeedPreference() {
+  const storedCountry = useStoredCountryCode();
+  const hydrated = useHydrated();
   const global = useSyncExternalStore(subscribeFeedOrder, readGlobalFeedOrder, () => false);
-  return global ? null : country;
+  const countryCode = hydrated ? browserFeedCountry(storedCountry) : SERVER_DEFAULT_COUNTRY;
+  return { countryCode, preferredCountry: hydrated && global ? null : countryCode, hydrated };
 }

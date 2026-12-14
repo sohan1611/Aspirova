@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ListingSnapshotNotice, ListingUnavailable } from "@/components/ListingFeedback";
 import { Suspense, type ReactNode } from "react";
+import FeedCountryPreference from "@/components/FeedCountryPreference";
 import FeedGrid from "@/components/FeedGrid";
 import { FeedNavigationProvider } from "@/components/FeedNavigation";
 import OpportunityLandingResults from "@/components/OpportunityLandingResults";
@@ -8,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import type { FeedParams } from "@/lib/api";
 import { buildPagePath } from "@/lib/pagination";
 import { feedCardData } from "@/lib/opportunityCardData";
+import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import type { FeedResultData } from "@/lib/feedQuery";
 import type { OpportunityListItem } from "@/lib/types";
 import {
@@ -56,6 +58,7 @@ function DefaultOpportunityLanding({
           <p className="eyebrow">Open opportunities</p>
           <p className="tnum text-sm text-muted-foreground">
             {opportunityCountLabel(total, openTotal)}
+            <FeedCountryPreference countryCode={SERVER_DEFAULT_COUNTRY} preferredCountry={SERVER_DEFAULT_COUNTRY} />
           </p>
         </div>
         {(basePath === "/jobs" || basePath === "/internships") && (
