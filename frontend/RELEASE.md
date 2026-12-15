@@ -24,6 +24,18 @@ The production Cloudflare zone injects Web Analytics. For production builds
 outside Actions, set `NEXT_PUBLIC_CF_ZONE_WEB_ANALYTICS=1` in the build
 environment. Other hosts can use `NEXT_PUBLIC_CF_BEACON_TOKEN` for manual setup.
 
+## Optional static asset host
+
+`STATIC_ASSET_ORIGIN` sets Next.js's production asset prefix to an HTTPS origin
+such as `https://static.aspirova.org`. Configure that host to pull through only
+`/_next/static/*` from `https://www.aspirova.org` at the same paths. It must send
+`Access-Control-Allow-Origin: *`, preserve the origin's `Cache-Control`, and
+avoid caching error responses.
+
+To enable it, set the repository's `STATIC_ASSET_ORIGIN` GitHub Actions variable
+and run **Deploy frontend to Cloudflare**. To return to serving assets from the
+site origin, delete the variable and run the same workflow again.
+
 ## Failed release
 
 Open the failed Actions run and check which job failed. A deploy failure points

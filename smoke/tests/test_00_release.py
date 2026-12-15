@@ -3,15 +3,55 @@
 import os
 import time
 import warnings
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import pytest
-from playwright.sync_api import Error, Page
+from playwright.sync_api import APIResponse, Error, Page
 
 from conftest import require_unblocked_response, site_headers
 
 RELEASE_HEADER = "x-aspirova-release"
+STATIC_ASSET_TYPES = {
+    ".js": {"application/javascript", "text/javascript"},
+    ".css": {"text/css"},
+    ".woff2": {"font/woff2"},
+}
+
+
+class StaticAssetLinks(HTMLParser):
+    def __init__(self, home_url: str) -> None:
+        super().__init__()
+        self.home_url = home_url
+        self.assets: dict[str, set[str]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attribute = {"script": "src", "link": "href"}.get(tag)
+        if attribute is None or not (reference := dict(attrs).get(attribute)):
+            return
+        url = urljoin(self.home_url, reference)
+        parts = urlsplit(url)
+        if parts.scheme in {"http", "https"} and parts.path.startswith(
+            "/_next/static/"
+        ):
+            suffix = Path(parts.path).suffix
+            if suffix in STATIC_ASSET_TYPES:
+                self.assets[parts._replace(fragment="").geturl()] = STATIC_ASSET_TYPES[
+                    suffix
+                ]
+
+
+def get_without_redirects(page: Page, url: str) -> APIResponse:
+    # Playwright would forward request headers on redirects, including the bypass.
+    try:
+        return page.request.get(
+            url, headers=site_headers(url), timeout=60_000, max_redirects=0
+        )
+    except Error:
+        # Playwright's error can contain the request headers.
+        raise pytest.fail.Exception(f"GET {url} failed", pytrace=False) from None
 
 
 @pytest.fixture
@@ -137,3 +177,42 @@ def test_home_html_has_no_name_helper(page: Page, site_url: str) -> None:
     if position != -1:
         snippet = html[max(position - 60, 0) : position + 80]
         pytest.fail(f"Home HTML contains the __name( helper near {snippet!r}")
+
+
+def test_home_static_assets(page: Page, site_url: str) -> None:
+    home_url = f"{site_url}/"
+    response = get_without_redirects(page, home_url)
+    try:
+        require_unblocked_response(response)
+        assert response.status == 200, f"{home_url} returned {response.status}"
+        links = StaticAssetLinks(home_url)
+        links.feed(response.text())
+        links.close()
+    finally:
+        response.dispose()
+
+    assert links.assets, "Home HTML references no Next.js static assets"
+    site_host = urlsplit(site_url).netloc
+    for url, expected_types in links.assets.items():
+        response = get_without_redirects(page, url)
+        try:
+            require_unblocked_response(response)
+            assert response.status == 200, f"{url} returned {response.status}"
+            headers = response.headers
+            content_type = (
+                headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            )
+            assert (
+                content_type in expected_types
+            ), f"{url} has MIME type {content_type!r}"
+            cache_control = headers.get("cache-control", "")
+            directives = {part.strip().lower() for part in cache_control.split(",")}
+            assert (
+                "immutable" in directives
+            ), f"{url} has Cache-Control {cache_control!r}"
+            if urlsplit(url).netloc != site_host:
+                assert (
+                    headers.get("access-control-allow-origin") == "*"
+                ), f"{url} must send Access-Control-Allow-Origin: *"
+        finally:
+            response.dispose()
