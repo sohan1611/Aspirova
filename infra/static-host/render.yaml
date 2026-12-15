@@ -14,7 +14,7 @@ services:
     repo: https://github.com/sohan1611/Aspirova
     # A deploy empties the edge cache, so only changes in this folder may trigger one.
     rootDir: infra/static-host
-    buildCommand: "true"
+    buildCommand: node build.mjs
     staticPublishPath: ./public
     previews:
       generation: off
@@ -27,3 +27,6 @@ services:
       - path: /_next/static/*
         name: Access-Control-Allow-Origin
         value: "*"
+      - path: /_next/static/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
