@@ -1,0 +1,29 @@
+# Serves /_next/static/* to visitors from Render's edge, which Indian ISPs reach
+# in India. Our own Cloudflare zone is reached in London, Paris or Madrid.
+#
+# The files stay on www.aspirova.org and this site pulls them through, so a
+# frontend deploy has nothing to upload here. The frontend uses it only when the
+# STATIC_ASSET_ORIGIN Actions variable is set (frontend/RELEASE.md).
+#
+# This is a separate Blueprint from /render.yaml so a sync can never touch the API.
+
+services:
+  - type: web
+    name: aspirova-static
+    runtime: static
+    repo: https://github.com/sohan1611/Aspirova
+    # A deploy empties the edge cache, so only changes in this folder may trigger one.
+    rootDir: infra/static-host
+    buildCommand: "true"
+    staticPublishPath: ./public
+    previews:
+      generation: off
+    routes:
+      - type: rewrite
+        source: /_next/static/*
+        destination: https://www.aspirova.org/_next/static/*
+    headers:
+      # Fonts are fetched in CORS mode, so a separate origin must allow it.
+      - path: /_next/static/*
+        name: Access-Control-Allow-Origin
+        value: "*"
