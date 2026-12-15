@@ -1,2 +1,7 @@
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
+  Access-Control-Allow-Origin: *
+
+/_next/static/asset-list.txt
+  ! Cache-Control
+  Cache-Control: no-store

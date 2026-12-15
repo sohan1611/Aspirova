@@ -9,9 +9,10 @@
     "start": "next start",
     "lint": "eslint",
     "check:isr": "node scripts/check-isr-registration.mjs",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
+    "build:worker": "opennextjs-cloudflare build && node scripts/write-static-list.mjs",
+    "preview": "pnpm run build:worker && opennextjs-cloudflare preview",
+    "deploy": "pnpm run build:worker && opennextjs-cloudflare deploy",
+    "upload": "pnpm run build:worker && opennextjs-cloudflare upload",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },
   "dependencies": {

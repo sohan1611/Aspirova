@@ -26,18 +26,16 @@ environment. Other hosts can use `NEXT_PUBLIC_CF_BEACON_TOKEN` for manual setup.
 
 ## Optional static asset host
 
-`STATIC_ASSET_ORIGIN` sets Next.js's production asset prefix to an HTTPS origin
-such as `https://static.aspirova.org`. Configure that host to pull through only
-`/_next/static/*` from `https://www.aspirova.org` at the same paths. It must send
-`Access-Control-Allow-Origin: *`, preserve the origin's `Cache-Control`, and
-avoid caching error responses.
+`STATIC_ASSET_ORIGIN` lets Next.js load `/_next/static/*` from Cloudflare Pages.
+The workflow publishes and verifies the files before it deploys the Worker.
 
-Render caches only files it hosts, not files it pulls through, so a Render host needs
-its own copies (`infra/static-host/`). That copy step is not wired into the deploy yet.
+To turn it on, set the GitHub Actions repository variable `STATIC_ASSET_ORIGIN`
+to `https://static.aspirova.org` and run **Deploy frontend to Cloudflare**. To
+turn it off, delete the variable and run the workflow again.
 
-To enable it, set the repository's `STATIC_ASSET_ORIGIN` GitHub Actions variable
-and run **Deploy frontend to Cloudflare**. To return to serving assets from the
-site origin, delete the variable and run the same workflow again.
+If the publish fails, the old Worker stays live. To ship with assets served by
+the Worker, delete the variable and rerun the workflow. A Worker rollback keeps
+working for 30 days because Pages carries over files from earlier releases.
 
 ## Failed release
 
