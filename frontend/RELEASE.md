@@ -32,6 +32,9 @@ such as `https://static.aspirova.org`. Configure that host to pull through only
 `Access-Control-Allow-Origin: *`, preserve the origin's `Cache-Control`, and
 avoid caching error responses.
 
+Render caches only files it hosts, not files it pulls through, so a Render host needs
+its own copies (`infra/static-host/`). That copy step is not wired into the deploy yet.
+
 To enable it, set the repository's `STATIC_ASSET_ORIGIN` GitHub Actions variable
 and run **Deploy frontend to Cloudflare**. To return to serving assets from the
 site origin, delete the variable and run the same workflow again.

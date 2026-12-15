@@ -22,9 +22,9 @@ async function copy(path) {
   return body.length;
 }
 
-let bytes = 0;
+const sizes = [];
 const queue = [...paths];
 await Promise.all(Array.from({ length: 8 }, async () => {
-  for (let path; (path = queue.shift()); ) bytes += await copy(path);
+  for (let path; (path = queue.shift()); ) sizes.push(await copy(path));
 }));
-console.log(`Copied ${paths.length} files, ${bytes} bytes`);
+console.log(`Copied ${sizes.length} files, ${sizes.reduce((sum, size) => sum + size, 0)} bytes`);

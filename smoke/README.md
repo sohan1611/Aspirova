@@ -139,3 +139,10 @@ expression in Cloudflare (Security → WAF → Custom rules):
 Use a long random value, for example from `openssl rand -hex 32`, and rotate it in both
 places together. Leave the rate-limit rule alone: `test_ratelimit.py` never sends the
 header, so it still exercises that rule.
+
+Since 2026-12-15 the same rule also skips the site's own static files, so a separate
+static host can copy them (see "Optional static asset host" in `frontend/RELEASE.md`):
+
+    and not starts_with(http.request.uri.path, "/_next/static/")
+
+Pages are still challenged. If no separate static host is in use, remove this exception.
