@@ -147,6 +147,7 @@ jobs:
       NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
       WRANGLER_SEND_METRICS: "false"
+      STATIC_ASSET_ORIGIN: https://static.example.org
     steps:
       - uses: actions/checkout@v4
 
@@ -164,7 +165,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the Worker
-        run: pnpm exec opennextjs-cloudflare build
+        run: pnpm run build:worker
 
       - name: Render home from the local Worker
         run: |
@@ -191,3 +192,34 @@ jobs:
             exit 1
           fi
           echo "No __name( in served HTML"
+
+          # Cover the production build used when STATIC_ASSET_ORIGIN is set.
+          if ! grep -Fq "src=\"$STATIC_ASSET_ORIGIN/_next/static/" /tmp/home.html ||
+             grep -Eq '(src|href)="/_next/static/' /tmp/home.html; then
+            echo "::error::Home HTML did not load its Next.js static files from $STATIC_ASSET_ORIGIN"
+            exit 1
+          fi
+
+      - name: Verify static asset headers from the local Worker
+        shell: bash
+        run: |
+          trap 'if [ "$?" -ne 0 ]; then tail -n 80 /tmp/preview.log; fi' EXIT
+          origin=http://localhost:8787
+          list=.open-next/assets/_next/static/asset-list.txt
+          read -r _ asset < "$list"
+          headers=$(curl --fail --silent --show-error --max-time 10 --dump-header - --output /dev/null "$origin$asset")
+          if ! grep -Eiq '^access-control-allow-origin:[[:blank:]]*\*[[:space:]]*$' <<< "$headers" ||
+             ! grep -Eiq '^cache-control:.*immutable' <<< "$headers"; then
+            echo "::error::Static files must allow CORS and use immutable caching"
+            exit 1
+          fi
+
+          headers=$(curl --fail --silent --show-error --max-time 10 --dump-header - --output /dev/null "$origin/_next/static/asset-list.txt")
+          if ! grep -Eiq '^cache-control:.*no-store' <<< "$headers" ||
+             grep -Eiq '^cache-control:.*immutable' <<< "$headers"; then
+            echo "::error::The asset list must use no-store and omit immutable caching"
+            exit 1
+          fi
+
+      - name: Test static site publishing
+        run: node --test scripts/publishStaticSite.test.mjs

@@ -27,7 +27,7 @@ function firstLoad(route) {
   try {
     for (const [tag] of read(htmlPath).matchAll(/<(?:script|link)\b[^>]*>/g)) {
       if (/\bnomodule\b/i.test(tag)) continue;
-      const asset = tag.match(/\s(?:src|href)="\/_next\/([^"?]+\.js)(?:\?[^" ]*)?"/);
+      const asset = tag.match(/\s(?:src|href)="(?:(?:https?:)?\/\/[^/"?#]+)?\/_next\/([^"?]+\.js)(?:\?[^" ]*)?"/);
       if (asset) files.add(asset[1]);
     }
   } catch (error) {

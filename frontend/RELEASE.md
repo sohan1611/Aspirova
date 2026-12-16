@@ -24,6 +24,22 @@ The production Cloudflare zone injects Web Analytics. For production builds
 outside Actions, set `NEXT_PUBLIC_CF_ZONE_WEB_ANALYTICS=1` in the build
 environment. Other hosts can use `NEXT_PUBLIC_CF_BEACON_TOKEN` for manual setup.
 
+## Optional static asset host
+
+`STATIC_ASSET_ORIGIN` lets Next.js load `/_next/static/*` from Cloudflare Pages.
+The workflow publishes and verifies the files before it deploys the Worker.
+
+To turn it on, set the GitHub Actions repository variable `STATIC_ASSET_ORIGIN`
+to `https://static.aspirova.org` and run **Deploy frontend to Cloudflare**. To
+turn it off, delete the variable and run the workflow again.
+
+If the publish fails, the old Worker stays live. To ship with assets served by
+the Worker, delete the variable and rerun the workflow. A Worker rollback keeps
+working for 30 days because Pages carries over files from earlier releases.
+
+Keep the `static.aspirova.org` DNS record on **DNS only**. Proxying it sends the files back
+through Europe for visitors in India.
+
 ## Failed release
 
 Open the failed Actions run and check which job failed. A deploy failure points

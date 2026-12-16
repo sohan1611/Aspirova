@@ -1189,3 +1189,10 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex H plus Claude fixes → PR #250: BILL-07 Lite freeze, SAFE-09 copy, SAFE-14 restore-drill workflow. Claude replaced a tautological tombstone check and fixed the runbook rule scope and the referral copy.
 - Cloudflare spike audit: all usage far under included amounts; guardrails verified (cpu_ms 1000, 200 req/10 s rate limit, bot rules, $7/$10 alerts). Only unbounded item: the next-cache R2 prefix grows with every deploy. A lifecycle rule has been proposed to the founder.
 - 2026-12-05: #250 MERGED + verified live; drill fix #251 MERGED; drill re-run PASS (RPO 2.45 h, total 69 s, RTO target 30 min).
+
+## 2026-12-15 → 2026-12-16 IST — Static files from Indian cities, PR #267 (Claude + Codex)
+- Task: serve `/_next/static` from a host with Indian edges, because www is answered from Europe.
+- Codex round 1 (Render copy step): complete, then set aside. Render bills per GB with no cap. Kept on the local branch `wip/render-copy-step`.
+- Codex round 2 (Cloudflare Pages publish step): reviewed and accepted. Claude fixed two things directly: a failed upload hid Wrangler's error, and the live check tried each file only once.
+- Verified by Claude: real build on the local Pages emulator (six pages plus a résumé upload), two releases in a row, a rejected upload, `node --test` 414 of 415 (the pricing fallback test also fails on master).
+- Open: the founder chooses the host. Go-live steps are in the PR.

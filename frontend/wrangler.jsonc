@@ -9,7 +9,9 @@
   "keep_names": false,
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-  "workers_dev": true,
+  // The workers.dev copy skipped the firewall, bot rules and rate limit that protect www.
+  "workers_dev": false,
+  "preview_urls": false,
   "observability": { "enabled": true },
   // Cost guard: no single request may burn more than 1 s of CPU (typical page render is well under 100 ms).
   "limits": { "cpu_ms": 1000 },
