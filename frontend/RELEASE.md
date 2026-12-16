@@ -37,6 +37,9 @@ If the publish fails, the old Worker stays live. To ship with assets served by
 the Worker, delete the variable and rerun the workflow. A Worker rollback keeps
 working for 30 days because Pages carries over files from earlier releases.
 
+Keep the `static.aspirova.org` DNS record on **DNS only**. Proxying it sends the files back
+through Europe for visitors in India.
+
 ## Failed release
 
 Open the failed Actions run and check which job failed. A deploy failure points
