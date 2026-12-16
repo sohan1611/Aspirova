@@ -38,12 +38,12 @@ function parseList(body, label, allowDates = false) {
   return assets;
 }
 
-function request(origin, path, timeout = requestTimeout) {
-  return fetch(`${origin}${path}`, { redirect: "error", signal: AbortSignal.timeout(timeout) });
+function request(origin, path) {
+  return fetch(`${origin}${path}`, { redirect: "error", signal: AbortSignal.timeout(requestTimeout) });
 }
 
-async function readAsset(origin, path, { allowMissing = false, timeout } = {}) {
-  const response = await request(origin, path, timeout);
+async function readAsset(origin, path, { allowMissing = false } = {}) {
+  const response = await request(origin, path);
   if (response.status === 200) return Buffer.from(await response.arrayBuffer());
   await response.body?.cancel();
   if (allowMissing && response.status === 404) return null;
@@ -135,12 +135,12 @@ export async function waitForStaticSite(origin, list, paths, { timeoutMs = 180_0
   const checks = [js, css, font, ...paths.filter((path) => path.endsWith(".mjs"))].filter(Boolean);
 
   const deadline = performance.now() + timeoutMs;
-  let remaining;
   let lastStatus;
   // A new upload may not reach every server at once, so retry the list and the file checks together.
-  while ((remaining = Math.ceil(deadline - performance.now())) > 0) {
+  // The deadline only stops new tries. Cutting the last one short would report a timeout, not the real reason.
+  while (performance.now() < deadline) {
     try {
-      const liveList = await readAsset(origin, listPath, { timeout: Math.min(requestTimeout, remaining) });
+      const liveList = await readAsset(origin, listPath);
       if (!liveList.equals(list)) throw new Error("the served list differs from the upload");
       for (const path of checks) await checkAsset(origin, path);
       return;

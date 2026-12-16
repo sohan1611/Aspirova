@@ -157,8 +157,10 @@ test("waits for an exact list match before checking current assets", async (t) =
 });
 
 test("fails verification when a module is served as HTML", async (t) => {
+  let listRequests = 0;
   const origin = await serve(t, (request, response) => {
-    if (request.url === listPath) return response.end(list);
+    // Later tries are still waiting when the time runs out. The error must keep the real reason.
+    if (request.url === listPath) return void setTimeout(() => response.end(list), listRequests++ ? 500 : 0);
     const type = request.url.endsWith("b.mjs") ? "text/html" : assetHeaders["content-type"];
     response.writeHead(200, { ...assetHeaders, "content-type": type }).end("asset");
   });
