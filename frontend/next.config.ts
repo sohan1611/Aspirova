@@ -84,6 +84,11 @@ const nextConfig = (assetOrigin?: string): NextConfig => ({
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=(), browsing-topics=()",
           },
+          // Cloudflare Early Hints repeats this header while the page is being prepared, so the
+          // connection is open before the CSS is needed. Fonts need the crossorigin one.
+          ...(assetOrigin
+            ? [{ key: "Link", value: `<${assetOrigin}>; rel=preconnect, <${assetOrigin}>; rel=preconnect; crossorigin` }]
+            : []),
           {
             key: "X-Aspirova-Release",
             value: process.env.ASPIROVA_RELEASE_SHA || "dev",

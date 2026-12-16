@@ -172,7 +172,7 @@ jobs:
           pnpm exec opennextjs-cloudflare preview > /tmp/preview.log 2>&1 &
           status=000
           for _ in $(seq 1 90); do
-            status=$(curl -s -o /tmp/home.html -w '%{http_code}' http://localhost:8787/ || true)
+            status=$(curl -s -D /tmp/home.headers -o /tmp/home.html -w '%{http_code}' http://localhost:8787/ || true)
             if grep -q '<html' /tmp/home.html 2>/dev/null; then break; fi
             sleep 2
           done
@@ -197,6 +197,11 @@ jobs:
           if ! grep -Fq "src=\"$STATIC_ASSET_ORIGIN/_next/static/" /tmp/home.html ||
              grep -Eq '(src|href)="/_next/static/' /tmp/home.html; then
             echo "::error::Home HTML did not load its Next.js static files from $STATIC_ASSET_ORIGIN"
+            exit 1
+          fi
+          # Cloudflare Early Hints can only repeat the header if the page sends it.
+          if ! grep -i '^link:' /tmp/home.headers | grep -Fq "<$STATIC_ASSET_ORIGIN>; rel=preconnect"; then
+            echo "::error::The home page did not send a preconnect Link header for $STATIC_ASSET_ORIGIN"
             exit 1
           fi
 

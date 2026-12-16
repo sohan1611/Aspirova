@@ -40,6 +40,10 @@ working for 30 days because Pages carries over files from earlier releases.
 Keep the `static.aspirova.org` DNS record on **DNS only**. Proxying it sends the files back
 through Europe for visitors in India.
 
+Keep **Early Hints** on in Cloudflare (aspirova.org, Speed, Settings, Content Optimization).
+Every page names the static host in a `Link` header, and Early Hints sends that to the browser
+while the page is being prepared. Without it, first paint waits for a new connection.
+
 ## Failed release
 
 Open the failed Actions run and check which job failed. A deploy failure points
