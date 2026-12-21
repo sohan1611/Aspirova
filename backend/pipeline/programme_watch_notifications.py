@@ -201,22 +201,6 @@ def programme_watch_updates(
     return sorted(updates.values(), key=lambda update: update.meta["programme_name"].casefold())
 
 
-def mark_programme_watch_updates_emailed(
-    session: Session, updates: list[ProgrammeWatchUpdate], now: datetime
-) -> None:
-    ids = [notification_id for update in updates for notification_id in update.notification_ids]
-    if not ids:
-        return
-    for notification in session.scalars(
-        select(models.Notification).where(models.Notification.id.in_(ids))
-    ):
-        notification.meta = {
-            **notification.meta,
-            "email_pending": False,
-            "emailed_at": now.isoformat(),
-        }
-
-
 def programme_watch_copy(meta: dict) -> tuple[str, str]:
     event = meta.get("event")
     label = EVENT_LABELS.get(event, "Programme window updated")

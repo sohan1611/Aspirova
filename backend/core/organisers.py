@@ -80,16 +80,10 @@ _ORGANISER_TYPE_PATTERNS: Sequence[tuple[str, str]] = (
     ),
 )
 
-_REPUTED_ORGANISER = re.compile(REPUTED_ORGANISER_REGEX, re.IGNORECASE)
 _COMPILED_TYPE_PATTERNS = [
     (organiser_type, re.compile(pattern, re.IGNORECASE))
     for organiser_type, pattern in _ORGANISER_TYPE_PATTERNS
 ]
-
-
-def is_reputed_organiser(name: str | None) -> bool:
-    """Return whether a name matches the digest's deterministic reputation signal."""
-    return bool(name and _REPUTED_ORGANISER.search(name))
 
 
 def classify_organiser(name: str | None) -> str:

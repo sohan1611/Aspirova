@@ -5,7 +5,6 @@ import { buildPagePath } from "@/lib/pagination";
 import { parseSortParams, type UiSort } from "@/lib/sortParams";
 import type { CountedFilterOption as FacetOption } from "@/components/CountedFilterControls";
 
-export const OPPORTUNITY_LISTING_LIMIT = 20;
 export const INDIA_COUNTRY_CODE = "IN";
 
 export type OpportunityListingPath =

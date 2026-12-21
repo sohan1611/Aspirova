@@ -20,8 +20,6 @@ export type Stream = {
 
 export const STREAMS: readonly Stream[] = taxonomy.streams;
 
-export type StreamKey = (typeof STREAMS)[number]["key"];
-
 export type FieldProfile = {
   stream: string | null;
   divisions: string[];

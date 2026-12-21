@@ -56,11 +56,6 @@ def test_daily_digest_isolates_per_user_render_failure(
         "_already_sent_today",
         lambda *_args, **_kwargs: False,
     )
-    monkeypatch.setattr(
-        notifications_module,
-        "_already_alerted",
-        lambda *_args, **_kwargs: False,
-    )
 
     def dream_company_opportunities(_session, user_id, *_args, **_kwargs):
         return [opportunities_by_user[user_id]]

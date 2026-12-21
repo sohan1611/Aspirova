@@ -204,10 +204,6 @@ def classify_liveness_status_code(status_code: int) -> LivenessStatus:
     return "inconclusive"
 
 
-def _classify_status_code(status_code: int) -> LivenessStatus:
-    return classify_liveness_status_code(status_code)
-
-
 def _workday_host(url: str) -> str | None:
     try:
         host = urlsplit(url).hostname or ""
@@ -722,10 +718,6 @@ def fetch_url_liveness_status(
             workday_checker=workday_checker,
         )
     )
-
-
-def _fetch_liveness_status(apply_url: str, client: httpx.Client) -> LivenessStatus:
-    return fetch_url_liveness_status(apply_url, client)
 
 
 def _select_candidates(session: Session, *, limit: int) -> list[LivenessCandidate]:
