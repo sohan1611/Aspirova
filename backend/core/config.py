@@ -1,3 +1,8 @@
+"""Process settings read from environment variables (and ``backend/.env``
+locally). Every secret and tunable comes through ``get_settings()``; nothing
+is hard-coded (Doc 08 sec 2).
+"""
+
 from functools import lru_cache
 from typing import Literal
 

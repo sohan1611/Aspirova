@@ -2,7 +2,7 @@
 
 Next.js (App Router) read UI: feed/search, SSR opportunity detail pages, basic auth, bookmarks.
 
-**Read [`../docs/`](../docs/README.md) first** — that's the architecture canon this code must conform to.
+**New here? Read [`../docs/codebase-guide.md`](../docs/codebase-guide.md)** (section 7 covers this app). **Then read [`../docs/`](../docs/README.md)** — that's the architecture canon this code must conform to.
 
 ## Setup
 

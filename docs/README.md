@@ -20,6 +20,8 @@
 | 07 | [Implementation Roadmap](07-implementation-roadmap.md) | What gets built, in what order? |
 | 08 | [Engineering Governance](08-engineering-governance.md) | What rules must every coding agent follow? |
 
+**Working in the code?** Start with the [codebase guide](codebase-guide.md): the package map, the crawl-to-email data flow, how-to recipes for common changes, and local test setup. It is a map, not canon: when it disagrees with the code, fix it.
+
 Each document ends with a **HANDOFF TO ENGINEERING** block — the only part the coding agent is required to act on directly.
 
 **Audits:** [`audits/`](audits/) holds dated outside reviews. They are inputs, not canon: a finding binds only once it is fixed or ruled on in the Decision log below. Current: [bug audit](audits/Aspirova_Bug_Audit_and_Fixes.md) and [feature and competitor gap](audits/Aspirova_Expected_Features_and_Competitor_Gap.md), both 2026-11-04.

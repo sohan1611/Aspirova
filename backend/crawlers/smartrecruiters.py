@@ -1,3 +1,8 @@
+"""SmartRecruiters ATS adapter: the public postings API per company
+(``api.smartrecruiters.com/v1/companies/<board>/postings``), with a detail
+request per posting for its description.
+"""
+
 from datetime import datetime
 from typing import Any, Literal
 

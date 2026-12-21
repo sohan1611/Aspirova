@@ -1,3 +1,7 @@
+"""Recruitee ATS adapter: one public ``/api/offers/`` endpoint per company
+board (``https://<board>.recruitee.com``).
+"""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime

@@ -1,3 +1,8 @@
+"""One-off loader: create the Workable source row and its first company
+board (Hugging Face). Safe to re-run: existing rows are kept and the source is
+re-enabled.
+"""
+
 from __future__ import annotations
 
 from sqlalchemy import and_, or_, select
