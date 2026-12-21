@@ -33,10 +33,12 @@ test("fallback renders price information and disabled checkout even when payment
   const html = await renderPricing(async () => { throw new Error("API unavailable"); });
 
   assert.match(html, /₹499/);
+  // Pro is the only paid plan on sale (BILL-07), so exactly one checkout button is disabled.
   assert.equal(
     [...html.matchAll(/<button[^>]* disabled[^>]*>Checkout is temporarily unavailable/g)].length,
-    2,
+    1,
   );
+  assert.doesNotMatch(html, /Pro Lite/);
   assert.doesNotMatch(html, /Checkout script|Subscribe|Join waitlist/);
 });
 
