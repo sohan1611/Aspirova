@@ -9,6 +9,7 @@ import pytest
 from core.adapters import RawListing
 from crawlers.hackerearth import HackerEarthAdapter
 from crawlers import runner
+from crawlers import coverage as crawl_coverage
 from crawlers.runner import _board_fingerprint
 from crawlers.student_relevance import is_student_relevant_role
 from scripts import seed_companies
@@ -270,7 +271,7 @@ def test_order_ats_jobs_interleaves_sources_to_prevent_source_starvation() -> No
 
 def test_full_list_coverage_merge_reports_partial_boards_not_unknown() -> None:
     records = [
-        runner._coverage_record(
+        crawl_coverage.coverage_record(
             fetched=2,
             mode="full_list",
             status="complete",
@@ -280,7 +281,7 @@ def test_full_list_coverage_merge_reports_partial_boards_not_unknown() -> None:
                 "incomplete_boards": [],
             },
         ),
-        runner._coverage_record(
+        crawl_coverage.coverage_record(
             fetched=0,
             mode="full_list",
             status="partial",
@@ -291,7 +292,7 @@ def test_full_list_coverage_merge_reports_partial_boards_not_unknown() -> None:
                 "incomplete_boards": ["flexport"],
             },
         ),
-        runner._coverage_record(
+        crawl_coverage.coverage_record(
             fetched=4,
             mode="full_list",
             status="complete",
@@ -303,14 +304,14 @@ def test_full_list_coverage_merge_reports_partial_boards_not_unknown() -> None:
         ),
     ]
 
-    merged = runner._merge_coverage(records)
+    merged = crawl_coverage.merge_coverage(records)
 
     assert merged["status"] == "partial"
     assert merged["status"] != "unknown"
     assert merged["details"]["boards_total"] == 3
     assert merged["details"]["boards_complete"] == 2
     assert merged["details"]["incomplete_boards"] == ["flexport"]
-    assert runner._coverage_line("greenhouse", merged) == (
+    assert crawl_coverage.coverage_line("greenhouse", merged) == (
         "COVERAGE: greenhouse 6 (full-list, 2/3 boards complete; incomplete: flexport)"
     )
 
@@ -724,7 +725,7 @@ def test_government_notice_coverage_names_its_denominator():
         "status": "complete",
         "details": {"skipped_closed": 196, "skipped_irrelevant": 2, "duplicates": 0},
     }
-    assert runner._coverage_line("isro", record) == (
+    assert crawl_coverage.coverage_line("isro", record) == (
         "COVERAGE: isro 0 kept of 198 board notices "
         "(complete; skipped 196 closed, 2 not student roles, 0 duplicates)"
     )

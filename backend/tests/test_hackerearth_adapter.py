@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from core.adapters import RawListing
-from crawlers import runner
+from crawlers import coverage as crawl_coverage
 from crawlers.common import content_hash
 from crawlers.hackerearth import HackerEarthAdapter
 
@@ -112,9 +112,9 @@ def test_fetch_zero_after_transient_failure_records_terminal_reason_and_partial_
         "retry_reasons": ["http_503"],
     }
     assert (
-        runner._coverage_line(
+        crawl_coverage.coverage_line(
             "hackerearth",
-            runner._coverage_from_adapter(
+            crawl_coverage.coverage_from_adapter(
                 adapter,
                 "hackerearth",
                 len(raw_listings),
