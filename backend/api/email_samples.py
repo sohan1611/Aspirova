@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, Response
 
-from core.email_samples import render_sample
+from pipeline.email_samples import render_sample
 
 router = APIRouter()
 

@@ -28,7 +28,7 @@ import httpx
 
 from core.config import Settings, get_settings
 from core.domains import brand_label, clean_domain, http_url
-from core.logo_store import (
+from pipeline.logo_store import (
     NormalizedLogo,
     best_logo,
     logo_storage_configured,

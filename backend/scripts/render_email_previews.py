@@ -22,7 +22,7 @@ from pipeline.notifications import (
     _render_digest,
 )
 from pipeline.saved_search_alerts import _render_saved_search_alert
-from core.email_samples import saved_notice_samples
+from pipeline.email_samples import saved_notice_samples
 from pipeline.weekly_report import WeeklyReportData, _render_weekly_report
 
 NOW = datetime(2026, 11, 8, 9, tzinfo=timezone.utc)
