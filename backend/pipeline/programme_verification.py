@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.hiring_calendar import CALENDAR_DAY_RE, IST, ParsedDate, parse_calendar_date
+from core.timeutil import as_utc
 from crawlers.common import USER_AGENT
 from pipeline.liveness import (
     DEFAULT_CONCURRENCY,
@@ -286,12 +287,6 @@ class _ProgrammeUrlCandidate:
     url: str
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def extract_months_from_typical_window(typical_window: str | None) -> set[int]:
     """Extract full month names and three-letter abbreviations from free text."""
     if not typical_window:
@@ -304,7 +299,7 @@ def typical_window_needs_review(typical_window: str | None, *, now: datetime) ->
     if not months:
         return False
 
-    current_month = _as_utc(now).month
+    current_month = as_utc(now).month
     previous_month = 12 if current_month == 1 else current_month - 1
     return bool(months & {current_month, previous_month})
 
@@ -552,7 +547,7 @@ def _select_window_arrived_items(
     ).all()
 
     items: list[ProgrammeEditionReviewItem] = []
-    current_month = _as_utc(now).month
+    current_month = as_utc(now).month
     for programme, edition in rows:
         review_months = PROGRAMME_REVIEW_MONTHS_BY_SLUG.get(programme.slug)
         if review_months:
@@ -610,7 +605,7 @@ def _select_stale_verification_items(
     for programme, edition in rows:
         reason = (
             f"verified_at is older than {STALE_VERIFICATION_DAYS} days: "
-            f"{_as_utc(edition.verified_at).date().isoformat()}"
+            f"{as_utc(edition.verified_at).date().isoformat()}"
         )
         items.append(_edition_item(programme, edition, reason))
     return items
@@ -662,7 +657,7 @@ def verify_programmes(
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
 
-    current = _as_utc(now or datetime.now(UTC))
+    current = as_utc(now or datetime.now(UTC))
     dead_urls, scanned, alive, inconclusive, timed_out = _find_dead_urls(
         session,
         limit=limit,

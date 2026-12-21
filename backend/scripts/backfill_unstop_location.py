@@ -24,6 +24,7 @@ from core.db import make_engine
 from crawlers.unstop import UnstopAdapter
 from pipeline.location_country import derive_country
 from pipeline.revalidate import notify_changed
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -35,13 +36,6 @@ class BackfillResult(TypedDict):
     would_update: int
     skipped: int
     errors: int
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _clean(value: str | None) -> str | None:
@@ -243,7 +237,7 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="Write changes and commit batches.")
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         help="Maximum Unstop opportunities to examine.",
     )
     args = parser.parse_args()

@@ -8,7 +8,6 @@ about half a day of postings, so a daily crawl that read page one alone never
 saw the other half and kept 0 student roles on most days.
 """
 
-from datetime import UTC, datetime
 from time import sleep
 from typing import Any, Literal
 
@@ -19,10 +18,12 @@ from core.posting_dates import posting_date_fields
 from core.domains import http_url
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
     extract_text,
+    parse_iso_datetime,
     request_with_retries,
 )
 from crawlers.student_relevance import classify_student_role, is_student_relevant_role
@@ -135,8 +136,8 @@ class JobicyAdapter:
     def parse(self, raw: RawListing) -> NormalizedListing:
         job = raw.raw_payload
         title = extract_text(_job_title(job))
-        company_name = extract_text(_as_text(job.get("companyName")))
-        job_level = _as_text(job.get("jobLevel")) or None
+        company_name = extract_text(as_text(job.get("companyName")))
+        job_level = as_text(job.get("jobLevel")) or None
         tags = _text_list(job.get("tags"))
         job_type = _text_list(job.get("jobType"))
         industry = _text_list(job.get("jobIndustry"))
@@ -147,16 +148,16 @@ class JobicyAdapter:
             source_url=raw.source_url,
             title=title,
             company_name=company_name or "Jobicy",
-            company_domain=_as_text(job.get("companyWebsite")) or None,
+            company_domain=as_text(job.get("companyWebsite")) or None,
             company_logo_url=http_url(job.get("companyLogo")) if company_name else None,
-            location=_as_text(job.get("jobGeo")) or None,
+            location=as_text(job.get("jobGeo")) or None,
             is_remote=True,
             category=classify_student_role(title, job_level),
             description_raw=extract_text(
-                _as_text(job.get("jobDescription") or job.get("jobExcerpt"))
+                as_text(job.get("jobDescription") or job.get("jobExcerpt"))
             ),
             apply_url=raw.source_url,
-            **posting_date_fields(self.source_slug, job.get("pubDate"), _parse_datetime),
+            **posting_date_fields(self.source_slug, job.get("pubDate"), parse_iso_datetime),
             deadline=None,
             meta={
                 "platform": "jobicy",
@@ -280,41 +281,19 @@ def _is_student_role(job: dict[str, Any]) -> bool:
 
 
 def _external_id(job: dict[str, Any]) -> str:
-    return _as_text(job.get("id") or job.get("jobId") or job.get("jobSlug") or _source_url(job))
+    return as_text(job.get("id") or job.get("jobId") or job.get("jobSlug") or _source_url(job))
 
 
 def _source_url(job: dict[str, Any]) -> str:
-    return _as_text(job.get("url") or job.get("jobUrl") or job.get("applyUrl"))
+    return as_text(job.get("url") or job.get("jobUrl") or job.get("applyUrl"))
 
 
 def _job_title(job: dict[str, Any]) -> str:
-    return _as_text(job.get("jobTitle") or job.get("title"))
+    return as_text(job.get("jobTitle") or job.get("title"))
 
 
 def _text_list(value: Any) -> list[str]:
     if isinstance(value, list):
-        return [text for text in (_as_text(item) for item in value) if text]
-    text = _as_text(value)
+        return [text for text in (as_text(item) for item in value) if text]
+    text = as_text(value)
     return [text] if text else []
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    text = _as_text(value)
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

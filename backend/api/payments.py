@@ -21,6 +21,7 @@ canon value.
 import logging
 from datetime import datetime, timedelta, timezone
 from html import escape
+from typing import NoReturn
 
 import razorpay
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -387,18 +388,25 @@ def verify_upgrade_payment(
     return {"status": "upgraded", "amount_paise": upgrade.amount_paise}
 
 
+def _refuse_plan_change(plan_key: str) -> NoReturn:
+    """Refuse a plan change on an active subscription: 410 for a retired plan, else 409.
+
+    Razorpay can't modify an active subscription, so upgrades and
+    monthly-to-annual switches are closed (see ``PLAN_CHANGE_POLICY_DETAIL``).
+    """
+    if plan_key in RETIRED_PLAN_KEYS:
+        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
+    raise HTTPException(status_code=409, detail=PLAN_CHANGE_POLICY_DETAIL)
+
+
 @router.post("/payments/upgrade/{plan_key}")
 def create_subscription_upgrade(
     plan_key: str,
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict:
-    if plan_key in RETIRED_PLAN_KEYS:
-        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
-    raise HTTPException(
-        status_code=409,
-        detail=PLAN_CHANGE_POLICY_DETAIL,
-    )
+    # db and user stay as dependencies so the route still requires sign-in.
+    _refuse_plan_change(plan_key)
 
 
 @router.post("/payments/switch-to-annual/verify")
@@ -480,12 +488,8 @@ def create_annual_switch(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> dict:
-    if plan_key in RETIRED_PLAN_KEYS:
-        raise HTTPException(status_code=410, detail="This plan is no longer offered.")
-    raise HTTPException(
-        status_code=409,
-        detail=PLAN_CHANGE_POLICY_DETAIL,
-    )
+    # db and user stay as dependencies so the route still requires sign-in.
+    _refuse_plan_change(plan_key)
 
 
 @router.post("/payments/checkout/{plan_key}")

@@ -17,6 +17,7 @@ from core.adapters import NormalizedListing, RawListing
 from core.posting_dates import posting_date_fields
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
@@ -155,19 +156,19 @@ class AmazonAdapter:
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         job = raw.raw_payload if isinstance(raw.raw_payload, dict) else {}
-        title = _as_text(job.get("title"))
+        title = as_text(job.get("title"))
 
-        normalized_location = _as_text(job.get("normalized_location"))
+        normalized_location = as_text(job.get("normalized_location"))
         if normalized_location:
             location: str | None = normalized_location
         else:
             location_parts = [
-                _as_text(job.get(field)) for field in ("city", "state", "country_code")
+                as_text(job.get(field)) for field in ("city", "state", "country_code")
             ]
             location = ", ".join(part for part in location_parts if part) or None
 
         try:
-            description_raw = extract_text(_as_text(job.get("description_short")))
+            description_raw = extract_text(as_text(job.get("description_short")))
         except (TypeError, ValueError):
             description_raw = ""
 
@@ -224,12 +225,3 @@ class AmazonAdapter:
             ),
             "details": details,
         }
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

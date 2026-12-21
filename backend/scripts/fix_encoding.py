@@ -12,6 +12,7 @@ from core import models
 from core.db import make_engine
 from core.textclean import fix_text
 from pipeline.revalidate import COMPANY_PATHS, notify_changed
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 ModelT = TypeVar("ModelT", models.Opportunity, models.Company)
@@ -125,16 +126,9 @@ def fix_encoding(
     return fixed
 
 
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=_positive_int, help="Maximum rows per table to scan")
+    parser.add_argument("--limit", type=positive_int, help="Maximum rows per table to scan")
     parser.add_argument("--dry-run", action="store_true", help="Report changes without writing")
     args = parser.parse_args()
 

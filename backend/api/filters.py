@@ -30,6 +30,7 @@ from core.pay_format import (
     MAX_PLAUSIBLE_RANGE_RATIO,
     PERIOD_TO_MONTH,
 )
+from core.timeutil import as_utc
 from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
 
 SOURCE_GROUPS = {
@@ -286,15 +287,9 @@ def exclude_school_only_opportunities():
     return school_audience.is_not(True)
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def is_stale_opportunity(opportunity: models.Opportunity, now: datetime | None = None) -> bool:
     """Legacy detail age flag; `freshness` additionally covers verification aging."""
-    return is_age_stale(opportunity, _as_utc(now or datetime.now(UTC)))
+    return is_age_stale(opportunity, as_utc(now or datetime.now(UTC)))
 
 
 def exclude_closed_competitions():

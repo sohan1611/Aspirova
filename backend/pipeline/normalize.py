@@ -29,6 +29,13 @@ NEW_GRAD_TITLE_PATTERN = (
 )
 
 
+def slugify(text: str) -> str:
+    """Lower-case ASCII slug: runs of anything but a-z and 0-9 become one hyphen."""
+    slug = text.lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", slug)
+    return re.sub(r"-+", "-", slug).strip("-")
+
+
 def classify_category(title: str) -> str:
     """Rules-based category classification, Phase 1 (Doc 04 sec 9.3, Doc 05 sec 2.3).
     No AI - a placeholder for richer Phase-3/5 tagging."""

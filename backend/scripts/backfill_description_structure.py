@@ -24,6 +24,7 @@ from core.db import make_engine
 from core.textclean import fix_multiline_text
 from pipeline.revalidate import notify_changed
 from crawlers.runner import AGGREGATOR_ADAPTERS, ATS_ADAPTERS
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -44,13 +45,6 @@ class BackfillResult(TypedDict):
 class _AdapterInstance:
     adapter: Any
     used_placeholder_board_token: bool
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _adapter_label(source: models.Source) -> str:
@@ -341,12 +335,12 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="Write changes and commit each batch.")
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         help="Maximum active opportunities to examine.",
     )
     parser.add_argument(
         "--batch-size",
-        type=_positive_int,
+        type=positive_int,
         default=BATCH_SIZE,
         help=f"Active opportunities per commit batch (default: {BATCH_SIZE}).",
     )

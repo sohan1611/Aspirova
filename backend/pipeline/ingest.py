@@ -39,7 +39,6 @@ the round-trip-per-listing problem this refactor exists to fix.
 # Only the latter should trigger a regeneration.
 
 import hashlib
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -53,12 +52,17 @@ from core.adapters import NormalizedListing, RawListing
 from core.destination import DIRECT_SOURCE_SLUGS, classify_destination
 from core.listing_safety import has_manual_closure, safety_flag
 from core.posting_dates import sanitize_posting_date
-from core.summarise import summarise_description
+from core.summarise import (
+    meta_with_summary_source,
+    meta_without_summary_source,
+    summarise_description,
+    summary_source,
+)
 from core.textclean import fix_multiline_text, fix_text
 from pipeline.competition_signals import merge_competition_signals
 from pipeline.dedup import find_matching_opportunity
 from pipeline.location_country import derive_country
-from pipeline.normalize import normalize_title
+from pipeline.normalize import normalize_title, slugify
 from pipeline.role_signals import merge_role_signals
 from pipeline.skills import extract_opportunity_skills
 
@@ -105,14 +109,8 @@ def _role_display_meta(meta: dict | None) -> dict:
     return {key: (meta or {}).get(key) for key in ROLE_DISPLAY_KEYS}
 
 
-def _slugify(text: str) -> str:
-    slug = text.lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", slug)
-    return re.sub(r"-+", "-", slug).strip("-")
-
-
 def _make_opportunity_slug(company_name: str, title: str, raw: RawListing) -> str:
-    base = _slugify(f"{company_name}-{title}")[:80] or "opportunity"
+    base = slugify(f"{company_name}-{title}")[:80] or "opportunity"
     # Disambiguator derived from the listing that CREATED this opportunity -
     # never recomputed on a later dedup merge, so existing slugs/links never
     # change once set (Doc 03 sec 3.4).
@@ -124,25 +122,6 @@ def _copy_meta(meta: dict | None) -> dict:
     return dict(meta) if isinstance(meta, dict) else {}
 
 
-def _summary_source(meta: dict | None) -> str | None:
-    if not isinstance(meta, dict):
-        return None
-    value = meta.get("summary_source")
-    return value if isinstance(value, str) else None
-
-
-def _meta_with_summary_source(meta: dict | None, source: str) -> dict:
-    next_meta = _copy_meta(meta)
-    next_meta["summary_source"] = source
-    return next_meta
-
-
-def _meta_without_summary_source(meta: dict | None) -> dict | None:
-    next_meta = _copy_meta(meta)
-    next_meta.pop("summary_source", None)
-    return next_meta or None
-
-
 def _extracted_summary_and_meta(
     *,
     description: str | None,
@@ -151,8 +130,8 @@ def _extracted_summary_and_meta(
 ) -> tuple[str | None, dict | None]:
     summary = summarise_description(description, title=title)
     if summary is None:
-        return None, _meta_without_summary_source(meta)
-    return summary, _meta_with_summary_source(meta, "extracted")
+        return None, meta_without_summary_source(meta)
+    return summary, meta_with_summary_source(meta, "extracted")
 
 
 def _refresh_extracted_summary(
@@ -163,8 +142,8 @@ def _refresh_extracted_summary(
     # Extracted summaries keep cards useful while all but 45 active rows already
     # have long descriptions. They are placeholders only; an AI summary must
     # never be replaced by this deterministic fallback.
-    if _summary_source(opportunity.meta) == "ai":
-        opportunity.meta = _meta_with_summary_source(meta, "ai")
+    if summary_source(opportunity.meta) == "ai":
+        opportunity.meta = meta_with_summary_source(meta, "ai")
         return
 
     opportunity.summary, opportunity.meta = _extracted_summary_and_meta(
@@ -441,8 +420,8 @@ def _content_change_diff(
     else:
         return set()
     # Exactly what _refresh_extracted_summary would store.
-    if _summary_source(opportunity.meta) == "ai":
-        values["meta"] = _meta_with_summary_source(meta, "ai")
+    if summary_source(opportunity.meta) == "ai":
+        values["meta"] = meta_with_summary_source(meta, "ai")
     else:
         values["summary"], values["meta"] = _extracted_summary_and_meta(
             description=description, title=title, meta=meta

@@ -1,6 +1,6 @@
 """HackerEarth aggregator adapter using its public events endpoint."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from time import sleep
 from typing import Any, Literal
 from urllib.parse import urljoin
@@ -11,11 +11,14 @@ from core.adapters import NormalizedListing, RawListing
 from core.posting_dates import first_date_value, posting_date_fields
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
     extract_text,
     is_plausible_deadline,
+    iso_or_none,
+    parse_epoch_or_iso_datetime,
     request_with_retries,
 )
 
@@ -111,8 +114,8 @@ class HackerEarthAdapter:
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         event = raw.raw_payload
-        title = extract_text(_as_text(event.get("title")))
-        challenge_type = _as_text(event.get("challenge_type"))
+        title = extract_text(as_text(event.get("title")))
+        challenge_type = as_text(event.get("challenge_type"))
         deadline = _event_deadline(event)
 
         return NormalizedListing(
@@ -125,22 +128,24 @@ class HackerEarthAdapter:
             location="Online",
             is_remote=True,
             category=_category(challenge_type),
-            description_raw=extract_text(_as_text(event.get("description"))),
+            description_raw=extract_text(as_text(event.get("description"))),
             apply_url=raw.source_url,
             **posting_date_fields(
                 self.source_slug,
                 first_date_value(event.get("start_timestamp"), event.get("start_time")),
-                _parse_datetime,
+                parse_epoch_or_iso_datetime,
             ),
             deadline=deadline,
             meta={
                 "platform": "hackerearth",
                 "challenge_type": challenge_type,
                 "event_status": event.get("status"),
-                "starts_at": _iso_or_none(
-                    _parse_datetime(event.get("start_timestamp") or event.get("start_time"))
+                "starts_at": iso_or_none(
+                    parse_epoch_or_iso_datetime(
+                        event.get("start_timestamp") or event.get("start_time")
+                    )
                 ),
-                "ends_at": _iso_or_none(deadline),
+                "ends_at": iso_or_none(deadline),
             },
             deadline_confidence="explicit" if deadline is not None else "unknown",
         )
@@ -179,7 +184,7 @@ class HackerEarthAdapter:
         return coverage
 
     def _build_raw_listing(self, event: dict[str, Any]) -> RawListing:
-        source_url = urljoin(_BASE_URL, _as_text(event.get("url")))
+        source_url = urljoin(_BASE_URL, as_text(event.get("url")))
         if not source_url:
             raise KeyError("url")
         return RawListing(
@@ -196,39 +201,7 @@ def _category(challenge_type: str) -> str:
 
 
 def _event_deadline(event: dict[str, Any]) -> datetime | None:
-    deadline = _parse_datetime(
+    deadline = parse_epoch_or_iso_datetime(
         event.get("end_timestamp") or event.get("end_time") or event.get("end")
     )
     return deadline if is_plausible_deadline(deadline) else None
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    if isinstance(value, (int, float)):
-        timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(timestamp, tz=UTC)
-
-    text = _as_text(value)
-    if not text:
-        return None
-    if text.isdigit():
-        return _parse_datetime(int(text))
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
-
-
-def _iso_or_none(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

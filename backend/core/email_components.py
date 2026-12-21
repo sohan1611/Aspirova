@@ -1,7 +1,7 @@
 """Pure, table-based email primitives shared by every student notification."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from html import escape
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit
@@ -9,6 +9,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from core import models
 from core.config import get_settings
 from core.pay_format import format_pay
+from core.timeutil import as_utc
 
 BRAND = "#0b4fd6"
 BRAND_DEEP = "#1e40af"
@@ -65,14 +66,6 @@ def _http_url(value: str | None) -> str | None:
     except ValueError:
         pass
     return None
-
-
-def _utc(value: datetime) -> datetime:
-    return (
-        value.replace(tzinfo=timezone.utc)
-        if value.tzinfo is None
-        else value.astimezone(timezone.utc)
-    )
 
 
 def greeting(display_name: str | None) -> str:
@@ -176,8 +169,8 @@ def _deadline_text(
         or (policy == "explicit_only" and opportunity.deadline_confidence != "explicit")
     ):
         return "", NEUTRAL
-    deadline = _utc(opportunity.deadline)
-    days = (deadline.date() - _utc(now).date()).days
+    deadline = as_utc(opportunity.deadline)
+    days = (deadline.date() - as_utc(now).date()).days
     if days < 0:
         return "", NEUTRAL
     if days == 0:
@@ -260,8 +253,8 @@ def opportunity_card(
     # Reminder/report cards retain the full date as well as the relative badge,
     # unless the badge already shows it ("Apply by 17 Nov", beyond seven days).
     if deadline_policy == "any" and opportunity.deadline is not None:
-        deadline = _utc(opportunity.deadline)
-        if (deadline.date() - _utc(now).date()).days <= 7:
+        deadline = as_utc(opportunity.deadline)
+        if (deadline.date() - as_utc(now).date()).days <= 7:
             facts.append(f"Deadline {deadline.strftime('%d %b %Y')}")
     timing, _ = _deadline_text(opportunity, now, policy=deadline_policy)
     tags = type_tag(opportunity.category) + deadline_badge(opportunity, now, policy=deadline_policy)

@@ -20,15 +20,9 @@ from pipeline.programme_verification import (
     verify_programmes,
 )
 from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
+from scripts.cli import positive_int
 
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _format_item(item: ProgrammeReviewItem | ProgrammeEditionReviewItem) -> str:
@@ -90,13 +84,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_PROGRAMME_LIMIT,
         help=f"Maximum programme URLs to scan (default: {DEFAULT_PROGRAMME_LIMIT}).",
     )
     parser.add_argument(
         "--max-seconds",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_PROGRAMME_MAX_SECONDS,
         help=(
             "Wall-clock budget in seconds for HTTP liveness "

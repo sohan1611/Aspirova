@@ -15,6 +15,7 @@ from core import models
 from core.db import make_engine
 from pipeline.skills import extract_opportunity_skills
 from pipeline.revalidate import notify_changed
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -25,13 +26,6 @@ class BackfillResult(TypedDict):
     scanned: int
     changed: int
     samples: list[str]
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _format_title(title: str) -> str:
@@ -125,7 +119,7 @@ def main() -> None:
     mode.add_argument("--apply", action="store_true", help="Apply backfill and commit.")
     parser.add_argument(
         "--batch-size",
-        type=_positive_int,
+        type=positive_int,
         default=BATCH_SIZE,
         help=f"Opportunities to scan per batch (default: {BATCH_SIZE}).",
     )

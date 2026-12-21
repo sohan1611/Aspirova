@@ -57,7 +57,6 @@ from core import email_outbox
 from core.email_budget import EmailBudget, utc_midnight
 from core.email_components import (
     MUTED,
-    _utc,
     greeting,
     grouped_cards,
     opportunity_card,
@@ -67,6 +66,7 @@ from core.email_templates import email_layout, text_footer
 from core.gating import can
 from core.mail_recipients import lock_recipient, recipient_filters
 from core.organisers import REPUTED_ORGANISER_REGEX
+from core.timeutil import as_utc
 from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
 from pipeline.company_alert_email import CompanyAlertGroup, render_company_alert
 from pipeline.programme_watch_notifications import (
@@ -202,7 +202,7 @@ def _digest_history(session: Session, user_id, now: datetime) -> DigestHistory:
             values = meta.get(key)
             if isinstance(values, list):
                 recent.update(value for value in values if isinstance(value, int))
-    last_sent_at = _utc(rows[0].sent_at) if rows and rows[0].sent_at else None
+    last_sent_at = as_utc(rows[0].sent_at) if rows and rows[0].sent_at else None
     return DigestHistory(last_sent_at=last_sent_at, recent_ids=frozenset(recent))
 
 
@@ -720,7 +720,7 @@ def _render_closing_soon(
         subject = "A listing you saved has closed"
 
     items = sorted(
-        (o for o in opportunities if o.deadline is not None), key=lambda o: _utc(o.deadline)
+        (o for o in opportunities if o.deadline is not None), key=lambda o: as_utc(o.deadline)
     )
     cards = [
         opportunity_card(o, now=now, button_url=o.apply_url, deadline_policy="any")[0]
@@ -778,7 +778,7 @@ def _render_closing_soon_text(
 ) -> str:
     current = now or datetime.now(timezone.utc)
     items = sorted(
-        (o for o in opportunities if o.deadline is not None), key=lambda o: _utc(o.deadline)
+        (o for o in opportunities if o.deadline is not None), key=lambda o: as_utc(o.deadline)
     )
     cards = [
         opportunity_card(o, now=current, button_url=o.apply_url, deadline_policy="any")[1]
@@ -1018,7 +1018,7 @@ def preview_daily_digest(
     Read-only: nothing is sent or recorded, so a preview never counts toward the
     daily cap or the repeat guard.
     """
-    now = _utc(now or datetime.now(timezone.utc))
+    now = as_utc(now or datetime.now(timezone.utc))
     return compose_daily_digest(
         session,
         user,
@@ -1148,7 +1148,7 @@ def send_daily_digests(
 ) -> dict:
     metrics = metrics if metrics is not None else email_outbox.DeliveryMetrics()
     delivery_now = now
-    now = _utc(now or datetime.now(timezone.utc))
+    now = as_utc(now or datetime.now(timezone.utc))
     budget = EmailBudget.for_step(session, now)
 
     result = {"sent": 0, "failed": 0, "skipped_capped": 0, "skipped_empty": 0, "skipped_budget": 0}
