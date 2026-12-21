@@ -2,10 +2,12 @@
 
     scripts/  ->  api/  ->  pipeline/  ->  crawlers/ (adapters)  ->  core/
 
-A package may import the packages to its right, never to its left. Two entry
-points sit outside the chain: crawlers/runner.py orchestrates a crawl and may
-import pipeline/, and scripts/ may import anything. Nothing imports scripts/
-or crawlers/runner.py except scripts/ and tests.
+A package may import the packages to its right, never to its left, with one
+gap: api/ may not import crawlers/ at all, because the read path never crawls
+(Doc 08 section 3). Two entry points sit outside the chain: crawlers/runner.py
+orchestrates a crawl and may import pipeline/, and scripts/ may import
+anything. Nothing imports scripts/ or crawlers/runner.py except scripts/ and
+tests.
 
 Keeping the direction fixed means core/ can be read and tested on its own, and
 a change in api/ can never break a crawl. When this test fails, move the shared
@@ -26,7 +28,7 @@ ALLOWED = {
     "core": set(),
     "crawlers": {"core"},
     "pipeline": {"core", "crawlers"},
-    "api": {"core", "crawlers", "pipeline"},
+    "api": {"core", "pipeline"},  # no crawlers: the API serves reads only
     "scripts": {"core", "crawlers", "pipeline", "api"},
 }
 # Files that may import more than their package does.

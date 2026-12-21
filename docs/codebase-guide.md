@@ -92,17 +92,18 @@ Dependencies point downward only:
 
 | Package | Owns | Must not |
 |---|---|---|
-| `core` | Models, config, DB engine, `can()` gating, `ai_client`, email outbox and transport, deterministic rules (eligibility facts, pay formatting, freshness, taxonomy) | Import any other package |
-| `crawlers` (adapters) | Fetching and parsing one source each; robots.txt; HTTP retry helpers | Write to the DB; be imported by `api` |
+| `core` | Models, config, DB engine, `can()` gating, `ai_client`, email outbox and transport, deterministic rules (eligibility facts, pay formatting, freshness, taxonomy), text normalisation (`normalize.py`, `location_country.py`) and the shared listing query filters (`opportunity_filters.py`) | Import any other package |
+| `crawlers` (adapters) | Fetching and parsing one source each; robots.txt; HTTP retry helpers; the adapter registry (`registry.py`) and crawl coverage records (`coverage.py`) | Write to the DB; be imported by `api` |
 | `crawlers/runner.py` | Orchestrating a crawl: which boards, in what order, with what time budget | Hold parsing or ingest rules (those belong to adapters and `pipeline`) |
 | `pipeline` | Turning fetched listings into canonical opportunities and keeping them true (ingest, dedup, expire, liveness, rescue, enrichment), and composing notifications | Import `api` or `scripts` |
 | `api` | HTTP: routing, auth, request validation, response shaping, caching and rate limits | Crawl, call an AI SDK, or send mail directly |
 | `scripts` | Thin CLIs: parse arguments, open a session, call `pipeline`/`core`, print a summary, set an exit code | Hold logic that another entry point needs |
 
-**Known exceptions, scheduled for removal.** Some imports still point the wrong way:
-`pipeline`, `core` and `crawlers` take shared query filters from `api/filters.py`; most adapters take
-text helpers from `pipeline/normalize.py` and `pipeline/location_country.py`; `crawlers/runner.py`
-imports `scripts/match_prestige.py`; and four `core` modules import `pipeline`. Do not add new ones.
+**The direction is enforced.** `backend/tests/test_import_layers.py` fails CI when a module imports a
+package above it, when `api` imports `crawlers`, or when anything but `scripts` imports
+`crawlers/runner.py`. The only exception it allows is the runner itself importing `pipeline`. When the
+test fails, move the shared code down to the lowest package that needs it (usually `core`) rather than
+importing upwards.
 
 The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through them, never around:
 
@@ -126,12 +127,14 @@ The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through 
    `scripts.discover_boards` make sure every board in `backend/data/company_boards.json` has a
    `companies` row and every adapter has a `sources` row.
 2. **Crawl ATS boards** with `python -m crawlers.runner --tier 1 --group ats`. For each company with an
-   `ats_type` (Greenhouse, Lever, Ashby, Workday and others, see `ATS_ADAPTERS` in `runner.py`), the
+   `ats_type` (Greenhouse, Lever, Ashby, Workday and others, see `ATS_ADAPTERS` in `crawlers/registry.py`), the
    runner fetches the board concurrently, skips boards whose content fingerprint has not changed, and
    ingests the rest with a few parallel workers, one DB session per board.
 3. **Crawl aggregators** with `--group aggregator`: Unstop, Devpost, Devfolio, RemoteOK, government
-   notice boards and others (`AGGREGATOR_ADAPTERS`). One fetch spans many companies, so each listing's
-   company is resolved by name (`pipeline/company_resolution.py`). Each source has its own time budget.
+   notice boards and others (`AGGREGATOR_ADAPTERS`, same file). One fetch spans many companies, so each
+   listing's company is resolved by name (`pipeline/company_resolution.py`). Each source has its own
+   time budget. Every fetch also records how much of the source it saw (`crawlers/coverage.py`); only
+   a crawl marked `complete` there counts as evidence in step 4.
 4. **Retire what disappeared** (`scripts.expire_missing` → `pipeline/expire.py`). A listing closes when
    its deadline passes or when a crawl that *could have seen it* did not. Only boards crawled in full
    and the sources in `FULL_INVENTORY_SOURCES` may retire on absence, and only when the crawl saw at
@@ -169,7 +172,7 @@ Browser → Cloudflare Worker (Next.js page in frontend/app/…)
           → FastAPI middleware, outermost first:
               CORS → Timing (X-Total-Time-Ms, X-DB-Time-Ms) → PrivateCache → RateLimit → ReadCache
           → router in backend/api/<area>.py
-              shared WHERE clauses from api/filters.py (visibility, closed, stale, eligibility)
+              shared WHERE clauses from core/opportunity_filters.py (visibility, closed, stale, eligibility)
           → Postgres (indexed queries only; nothing heavy on this path)
 ```
 
@@ -189,7 +192,8 @@ asks `core.gating.can(db, user, "<feature>")`, which reads limits from `plans.fe
 
 ```
 scripts.notification_worker (cron) ─► pipeline/notifications.py and friends compose the email
-                                        (digest, company alerts, closing soon, saved searches, weekly)
+                                        (digest, company alerts, closing soon, saved searches, weekly;
+                                         the digest's hackathon picks are in pipeline/hackathon_picks.py)
                                    ─► core.email_client.send_email()
                                    ─► core/email_outbox.py: commit an outbox row and a budgeted lease
                                                             (85 sends per UTC day, 10 reserved)
@@ -269,12 +273,25 @@ loaders, evaluation scripts (`*_eval.py`, `search_benchmark.py`) and founder ope
 
 ## 8. How to make common changes
 
+**Before writing a helper, look here first.** Each of these replaced several private copies:
+
+| Need | Use |
+|---|---|
+| Coerce a payload value to text, parse an ISO or epoch date, hash a payload, HTML to text, HTTP with retries | `crawlers/common.py` (`as_text`, `parse_iso_datetime`, `parse_epoch_or_iso_datetime`, `iso_or_none`, `content_hash`, `extract_text`, `request_with_retries`) |
+| Slugs, normalised titles and company names, category from a title | `core/normalize.py` (`slugify`, `normalize_title`, `normalize_company_name`, `company_key`, `classify_category`) |
+| Make a datetime UTC (a naive value is taken as UTC already) | `core/timeutil.as_utc` |
+| Read or set who wrote a listing's summary (`meta.summary_source`) | `core/summarise.py` (`summary_source`, `meta_with_summary_source`, `meta_without_summary_source`) |
+| An argparse option that must be a positive whole number | `scripts/cli.positive_int` |
+
 **Add a crawl source**
 1. Write `backend/crawlers/<name>.py` with a class implementing `SourceAdapter` (`fetch`, `parse`,
-   `health`). Use `crawlers/common.py` for the user agent, retries, hashing and HTML-to-text.
+   `health`). Use `crawlers/common.py` for the user agent, retries, hashing, HTML-to-text and value
+   parsing (`as_text`, `parse_iso_datetime`, `parse_epoch_or_iso_datetime`).
    Keep `requires_browser = False` unless no JSON or XHR endpoint exists.
 2. Register it in `ATS_ADAPTERS` (one board per company) or `AGGREGATOR_ADAPTERS` (one feed, many
-   companies) in `crawlers/runner.py`, and give aggregators a time reserve.
+   companies) in `crawlers/registry.py`. Give an aggregator a time reserve in
+   `AGGREGATOR_SOURCE_RESERVE_SECONDS` (`crawlers/runner.py`). Every adapter also needs a freshness
+   cadence in `SOURCE_CADENCE` (`core/freshness.py`); a test checks that.
 3. Add a captured real payload under `backend/tests/fixtures/` and a parse test.
 4. Do **not** add it to `FULL_INVENTORY_SOURCES` unless one crawl returns every open listing.
 
@@ -283,7 +300,7 @@ loaders, evaluation scripts (`*_eval.py`, `search_benchmark.py`) and founder ope
    `api/main.py`), with request and response models in `api/schemas.py`.
 2. Use `Depends(get_db)` for a session and `Depends(get_current_user)` for anything personal; check plan
    limits with `can()`.
-3. Reuse the query helpers in `api/filters.py` so the endpoint hides closed, stale and unsafe listings
+3. Reuse the query helpers in `core/opportunity_filters.py` so the endpoint hides closed, stale and unsafe listings
    the same way every other endpoint does.
 4. Add the response type to `frontend/lib/types.ts` and the call to `frontend/lib/api.ts`.
 
@@ -324,9 +341,7 @@ Frontend:
 ```bash
 cd frontend && pnpm install
 pnpm lint && npx tsc --noEmit
-node --test "app/**/*.test.mjs" "components/**/*.test.mjs" "lib/**/*.test.mjs" "scripts/**/*.test.mjs"
-# unit tests; quote the globs so node expands them (a shell-expanded app/opportunity/[slug]/…
-# path is read as a pattern and silently skipped)
+pnpm test       # unit tests (node --test over every *.test.mjs); CI runs the same command
 pnpm build      # needs NEXT_PUBLIC_API_URL; builds with the backend down
 ```
 
