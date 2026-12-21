@@ -142,6 +142,9 @@ The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through 
 5. **Hide, prune and check liveness.** `compute_hidden`, `cleanup_expired_competitions`, then
    `check_listing_liveness` (`pipeline/liveness.py`), which visits apply pages within a time budget and
    closes a listing only on positive evidence. `rescue_closed_listings` re-opens recent false closures.
+   `pipeline/liveness.py` holds the HTTP side (per-host limits, the Workday checker, batching) and the
+   loop; which listings to check and every write back to `opportunities` live in
+   `pipeline/liveness_db.py`.
 6. **Alert and report.** `notification_worker --instant-alerts` sends paid users' company alerts,
    `report_crawl_staleness` fails the run if a source has gone stale, and `crawl_retry` re-dispatches a
    hung or truncated crawl.
