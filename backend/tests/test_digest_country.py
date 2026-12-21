@@ -241,7 +241,7 @@ def test_public_digest_sample_returns_india_first(db_session, monkeypatch):
             return NOW
 
     monkeypatch.setattr(digest, "datetime", FrozenDateTime)
-    monkeypatch.setattr(worker, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(worker, "hackathon_digest_opportunities", lambda *args: [])
     monkeypatch.setattr(get_settings(), "rate_limit_backend", "memory")
     monkeypatch.setattr(get_settings(), "read_cache_l2_enabled", False)
     app.dependency_overrides[get_db] = lambda: db_session

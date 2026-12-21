@@ -48,7 +48,7 @@ def setup(db_session, monkeypatch):
             lambda to, subject, html, text, **kwargs: calls.append((to, subject, text)) or True,
         )
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"email-budget-test-key")
-    monkeypatch.setattr(worker, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(worker, "hackathon_digest_opportunities", lambda *args: [])
     monkeypatch.setattr(get_settings(), "email_daily_budget", 10)
     monkeypatch.setattr(get_settings(), "email_digest_reserve", 3)
     monkeypatch.setattr(get_settings(), "anthropic_api_key", "")

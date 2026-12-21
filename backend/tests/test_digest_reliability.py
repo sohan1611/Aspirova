@@ -21,10 +21,10 @@ from api.auth import get_current_user
 from api.deps import get_db
 from api.main import app
 from core import models, ratelimit
+from pipeline.hackathon_picks import hackathon_digest_opportunities
 from pipeline.notifications import (
     DIGEST_WINDOW_MAX,
     _generic_recent_opportunities,
-    _hackathon_digest_opportunities,
     preview_daily_digest,
     send_daily_digests,
 )
@@ -44,7 +44,7 @@ def db_session(engine):
 
 
 # Captured before the stub below replaces it, for the test of the real selector.
-REAL_HACKATHON_SELECTOR = _hackathon_digest_opportunities
+REAL_HACKATHON_SELECTOR = hackathon_digest_opportunities
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def sent_emails(monkeypatch):
     monkeypatch.setattr(notifications_module, "send_email", _fake_send)
     # The shared hackathon picks come from whatever the database holds. Pin them
     # so only the rows a test creates can appear.
-    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", lambda *args: [])
     return calls
 
 
@@ -284,7 +284,7 @@ def test_a_hackathon_pick_is_not_repeated_within_a_week(
         selections.append(exclude_ids)
         return [h for h in (seen, fresh) if h.id not in exclude_ids][:limit]
 
-    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", picks)
+    monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", picks)
     returning = _reader(db_session)
     newcomer = _reader(db_session)
     _past_digest(db_session, returning, now - timedelta(hours=30), hackathon_ids=[seen.id])

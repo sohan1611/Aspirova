@@ -30,7 +30,7 @@ def offline_render(monkeypatch):
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"alert-relevance-fixture-key")
     monkeypatch.setattr(worker, "programme_watch_updates", lambda *args: [])
     monkeypatch.setattr(worker, "collect_programme_watch_changes", lambda *args: None)
-    monkeypatch.setattr(worker, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(worker, "hackathon_digest_opportunities", lambda *args: [])
 
 
 def reader(db, profile=None, skills=None):

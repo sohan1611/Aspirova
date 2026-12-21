@@ -37,7 +37,7 @@ def deliveries(monkeypatch):
     monkeypatch.setattr(notifications, "send_email", deliver)
     monkeypatch.setattr(searches, "send_email", deliver)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"alert-identity-test-signing-key")
-    monkeypatch.setattr(notifications, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(notifications, "hackathon_digest_opportunities", lambda *args: [])
     return calls
 
 
@@ -299,7 +299,7 @@ def test_digest_generic_and_hackathon_picks_prefer_employer_copy(
         row.deadline = NOW + timedelta(days=7)
         row.deadline_confidence = "explicit"
     db_session.flush()
-    monkeypatch.setattr(notifications, "_hackathon_digest_opportunities", REAL_HACKATHON_SELECTOR)
+    monkeypatch.setattr(notifications, "hackathon_digest_opportunities", REAL_HACKATHON_SELECTOR)
     draft = notifications.preview_daily_digest(db_session, user, now=NOW)
     assert [o.id for o in draft.hackathons] == [direct.id]
     db_session.add(
@@ -316,7 +316,7 @@ def test_digest_generic_and_hackathon_picks_prefer_employer_copy(
     assert notifications.preview_daily_digest(db_session, user, now=NOW).empty
 
 
-REAL_HACKATHON_SELECTOR = notifications._hackathon_digest_opportunities
+REAL_HACKATHON_SELECTOR = notifications.hackathon_digest_opportunities
 
 
 @pytest.mark.parametrize("kind", ["saved_closed", "saved_safety"])
