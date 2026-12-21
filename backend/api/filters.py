@@ -31,7 +31,7 @@ from core.pay_format import (
     PERIOD_TO_MONTH,
 )
 from core.timeutil import as_utc
-from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
+from core.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
 
 SOURCE_GROUPS = {
     # Official bodies publish their own notices, just as employers do via ATS.

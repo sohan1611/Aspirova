@@ -36,7 +36,7 @@ from pipeline.company_logos import (
     wikidata_candidates,
     wikimedia_logo_url,
 )
-from pipeline.normalize import company_key
+from core.normalize import company_key
 
 FIXTURES = Path(__file__).parent / "fixtures" / "logos"
 RequestKey = tuple[str, tuple[tuple[str, str], ...]]

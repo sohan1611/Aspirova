@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.db import make_engine
 from crawlers.unstop import unstop_role_fields
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500

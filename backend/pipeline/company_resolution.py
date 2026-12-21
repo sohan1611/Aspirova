@@ -5,7 +5,7 @@ since ATS adapters are always pre-associated with a company at seed time
 companies whose only identity signal is a text string.
 
 Exact match on the already-existing name_normalized blocking key (Doc 03
-sec 7, pipeline/normalize.py) - not fuzzy - is the deliberate Phase-2 cut:
+sec 7, core/normalize.py) - not fuzzy - is the deliberate Phase-2 cut:
 cross-source company-name fuzzy matching is exactly the kind of problem
 pipeline/dedup.py's own docstring already flags as a Phase-3 (embeddings)
 concern for opportunity titles; extending that same caution to company
@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.domains import clean_domain
 from core.textclean import fix_text
-from pipeline.normalize import company_key, normalize_company_name, slugify
+from core.normalize import company_key, normalize_company_name, slugify
 
 
 def resolve_company(

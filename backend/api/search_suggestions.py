@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core.models import Company, Opportunity
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 
 ROLE_TERMS = (
     "accounting analyst business data design designer developer engineer engineering finance "

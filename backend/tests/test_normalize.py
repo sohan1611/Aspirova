@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 
 from crawlers.student_relevance import classify_student_role, is_student_relevant_role
-from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, classify_category, company_key
+from core.normalize import NEW_GRAD_TITLE_PATTERN, classify_category, company_key
 
 
 @pytest.mark.parametrize(

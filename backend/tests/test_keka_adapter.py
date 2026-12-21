@@ -9,7 +9,7 @@ import pytest
 
 from core.adapters import RawListing
 from crawlers.keka import KekaAdapter
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TENANT = "clickpost"

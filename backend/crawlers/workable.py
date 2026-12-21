@@ -14,7 +14,7 @@ from crawlers.common import (
     content_hash,
     extract_text,
 )
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 
 class WorkableAdapter(SourceAdapter):

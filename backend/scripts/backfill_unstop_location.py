@@ -22,7 +22,7 @@ from core import models
 from core.adapters import RawListing
 from core.db import make_engine
 from crawlers.unstop import UnstopAdapter
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 from pipeline.revalidate import notify_changed
 from scripts.cli import positive_int
 

@@ -15,7 +15,7 @@ from crawlers.smartrecruiters import (
     _content_hash,
     _extract_text,
 )
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "smartrecruiters_sample.json"
 

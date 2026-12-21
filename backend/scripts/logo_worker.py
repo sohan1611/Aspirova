@@ -52,7 +52,7 @@ from pipeline.company_logos import (
     wikidata_candidates,
     wikimedia_logo_url,
 )
-from pipeline.normalize import company_key
+from core.normalize import company_key
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -491,7 +491,7 @@ def select_companies(
 
     from core.external_companies import EXTERNAL_COMPANIES
     from core.models import Company, Programme
-    from pipeline.normalize import normalize_company_name
+    from core.normalize import normalize_company_name
 
     counts = active_counts()
     count = func.coalesce(counts.c.active_count, 0)

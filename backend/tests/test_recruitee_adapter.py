@@ -9,7 +9,7 @@ import httpx
 
 from crawlers.common import content_hash
 from crawlers.recruitee import RecruiteeAdapter
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "recruitee_sample.json"
 

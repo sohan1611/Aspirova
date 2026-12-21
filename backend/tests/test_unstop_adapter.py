@@ -13,7 +13,7 @@ from crawlers import unstop
 from crawlers import runner
 from crawlers.common import content_hash
 from crawlers.unstop import UnstopAdapter, unstop_team_fields
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "unstop_sample.json"
 

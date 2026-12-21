@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, load_only
 
 from core import models
 from core.db import make_engine
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 from pipeline.revalidate import notify_changed
 from scripts.cli import positive_int
 

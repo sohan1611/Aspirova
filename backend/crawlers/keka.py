@@ -12,7 +12,7 @@ from crawlers.common import build_http_timeout
 from crawlers.common import build_listings
 from crawlers.common import content_hash as _content_hash
 from crawlers.common import extract_text as _extract_text
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 HealthStatus = Literal["ok", "degraded", "broken"]
 

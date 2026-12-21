@@ -25,7 +25,7 @@ from crawlers.common import (
     request_with_retries,
 )
 from crawlers.student_relevance import classify_student_role, is_student_relevant_role
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 
 SEARCH_TERMS = ("intern", "graduate", "co-op", "apprentice", "entry level")
 PAGE_SIZE = 20
