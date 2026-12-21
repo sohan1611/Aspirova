@@ -194,9 +194,14 @@ asks `core.gating.can(db, user, "<feature>")`, which reads limits from `plans.fe
 ### 4.4 Email
 
 ```
-scripts.notification_worker (cron) ─► pipeline/notifications.py and friends compose the email
-                                        (digest, company alerts, closing soon, saved searches, weekly;
-                                         the digest's hackathon picks are in pipeline/hackathon_picks.py)
+scripts.notification_worker (cron) ─► one pipeline module per email composes it:
+                                          notifications.py        daily digest + shared helpers
+                                          hackathon_picks.py      the digest's hackathon picks
+                                          company_alerts.py       followed-company alerts (HTML in
+                                                                  company_alert_email.py)
+                                          closing_soon_alerts.py  saved listings closing soon
+                                          saved_search_alerts.py  saved-search matches
+                                          weekly_report.py        the weekly report
                                    ─► core.email_client.send_email()
                                    ─► core/email_outbox.py: commit an outbox row and a budgeted lease
                                                             (85 sends per UTC day, 10 reserved)
@@ -206,6 +211,10 @@ Resend webhooks ─► api/delivery.py (signature check) ─► core/email_event
 
 Sent-notification rows are the dedup key, so a re-run never mails the same thing twice. Every bulk
 email carries one-click unsubscribe headers (`core/unsubscribe.py`).
+
+The sender modules import `send_email`, `wants` and `already_sent_today` from
+`pipeline/notifications.py`. Tests replace those names on the module that sends, so a test of company
+alerts patches `pipeline.company_alerts.send_email`, not the copy in `notifications`.
 
 ---
 
