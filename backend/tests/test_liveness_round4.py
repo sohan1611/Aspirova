@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.freshness import last_verified
-from pipeline import liveness
+from pipeline import liveness, liveness_db
 from pipeline.ingest import _listing_meta
 from scripts import check_listing_liveness as cli, liveness_reopens
 
@@ -329,13 +329,13 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
     monkeypatch.setattr(liveness, "sleep", advance)
     monkeypatch.setattr(liveness, "monotonic", lambda: clock)
     monkeypatch.setattr(liveness, "tenant_lock", lambda _: TenantLock())
-    monkeypatch.setattr(liveness, "_select_freshness_candidates", lambda *a, **k: candidates)
-    monkeypatch.setattr(liveness, "_stamp_checked", lambda _, ids, __: stamped.extend(ids))
-    monkeypatch.setattr(liveness, "_remember_rate_limit", lambda _, rows, __: deferred.extend(rows))
-    monkeypatch.setattr(liveness, "_store_observations", lambda *a: None)
-    monkeypatch.setattr(liveness, "_reopen_verified", lambda *a, **k: None)
+    monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *a, **k: candidates)
+    monkeypatch.setattr(liveness, "stamp_checked", lambda _, ids, __: stamped.extend(ids))
+    monkeypatch.setattr(liveness, "remember_rate_limit", lambda _, rows, __: deferred.extend(rows))
+    monkeypatch.setattr(liveness, "store_observations", lambda *a: None)
+    monkeypatch.setattr(liveness, "reopen_verified", lambda *a, **k: None)
     monkeypatch.setattr(
-        liveness, "_mark_closed", lambda *a, **k: closure_calls.extend(k["opportunity_ids"])
+        liveness, "mark_closed", lambda *a, **k: closure_calls.extend(k["opportunity_ids"])
     )
     result = liveness.check_listing_liveness(
         None,
@@ -392,7 +392,7 @@ def test_non_workday_circuit_and_short_retry_after(monkeypatch, short_retry):
         )
         for i in range(3)
     ]
-    monkeypatch.setattr(liveness, "_select_freshness_candidates", lambda *a, **k: candidates)
+    monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *a, **k: candidates)
     result = liveness.check_listing_liveness(
         None, freshness_mode=True, max_seconds=100, concurrency=1, commit_each_batch=False
     )
@@ -426,9 +426,9 @@ def test_rate_limited_listing_stays_due_without_storing_a_check(session, monkeyp
     session.expire_all()
     assert result.deferred_rate_limited == 1 and result.inconclusive == 2
     assert [row.closed_at for row in rows] == [None] * 3
-    assert rows[2].meta == {liveness.RATE_LIMIT_DEFERRED_AT: now.isoformat()}
+    assert rows[2].meta == {liveness_db.RATE_LIMIT_DEFERRED_AT: now.isoformat()}
     assert rows[2].destination_facts == original_facts
-    queue = liveness._select_freshness_candidates(session, limit=3, now=now + timedelta(hours=1))
+    queue = liveness.select_freshness_candidates(session, limit=3, now=now + timedelta(hours=1))
     assert [item.id for item in queue] == [rows[2].id]
 
 

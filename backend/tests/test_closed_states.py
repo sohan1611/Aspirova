@@ -197,7 +197,7 @@ def test_liveness_503_leaves_role_open_and_discoverable(
 ):
     row = closed_rows["rows"]["open-role"]
     candidate = liveness.LivenessCandidate(id=row.id, apply_url=row.apply_url)
-    monkeypatch.setattr(liveness, "_select_candidates", lambda session, *, limit: [candidate])
+    monkeypatch.setattr(liveness, "select_candidates", lambda session, *, limit: [candidate])
     checked_urls = []
 
     def respond(request):

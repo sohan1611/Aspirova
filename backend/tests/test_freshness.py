@@ -408,13 +408,13 @@ def test_no_transaction_during_cadence_network_batches(monkeypatch):
 
     session = TrackingSession()
     candidates = [liveness.LivenessCandidate(i, f"https://example.org/jobs/{i}") for i in (1, 2)]
-    monkeypatch.setattr(liveness, "_select_freshness_candidates", lambda *_a, **_kw: candidates)
+    monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *_a, **_kw: candidates)
     monkeypatch.setattr(
-        liveness, "_stamp_checked", lambda *_: setattr(session, "in_transaction", True)
+        liveness, "stamp_checked", lambda *_: setattr(session, "in_transaction", True)
     )
-    monkeypatch.setattr(liveness, "_store_observations", lambda *_: None)
-    monkeypatch.setattr(liveness, "_reopen_verified", lambda *_a, **_kw: 0)
-    monkeypatch.setattr(liveness, "_mark_closed", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(liveness, "store_observations", lambda *_: None)
+    monkeypatch.setattr(liveness, "reopen_verified", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(liveness, "mark_closed", lambda *_a, **_kw: 0)
 
     def network(_):
         assert not session.in_transaction
@@ -671,7 +671,7 @@ def test_read_and_retention_support_code_less_api_confirmation(db_session, sourc
 
 
 def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_session):
-    from pipeline.liveness import RATE_LIMIT_DEFERRED_AT, _select_freshness_candidates
+    from pipeline.liveness_db import RATE_LIMIT_DEFERRED_AT, select_freshness_candidates
 
     def candidate(source, age, checked_hours=None, **kwargs):
         meta = (
@@ -710,7 +710,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
         ]
     )
     db_session.flush()
-    queue = _select_freshness_candidates(db_session, now=NOW, limit=4)
+    queue = select_freshness_candidates(db_session, now=NOW, limit=4)
     assert [item.id for item in queue] == [
         near_stale.id,
         retry.id,
@@ -718,7 +718,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
         old_inventory.id,
     ]
     omitted = {}
-    queue = _select_freshness_candidates(db_session, now=NOW, limit=2, oldest_unselected=omitted)
+    queue = select_freshness_candidates(db_session, now=NOW, limit=2, oldest_unselected=omitted)
     assert [item.id for item in queue] == [near_stale.id, rolling_overdue.id]
     assert omitted["greenhouse"] == NOW - timedelta(hours=156)
 

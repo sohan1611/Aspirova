@@ -601,8 +601,8 @@ def test_manual_closure_survives_every_path(db_session, company, now, reason, pa
     elif path_name == "repair_ttl":
         reopen_rolling_ttl(db_session, closed_on=old.date(), apply=True)
     elif path_name == "liveness":
-        liveness._mark_closed(db_session, opportunity_ids=[opportunity.id], detected_at=now)
-        liveness._stamp_checked(db_session, [opportunity.id], now)
+        liveness.mark_closed(db_session, opportunity_ids=[opportunity.id], detected_at=now)
+        liveness.stamp_checked(db_session, [opportunity.id], now)
     elif path_name == "estimate":
         assert reopen_estimate(db_session, opportunity) is None
     elif path_name == "cleanup":

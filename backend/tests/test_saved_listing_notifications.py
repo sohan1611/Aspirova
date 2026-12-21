@@ -574,8 +574,8 @@ def test_pipeline_never_reopens_flagged_listing(db_session, company, now, monkey
     elif path_name == "repair_ttl":
         reopen_rolling_ttl(db_session, closed_on=original_closed.date(), apply=True)
     elif path_name == "liveness":
-        liveness._mark_closed(db_session, opportunity_ids=[row.id], detected_at=now)
-        liveness._stamp_checked(db_session, [row.id], now)
+        liveness.mark_closed(db_session, opportunity_ids=[row.id], detected_at=now)
+        liveness.stamp_checked(db_session, [row.id], now)
     elif path_name == "estimate":
         assert reopen_estimate(db_session, row) is None
     else:

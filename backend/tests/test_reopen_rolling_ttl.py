@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pipeline.liveness import _select_candidates
+from pipeline.liveness import select_candidates
 from pipeline.retirement import ROLLING_WINDOW_TTL_DAYS
 from scripts import reopen_rolling_ttl as reopen
 from tests.test_audit_retirement import _opportunity
@@ -74,7 +74,7 @@ def test_liveness_skips_himalayas_without_a_closure_marker(db_session, board):
     row = _opportunity(db_session, board[1], "himalayas", days=40)
     row.deadline = None
     db_session.flush()
-    assert row.id not in {candidate.id for candidate in _select_candidates(db_session, limit=100)}
+    assert row.id not in {candidate.id for candidate in select_candidates(db_session, limit=100)}
 
 
 def test_cli_dry_run_rolls_back_and_apply_commits_once(monkeypatch, capsys):
