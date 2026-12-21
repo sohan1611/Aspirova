@@ -324,7 +324,9 @@ Frontend:
 ```bash
 cd frontend && pnpm install
 pnpm lint && npx tsc --noEmit
-node --test $(find app components lib scripts -name '*.test.mjs')   # unit tests
+node --test "app/**/*.test.mjs" "components/**/*.test.mjs" "lib/**/*.test.mjs" "scripts/**/*.test.mjs"
+# unit tests; quote the globs so node expands them (a shell-expanded app/opportunity/[slug]/…
+# path is read as a pattern and silently skipped)
 pnpm build      # needs NEXT_PUBLIC_API_URL; builds with the backend down
 ```
 
