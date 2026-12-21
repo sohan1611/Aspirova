@@ -155,6 +155,15 @@ ATS budget, and `_run_aggregator_phase` crawls one aggregator at a time, with
 `_aggregator_source_budget` deciding each one's share of the group budget. One board is crawled by
 `crawl_company_board`, one aggregator by `crawl_aggregator`.
 
+In `pipeline/liveness.py`, `check_listing_liveness` is the outline of step 5's check: it selects
+candidates, `_workday_sweeps` groups listings on the same Workday board into one list sweep, and
+`_checked_batches` runs `_observe` on each candidate in worker threads. For each batch, `_apply_checks`
+writes the evidence (only with `--apply`) and `_count_batch` adds it to the run's totals.
+`_account_unfinished` records what the time budget or a rate limit left unchecked. A single apply page
+is visited by `inspect_destination` in `pipeline/destination_check.py`. It follows a redirect only when
+`_redirect_target` allows it (same site, same ATS board or the company's own board; never to a login
+page, never from https to http) and classifies the final page in `_classify_page`.
+
 Inside step 2 and 3, every listing goes through the same path:
 
 ```
@@ -163,8 +172,9 @@ adapter.parse() ──► NormalizedListing (title, company, location, apply_url
 pipeline.ingest.ingest_one()
    ├─ clean text, sanitise dates, derive country
    ├─ identity fast path: (source, external_id) already linked → refresh that opportunity
+   │     (_refresh_linked_opportunity)
    ├─ otherwise pipeline.dedup.find_matching_opportunity()  (pg_trgm on normalised title, same company)
-   │     match → attach as another source of the same opportunity
+   │     match → attach as another source of the same opportunity (_merge_into_existing)
    │     none  → create a new canonical Opportunity with a stable slug
    ├─ write provenance (opportunity_sources, raw_listings)
    └─ record changed slugs  ──►  pipeline/revalidate.py tells the frontend which ISR pages to refresh
