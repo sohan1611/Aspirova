@@ -1,3 +1,8 @@
+"""One-off loader: create the Recruitee source row and its first company
+boards. Safe to re-run: existing rows are updated in place and the source is
+re-enabled.
+"""
+
 from __future__ import annotations
 
 from sqlalchemy import or_

@@ -2,7 +2,7 @@
 
 FastAPI read API + GitHub Actions-invoked crawlers + ingestion pipeline.
 
-**Read [`../docs/`](../docs/README.md) first** — that's the architecture canon this code must conform to. Phase-by-phase build instructions live in [`../docs/handoffs/`](../docs/handoffs/00-BUILD-PLAN.md).
+**New here? Read [`../docs/codebase-guide.md`](../docs/codebase-guide.md)** for the package map, data flows and local test setup (including the throwaway Postgres the tests need). **Then read [`../docs/`](../docs/README.md)** — that's the architecture canon this code must conform to. Phase-by-phase build instructions live in [`../docs/handoffs/`](../docs/handoffs/00-BUILD-PLAN.md).
 
 ## Setup
 

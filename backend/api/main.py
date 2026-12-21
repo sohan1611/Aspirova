@@ -1,3 +1,8 @@
+"""FastAPI application: middleware stack, router registration and /health.
+
+This is the ASGI entry point Render starts (``uvicorn api.main:app``).
+"""
+
 import os
 
 from fastapi import FastAPI

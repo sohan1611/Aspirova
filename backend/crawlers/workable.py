@@ -1,3 +1,7 @@
+"""Workable ATS adapter: the public account widget API per company
+(``apply.workable.com/api/v1/widget/accounts/<board>``).
+"""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime

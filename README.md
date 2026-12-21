@@ -17,13 +17,12 @@ companies never post here. Everything is crawled from the source and linked back
 
 | | |
 |---|---|
-| Opportunities indexed | ~19,600 |
-| Companies | ~1,590 |
-| Crawler sources | 11 adapters |
-| Recurring programmes | 52 curated |
-| Backend tests | 486 across 83 files |
+| Crawler adapters | 23 (9 company ATS types, 14 aggregators and official notice boards) |
+| Recurring programmes | 73 curated |
+| Backend tests | about 7,200 across 190 files |
+| Frontend unit tests | about 400 |
 
-Numbers move daily; `GET /stats` is the live answer.
+Listing and company counts move daily; `GET /stats` on the API is the live answer.
 
 ## Architecture
 
@@ -41,7 +40,7 @@ The incremental cache uses R2 (`aspirova-next-cache`), with the tag cache in D1
 Three decisions carry most of the design:
 
 **Crawl the source, not the aggregators.** Opportunities come from company ATS endpoints —
-Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Keka — which publish structured,
+Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, Recruitee, Keka — which publish structured,
 semi-public JSON per company. Scraping other aggregators is legally fragile and a maintenance
 treadmill; going to the source is cheaper, cleaner and more defensible.
 
@@ -80,7 +79,8 @@ that drove real decisions:
 ```
 backend/    FastAPI API, crawler adapters, ingestion pipeline, AI workers  (Python 3.12, uv)
 frontend/   Next.js app — feed, search, SSR opportunity + programme pages  (Next 16, pnpm)
-docs/       Architecture canon: strategy, data, crawler, AI, pricing, governance
+docs/       Architecture canon: strategy, data, crawler, AI, pricing, governance,
+            plus codebase-guide.md (the map of the code)
   audits/   Dated outside audits and the backlogs they produced
   handoffs/ Work orders and phase reports
 infra/      Database droplet runbook and provisioning
@@ -98,7 +98,9 @@ The work is split between two AI agents under human direction: a **Chief Archite
 reviews and rules on the canon, and an **implementation agent** that builds against written work
 orders. Every change is architect-reviewed, and the merge gate is CI-green, not local-green.
 
-Start with [`docs/README.md`](docs/README.md) — the canon index and decision log.
+Start with [`docs/README.md`](docs/README.md) — the canon index and decision log. To find your way
+around the code itself, read [`docs/codebase-guide.md`](docs/codebase-guide.md): what each package
+owns, how a listing flows from crawl to email, and how to make common changes.
 Current work: [`docs/handoffs/PROGRAMMES-REGISTRY-HANDOFF.md`](docs/handoffs/PROGRAMMES-REGISTRY-HANDOFF.md).
 
 ## Local setup

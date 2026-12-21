@@ -1,3 +1,10 @@
+"""Fail the crawl workflow when a source has had no contact for too long.
+
+Run by crawl-tier1.yml after every crawl with ``--fail-on-stale``. A source is
+stale when its last successful or partial run is older than
+``STALE_AFTER_HOURS``; the report also lists ATS boards that look dead.
+"""
+
 from __future__ import annotations
 
 import argparse
