@@ -10,7 +10,7 @@ import pytest
 from core.adapters import RawListing
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY
 from crawlers import unstop
-from crawlers import runner
+from crawlers import coverage as crawl_coverage
 from crawlers.common import content_hash
 from crawlers.unstop import UnstopAdapter, unstop_team_fields
 from core.location_country import derive_country
@@ -478,8 +478,8 @@ def test_coverage_reports_overlapping_type_totals_without_summed_denominator(
     assert "types overlap" in coverage["note"]
     assert "not a valid distinct-listing denominator" in coverage["note"]
 
-    record = runner._coverage_from_adapter(adapter, "unstop", 2186, health="ok")
-    line = runner._coverage_line("unstop", record)
+    record = crawl_coverage.coverage_from_adapter(adapter, "unstop", 2186, health="ok")
+    line = crawl_coverage.coverage_line("unstop", record)
     assert record["expected_total"] is None
     assert "2186/2292" not in line
     assert line == (

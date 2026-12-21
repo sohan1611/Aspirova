@@ -11,7 +11,8 @@ import pytest
 from core.adapters import RawListing
 from crawlers import workday
 from crawlers import runner
-from crawlers.runner import ATS_ADAPTERS, _coverage_from_adapter
+from crawlers.coverage import coverage_from_adapter
+from crawlers.runner import ATS_ADAPTERS
 from scripts.seed_companies import _ADAPTER_SOURCES
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -268,7 +269,7 @@ def test_capped_search_is_healthy_and_partial(monkeypatch, captures):
     assert offsets == [0, 20, 40]
     assert adapter.health() == "ok"
     assert adapter.coverage()["details"]["capped_terms"] == ["intern"]
-    coverage = _coverage_from_adapter(adapter, "workday", 1, health=adapter.health())
+    coverage = coverage_from_adapter(adapter, "workday", 1, health=adapter.health())
     assert coverage["status"] == "partial"
     assert adapter.last_board_state == "ok" and adapter.last_http_status == 200
 

@@ -23,7 +23,7 @@ from core.adapters import RawListing
 from core.db import make_engine
 from core.textclean import fix_multiline_text
 from pipeline.revalidate import notify_changed
-from crawlers.runner import AGGREGATOR_ADAPTERS, ATS_ADAPTERS
+from crawlers.registry import AGGREGATOR_ADAPTERS, ATS_ADAPTERS
 from scripts.cli import positive_int
 
 BATCH_SIZE = 500

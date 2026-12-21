@@ -11,7 +11,8 @@ import pytest
 
 from core.summarise import summarise_description
 from crawlers import github_lists as github
-from crawlers.runner import AGGREGATOR_ADAPTERS, _coverage_from_adapter
+from crawlers.coverage import coverage_from_adapter
+from crawlers.runner import AGGREGATOR_ADAPTERS
 from core.normalize import NEW_GRAD_TITLE_PATTERN
 from scripts.seed_companies import _AGGREGATOR_SOURCES
 
@@ -257,7 +258,7 @@ def test_retry_after_is_honored(monkeypatch, samples):
 def test_runner_soft_stop_overrides_complete_adapter_coverage(monkeypatch, samples):
     adapter = _adapter(monkeypatch, samples)
     listings = adapter.fetch()
-    coverage = _coverage_from_adapter(
+    coverage = coverage_from_adapter(
         adapter, "github_lists", len(listings), health="ok", stopped_early=True
     )
     assert coverage["status"] == "partial"

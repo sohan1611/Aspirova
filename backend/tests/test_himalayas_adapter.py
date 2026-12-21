@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from core.adapters import RawListing
-from crawlers import runner
+from crawlers import coverage as crawl_coverage
 from crawlers.common import content_hash
 from crawlers import himalayas
 from crawlers.himalayas import HimalayasAdapter
@@ -90,9 +90,11 @@ def test_fetch_filters_title_only_before_returning_raw_listings(
         "window_raw_expected": 4,
     }
     assert (
-        runner._coverage_line(
+        crawl_coverage.coverage_line(
             "himalayas",
-            runner._coverage_from_adapter(adapter, "himalayas", len(raw_listings), health="ok"),
+            crawl_coverage.coverage_from_adapter(
+                adapter, "himalayas", len(raw_listings), health="ok"
+            ),
         )
         == "COVERAGE: himalayas 2 kept from 4/4 raw window (window complete; catalogue total 102211)"
     )

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.adapters import NormalizedListing, RawListing
 from crawlers import runner
+from crawlers import coverage as crawl_coverage
 from crawlers.watchdog import CrawlWatchdog
 from pipeline.ingest import ingest_one as real_ingest_one
 
@@ -284,7 +285,7 @@ def test_worker_exception_preserves_committed_slugs_and_other_boards(monkeypatch
 
 
 def test_coverage_keeps_board_order_including_failed_fetches(monkeypatch, capsys):
-    monkeypatch.setattr(runner, "_FULL_LIST_SOURCE_KEYS", {"parallel-test"})
+    monkeypatch.setattr(crawl_coverage, "FULL_LIST_SOURCE_KEYS", {"parallel-test"})
     companies = [_company(index) for index in [3, 2, 1]]
     prefetched = {
         company.slug: runner._PrefetchedBoard([_raw(company.slug)], "ok")
@@ -298,7 +299,7 @@ def test_coverage_keeps_board_order_including_failed_fetches(monkeypatch, capsys
         def crawl(_session, _source, company, *_args, **_kwargs):
             time.sleep(0.03 if company.id == 3 else 0)
             return {
-                "coverage": runner._coverage_record(
+                "coverage": crawl_coverage.coverage_record(
                     fetched=1,
                     mode="full_list",
                     status="partial",

@@ -106,7 +106,7 @@ def test_coverage_is_a_bounded_window_not_a_full_list(
     """The API serves only its newest ~100 postings (audit N-13)."""
     import httpx
 
-    from crawlers import runner
+    from crawlers import coverage as crawl_coverage
 
     notice = {"legal": "API terms"}
 
@@ -118,8 +118,8 @@ def test_coverage_is_a_bounded_window_not_a_full_list(
     coverage = adapter.coverage()
     assert coverage["mode"] == "bounded_window"
     assert coverage["details"]["window_raw_fetched"] == len(fixture_jobs)
-    record = runner._coverage_from_adapter(adapter, "remoteok", len(listings), health="ok")
-    assert runner._coverage_line("remoteok", record) == (
+    record = crawl_coverage.coverage_from_adapter(adapter, "remoteok", len(listings), health="ok")
+    assert crawl_coverage.coverage_line("remoteok", record) == (
         f"COVERAGE: remoteok {len(fixture_jobs)} kept from "
         f"{len(fixture_jobs)}/{len(fixture_jobs)} raw window (window complete)"
     )

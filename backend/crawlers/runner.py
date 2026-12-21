@@ -8,6 +8,9 @@ ATS boards are prefetched concurrently, then ingested with bounded workers
 and one session per board. Boards sharing company or listing keys run in
 order within a group. The main thread owns dispatch, budgets and summaries;
 crawl_jobs remains unused.
+
+Which adapter serves each source lives in crawlers/registry.py, and how a
+crawl's completeness is recorded lives in crawlers/coverage.py.
 """
 
 import argparse
@@ -32,30 +35,16 @@ from core.adapters import RawListing
 from core.db import make_engine, verify_connection_guards
 from core.listing_safety import without_manual_override, without_safety_flag
 from crawlers import watchdog
-from crawlers.amazon import AmazonAdapter
-from crawlers.arbeitnow import ArbeitnowAdapter
-from crawlers.ashby import AshbyAdapter
 from crawlers.board_state import board_outcome
-from crawlers.devfolio import DevfolioAdapter
-from crawlers.devpost import DevpostAdapter
-from crawlers.greenhouse import GreenhouseAdapter
-from crawlers.github_lists import GithubListsAdapter
-from crawlers.meity import MeityCareersAdapter
-from crawlers.nic_dii import NicDiiAdapter
-from crawlers.drdo import DrdoAdapter
-from crawlers.nec import NecInternshipsAdapter
-from crawlers.isro import IsroAdapter
-from crawlers.hackerearth import HackerEarthAdapter
-from crawlers.himalayas import HimalayasAdapter
-from crawlers.jobicy import JobicyAdapter
-from crawlers.recruitee import RecruiteeAdapter
-from crawlers.workable import WorkableAdapter
-from crawlers.keka import KekaAdapter
-from crawlers.lever import LeverAdapter
-from crawlers.remoteok import RemoteOkAdapter
-from crawlers.smartrecruiters import SmartRecruitersAdapter
+from crawlers.coverage import (
+    coverage_from_adapter,
+    coverage_line,
+    coverage_record,
+    log_with_coverage,
+    merge_coverage,
+)
+from crawlers.registry import AGGREGATOR_ADAPTERS, ATS_ADAPTERS
 from crawlers.unstop import UnstopAdapter
-from crawlers.workday import WorkdayAdapter
 from pipeline.company_resolution import resolve_company
 from pipeline.expire import FULL_INVENTORY_SOURCES
 from pipeline.ingest import (
@@ -73,43 +62,6 @@ from pipeline.retirement import (
 from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 from core.freshness import age_stale_expression, verification_stale_expression
 from pipeline.company_ranks import match_prestige
-
-# adapter_key (sources.adapter_key, companies.ats_type - same string, Doc
-# 04 sec 11) -> adapter class, for the per-company ATS sources. Adding a
-# source is adding one entry here plus an adapter module; the crawl/ingest
-# pipeline itself never changes (Doc 02 sec 3.3, Doc 04 sec 3).
-ATS_ADAPTERS: dict[str, type] = {
-    "amazon": AmazonAdapter,
-    "greenhouse": GreenhouseAdapter,
-    "recruitee": RecruiteeAdapter,
-    "workable": WorkableAdapter,
-    "keka": KekaAdapter,
-    "lever": LeverAdapter,
-    "ashby": AshbyAdapter,
-    "smartrecruiters": SmartRecruitersAdapter,
-    "workday": WorkdayAdapter,
-}
-
-# adapter_key -> adapter class, for aggregator sources (Doc 04 sec 1: a
-# secondary, best-effort tier - never the foundation). Unlike an ATS
-# source, one fetch spans many different companies (crawl_aggregator
-# below), so these are dispatched separately from ATS_ADAPTERS.
-AGGREGATOR_ADAPTERS: dict[str, type] = {
-    "arbeitnow": ArbeitnowAdapter,
-    "devfolio": DevfolioAdapter,
-    "devpost": DevpostAdapter,
-    "hackerearth": HackerEarthAdapter,
-    "himalayas": HimalayasAdapter,
-    "jobicy": JobicyAdapter,
-    "remoteok": RemoteOkAdapter,
-    "unstop": UnstopAdapter,
-    "github_lists": GithubListsAdapter,
-    "meity_careers": MeityCareersAdapter,
-    "nic_dii": NicDiiAdapter,
-    "drdo": DrdoAdapter,
-    "nec_internships": NecInternshipsAdapter,
-    "isro": IsroAdapter,
-}
 
 ATS_FETCH_MAX_WORKERS = 10
 DEFAULT_ATS_INGEST_WORKERS = 4
@@ -167,16 +119,6 @@ def _emit(text: str, *, stream: TextIO | None = None) -> None:
         output.flush()
 
 
-_FULL_LIST_SOURCE_KEYS = {
-    "ashby",
-    "greenhouse",
-    "keka",
-    "lever",
-    "recruitee",
-    "workable",
-}
-
-
 @dataclass(frozen=True)
 class _TruncationEvent:
     source: str
@@ -212,142 +154,6 @@ def _print_truncation_summary(events: list[_TruncationEvent]) -> None:
             f"{event.source}: after {_format_seconds(event.elapsed_seconds)}s "
             f"(budget {_format_seconds(event.budget_seconds)}s)",
         )
-
-
-def _coerce_non_negative_int(value: object) -> int | None:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return None
-    return max(parsed, 0)
-
-
-def _coverage_record(
-    *,
-    fetched: int,
-    mode: str,
-    status: str,
-    expected_total: int | None = None,
-    note: str | None = None,
-    details: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    record: dict[str, Any] = {
-        "fetched": max(int(fetched), 0),
-        "expected_total": expected_total,
-        "mode": mode,
-        "status": status,
-    }
-    if note:
-        record["note"] = note
-    if details:
-        record["details"] = details
-    return record
-
-
-def _coverage_from_adapter(
-    adapter: object,
-    source_key: str,
-    fetched: int,
-    *,
-    health: str,
-    stopped_early: bool = False,
-    board_name: str | None = None,
-    force_incomplete: bool = False,
-    incomplete_note: str | None = None,
-) -> dict[str, Any]:
-    coverage_method = getattr(adapter, "coverage", None)
-    if callable(coverage_method):
-        try:
-            raw_coverage = coverage_method()
-        except Exception as exc:
-            return _coverage_record(
-                fetched=fetched,
-                mode="unknown",
-                status="unknown",
-                note=f"coverage metadata unavailable: {type(exc).__name__}",
-            )
-        if isinstance(raw_coverage, dict):
-            expected_total = _coerce_non_negative_int(raw_coverage.get("expected_total"))
-            mode = str(
-                raw_coverage.get("mode")
-                or ("declared_total" if expected_total is not None else "unknown")
-            )
-            note = raw_coverage.get("note")
-            details = raw_coverage.get("details")
-            status = raw_coverage.get("status")
-            if expected_total is not None:
-                status = status or (
-                    "complete"
-                    if health == "ok" and not stopped_early and fetched >= expected_total
-                    else "partial"
-                )
-            else:
-                status = status or "unknown"
-                note = note or "source declares no total"
-            if stopped_early or force_incomplete or health in {"broken", "degraded"}:
-                status = "partial"
-            return _coverage_record(
-                fetched=fetched,
-                expected_total=expected_total,
-                mode=mode,
-                status=str(status),
-                note=str(note) if note else None,
-                details=details if isinstance(details, dict) else None,
-            )
-
-    if source_key in _FULL_LIST_SOURCE_KEYS:
-        complete = health == "ok" and not stopped_early and not force_incomplete
-        board_label = board_name or source_key
-        details: dict[str, Any] = {
-            "boards_total": 1,
-            "boards_complete": 1 if complete else 0,
-            "incomplete_boards": [] if complete else [board_label],
-        }
-        if incomplete_note and not complete:
-            details["incomplete_reasons"] = {board_label: incomplete_note}
-
-        if complete:
-            return _coverage_record(
-                fetched=fetched,
-                mode="full_list",
-                status="complete",
-                note="full-list board returned its complete set",
-                details=details,
-            )
-        return _coverage_record(
-            fetched=fetched,
-            mode="full_list",
-            status="partial",
-            note=incomplete_note or "full-list board did not complete cleanly",
-            details=details,
-        )
-
-    return _coverage_record(
-        fetched=fetched,
-        mode="unknown",
-        status="unknown",
-        note="source declares no total",
-    )
-
-
-def _log_with_coverage(
-    base_log: dict[str, Any],
-    coverage: dict[str, Any],
-    failure_reason: str | None = None,
-) -> dict[str, Any]:
-    log = dict(base_log)
-    log["coverage"] = coverage
-    log["coverage_fetched"] = coverage["fetched"]
-    log["coverage_expected_total"] = coverage["expected_total"]
-    log["coverage_mode"] = coverage["mode"]
-    log["coverage_status"] = coverage["status"]
-    if coverage.get("note"):
-        log["coverage_note"] = coverage["note"]
-    # Persisted so a failure is still diagnosable after the workflow log
-    # ages out - crawl_runs is the durable record, CI logs are not.
-    if failure_reason:
-        log["failure_reason"] = failure_reason
-    return log
 
 
 def _record_crawl_run(
@@ -397,181 +203,13 @@ def _begin_freshness_run(
     return run
 
 
-def _merge_coverage(records: list[dict[str, Any]]) -> dict[str, Any]:
-    fetched = sum(int(record.get("fetched") or 0) for record in records)
-    if records and all(record.get("mode") == "full_list" for record in records):
-        boards_total = 0
-        boards_complete = 0
-        incomplete_boards: list[str] = []
-        for record in records:
-            details = record.get("details") if isinstance(record.get("details"), dict) else {}
-            record_boards_total = _coerce_non_negative_int(details.get("boards_total")) or 1
-            record_boards_complete = _coerce_non_negative_int(details.get("boards_complete"))
-            if record_boards_complete is None:
-                record_boards_complete = (
-                    record_boards_total if record.get("status") == "complete" else 0
-                )
-            boards_total += record_boards_total
-            boards_complete += min(record_boards_complete, record_boards_total)
-
-            record_incomplete = details.get("incomplete_boards")
-            if isinstance(record_incomplete, list):
-                incomplete_boards.extend(str(board) for board in record_incomplete)
-
-        incomplete_boards = list(dict.fromkeys(incomplete_boards))
-        status = "complete" if boards_total > 0 and boards_complete == boards_total else "partial"
-        return _coverage_record(
-            fetched=fetched,
-            mode="full_list",
-            status=status,
-            note=(
-                "full-list source returned its complete set"
-                if status == "complete"
-                else "full-list source did not complete every board"
-            ),
-            details={
-                "boards_total": boards_total,
-                "boards_complete": boards_complete,
-                "incomplete_boards": incomplete_boards,
-            },
-        )
-
-    expected_totals = [_coerce_non_negative_int(record.get("expected_total")) for record in records]
-    if records and all(expected_total is not None for expected_total in expected_totals):
-        expected_total = sum(expected_total or 0 for expected_total in expected_totals)
-        status = "complete" if expected_total == 0 or fetched >= expected_total else "partial"
-        return _coverage_record(
-            fetched=fetched,
-            expected_total=expected_total,
-            mode="declared_total",
-            status=status,
-            note=next(
-                (str(record["note"]) for record in records if record.get("note")),
-                None,
-            ),
-        )
-
-    known_statuses = {"complete", "partial"}
-    if records and all(record.get("status") in known_statuses for record in records):
-        status = (
-            "partial"
-            if any(record.get("status") == "partial" for record in records)
-            else "complete"
-        )
-        modes = {str(record.get("mode") or "unknown") for record in records}
-        details = records[0].get("details") if len(records) == 1 else None
-        return _coverage_record(
-            fetched=fetched,
-            mode=modes.pop() if len(modes) == 1 else "unknown",
-            status=status,
-            note=next(
-                (str(record["note"]) for record in records if record.get("note")),
-                None,
-            ),
-            details=details if isinstance(details, dict) else None,
-        )
-
-    note = next(
-        (
-            str(record["note"])
-            for record in records
-            if record.get("status") == "unknown" and record.get("note")
-        ),
-        "source declares no total",
-    )
-    return _coverage_record(
-        fetched=fetched,
-        mode="unknown",
-        status="unknown",
-        note=note,
-    )
-
-
-def _coverage_line(source_key: str, coverage: dict[str, Any]) -> str:
-    fetched = int(coverage.get("fetched") or 0)
-    expected_total = _coerce_non_negative_int(coverage.get("expected_total"))
-    mode = coverage.get("mode")
-    status = coverage.get("status")
-    note = str(coverage.get("note") or "source declares no total")
-
-    if mode == "full_list":
-        details = coverage.get("details") if isinstance(coverage.get("details"), dict) else {}
-        boards_total = _coerce_non_negative_int(details.get("boards_total"))
-        boards_complete = _coerce_non_negative_int(details.get("boards_complete"))
-        incomplete_boards = details.get("incomplete_boards")
-        if boards_total is not None and boards_complete is not None:
-            line = (
-                f"COVERAGE: {source_key} {fetched} "
-                f"(full-list, {boards_complete}/{boards_total} boards complete"
-            )
-            if status == "partial" and isinstance(incomplete_boards, list):
-                incomplete_text = ", ".join(str(board) for board in incomplete_boards)
-                if incomplete_text:
-                    line += f"; incomplete: {incomplete_text}"
-            return f"{line})"
-        if status == "complete":
-            return f"COVERAGE: {source_key} {fetched} (full-list, complete)"
-        if status == "partial":
-            return f"COVERAGE: {source_key} {fetched} (full-list, partial - {note})"
-
-    if mode == "bounded_window":
-        details = coverage.get("details") if isinstance(coverage.get("details"), dict) else {}
-        raw_fetched = _coerce_non_negative_int(
-            details.get("window_raw_fetched") or details.get("raw_count")
-        )
-        raw_expected = _coerce_non_negative_int(details.get("window_raw_expected"))
-        catalogue_total = _coerce_non_negative_int(details.get("catalogue_total"))
-        # "complete" here means the window was read, not the source catalogue.
-        status_text = "window complete" if status == "complete" else str(status or "unknown")
-        if status == "partial":
-            status_text = f"partial - {note}"
-
-        if raw_fetched is not None and raw_expected is not None:
-            line = (
-                f"COVERAGE: {source_key} {fetched} kept from "
-                f"{raw_fetched}/{raw_expected} raw window ({status_text}"
-            )
-        else:
-            line = f"COVERAGE: {source_key} {fetched} (bounded-window, {status_text}"
-        if catalogue_total is not None:
-            line += f"; catalogue total {catalogue_total}"
-        return f"{line})"
-
-    if mode == "government_notices" and expected_total is not None:
-        # The denominator is notices on the official board; most are closed or
-        # not student roles. "0/198 (0%)" read as zero coverage.
-        details = coverage.get("details") if isinstance(coverage.get("details"), dict) else {}
-        skipped = [
-            f"{_coerce_non_negative_int(details.get(key)) or 0} {label}"
-            for key, label in (
-                ("skipped_closed", "closed"),
-                ("skipped_irrelevant", "not student roles"),
-                ("duplicates", "duplicates"),
-            )
-        ]
-        return (
-            f"COVERAGE: {source_key} {fetched} kept of {expected_total} board notices "
-            f"({status or 'unknown'}; skipped {', '.join(skipped)})"
-        )
-
-    if expected_total is not None:
-        percentage = 100.0 if expected_total == 0 else (fetched / expected_total) * 100.0
-        percentage_text = f"{percentage:.0f}%" if percentage.is_integer() else f"{percentage:.1f}%"
-        return f"COVERAGE: {source_key} {fetched}/{expected_total} ({percentage_text})"
-
-    if status in {"complete", "partial"}:
-        return f"COVERAGE: {source_key} {fetched} ({status} - {note})"
-
-    return f"COVERAGE: {source_key} {fetched}/? (UNKNOWN - {note})"
-
-
 def _print_coverage_summary(coverage_by_source: dict[str, list[dict[str, Any]]]) -> None:
     if not coverage_by_source:
         _emit("COVERAGE: none/? (UNKNOWN - no sources crawled)")
         return
 
     for source_key, records in coverage_by_source.items():
-        _emit(_coverage_line(source_key, _merge_coverage(records)))
+        _emit(coverage_line(source_key, merge_coverage(records)))
 
 
 def _order_ats_jobs(
@@ -886,7 +524,7 @@ def _fetch_company_board(
         listings=listings,
         health=health,
         coverage={
-            **_coverage_from_adapter(
+            **coverage_from_adapter(
                 adapter,
                 getattr(adapter, "source_slug", job.adapter_key),
                 len(listings),
@@ -1009,7 +647,7 @@ def crawl_company_board(
         "errors": 0,
         "status": "success",
         "changed_slugs": 0,
-        "coverage": _coverage_record(
+        "coverage": coverage_record(
             fetched=0,
             mode="unknown",
             status="unknown",
@@ -1061,7 +699,7 @@ def crawl_company_board(
         stopped_early = _is_stop_requested(should_stop)
         if stopped_early:
             result["status"] = "partial"
-        coverage = prefetched_coverage or _coverage_from_adapter(
+        coverage = prefetched_coverage or coverage_from_adapter(
             adapter,
             str(source_label),
             result["listings_found"],
@@ -1127,7 +765,7 @@ def crawl_company_board(
                     listings_found=result["listings_found"],
                     new_opps=result["new_opps"],
                     errors=result["errors"],
-                    log=_log_with_coverage(
+                    log=log_with_coverage(
                         {
                             "company_slug": company_slug,
                             "board_token": board_token,
@@ -1361,7 +999,7 @@ def crawl_company_board(
             listings_found=result["listings_found"],
             new_opps=result["new_opps"],
             errors=result["errors"],
-            log=_log_with_coverage(
+            log=log_with_coverage(
                 {"company_slug": company_slug, "board_token": board_token, **outcome},
                 result["coverage"],
                 result.get("failure_reason"),
@@ -1477,7 +1115,7 @@ def crawl_aggregator(
         "changed_slugs": 0,
         "programme_company_changed": False,
         "stopped_early": False,
-        "coverage": _coverage_record(
+        "coverage": coverage_record(
             fetched=0,
             mode="unknown",
             status="unknown",
@@ -1546,7 +1184,7 @@ def crawl_aggregator(
             result["status"] = "partial"
         if stopped_early:
             result["status"] = "partial"
-        result["coverage"] = _coverage_from_adapter(
+        result["coverage"] = coverage_from_adapter(
             adapter,
             str(source_label),
             result["listings_found"],
@@ -1606,7 +1244,7 @@ def crawl_aggregator(
                     listings_found=result["listings_found"],
                     new_opps=result["new_opps"],
                     errors=result["errors"],
-                    log=_log_with_coverage(
+                    log=log_with_coverage(
                         {"aggregator": True, "skipped_unchanged": True},
                         result["coverage"],
                     ),
@@ -1843,7 +1481,7 @@ def crawl_aggregator(
             listings_found=result["listings_found"],
             new_opps=result["new_opps"],
             errors=result["errors"],
-            log=_log_with_coverage(
+            log=log_with_coverage(
                 {"aggregator": True},
                 result["coverage"],
                 result.get("failure_reason"),
@@ -2106,7 +1744,7 @@ def run_tier(
 
     def record_fetch_failure(position: int, job: _AtsJob) -> None:
         # _prefetch_ats_boards already logged the isolated fetch error.
-        ats_coverage[position] = _coverage_from_adapter(
+        ats_coverage[position] = coverage_from_adapter(
             object(),
             job.adapter_key,
             0,

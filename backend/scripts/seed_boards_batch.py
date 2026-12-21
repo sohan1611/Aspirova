@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from core.adapters import RawListing
 from core.db import make_engine
 from core.models import Company
-from crawlers.runner import ATS_ADAPTERS
+from crawlers.registry import ATS_ADAPTERS
 from crawlers.common import USER_AGENT, build_http_timeout, request_with_retries
 from crawlers.workday import WorkdayAdapter
 from core.normalize import normalize_company_name
