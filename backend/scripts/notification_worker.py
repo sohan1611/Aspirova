@@ -21,11 +21,8 @@ from sqlalchemy.orm import Session
 from core.db import make_engine
 from core.email_outbox import DeliveryMetrics, drain
 from pipeline.closing_soon_alerts import send_closing_soon_alerts
-from pipeline.notifications import (
-    send_company_alerts,
-    send_daily_digests,
-    send_instant_alerts,
-)
+from pipeline.company_alerts import send_company_alerts, send_instant_alerts
+from pipeline.notifications import send_daily_digests
 from pipeline.saved_search_alerts import send_saved_search_alerts
 from pipeline.weekly_report import send_weekly_reports
 from scripts.delivery_health import print_queue_health, print_run

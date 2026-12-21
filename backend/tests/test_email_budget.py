@@ -16,7 +16,7 @@ from core.alert_identity import already_notified, announcement_meta
 from core.config import get_settings
 from core.email_budget import EmailBudget, sent_today
 from pipeline import notifications as worker
-from pipeline import closing_soon_alerts, saved_search_alerts, weekly_report
+from pipeline import closing_soon_alerts, company_alerts, saved_search_alerts, weekly_report
 from scripts import notification_worker
 
 NOW = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
@@ -40,7 +40,7 @@ def setup(db_session, monkeypatch):
     """Limit worker recipients to this test, without replacing selection/ranking."""
     audience = []
     calls = []
-    for module in (worker, closing_soon_alerts, saved_search_alerts, weekly_report):
+    for module in (worker, company_alerts, closing_soon_alerts, saved_search_alerts, weekly_report):
         monkeypatch.setattr(module, "recipient_filters", lambda: (models.User.id.in_(audience),))
         monkeypatch.setattr(
             module,
@@ -288,7 +288,7 @@ def test_digest_budget_marker_skips_composition_and_stays_private(db_session, se
     assert marker.outbox_id is None and marker.sent_at is None and marker.status == "deferred"
     assert marker.meta == {"marker": True, "reason": "budget", "deferred_at": NOW.isoformat()}
     assert sent_today(db_session, NOW) == before
-    assert not worker._already_sent_today(db_session, user.id, "digest", NOW)
+    assert not worker.already_sent_today(db_session, user.id, "digest", NOW)
     assert worker._digest_history(db_session, user.id, NOW) == worker.DigestHistory(
         None, frozenset()
     )
@@ -366,7 +366,7 @@ def test_deferred_rows_do_not_affect_any_sent_reader(db_session, setup):
             **announcement_meta([opportunity], "digest"),
         },
     )
-    assert not worker._already_sent_today(db_session, user.id, "digest", NOW)
+    assert not worker.already_sent_today(db_session, user.id, "digest", NOW)
     assert worker._digest_history(db_session, user.id, NOW).last_sent_at is None
     assert worker._digest_history(db_session, user.id, NOW).recent_ids == frozenset()
     assert (
@@ -394,7 +394,7 @@ def test_deferred_rows_do_not_affect_any_sent_reader(db_session, setup):
             assert status["last_sent_count"] == 1
             assert status["last_attempt_failed"] is True
             assert worker._digest_history(db_session, user.id, NOW).last_sent_at == sent_at
-            assert not worker._already_sent_today(db_session, user.id, "digest", NOW)
+            assert not worker.already_sent_today(db_session, user.id, "digest", NOW)
     finally:
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)
@@ -410,7 +410,10 @@ def test_company_alert_deferred_durably_and_retried(db_session, setup, monkeypat
     )
     opportunity = listing(db_session, setup)
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    assert worker.send_company_alerts(db_session, now=NOW, instant_only=instant_only)["sent"] == 0
+    assert (
+        company_alerts.send_company_alerts(db_session, now=NOW, instant_only=instant_only)["sent"]
+        == 0
+    )
     assert db_session.scalar(select(models.Notification.status)) == "deferred"
     monkeypatch.setattr(get_settings(), "email_daily_budget", 4)
     email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=worker.send_email)
@@ -427,7 +430,7 @@ def test_expired_alert_can_select_the_same_still_eligible_listing(
     saved_search = None
     if kind == "instant_alert":
         db_session.add(models.DreamCompany(user_id=user.id, company_id=setup[2].id))
-        selector = worker.send_company_alerts
+        selector = company_alerts.send_company_alerts
     else:
         saved_search = search(db_session, user)
         selector = saved_search_alerts.send_saved_search_alerts
@@ -551,8 +554,8 @@ def test_digest_worker_stops_before_starting_new_readers(db_session, setup, monk
     "sender",
     [
         worker.send_daily_digests,
-        worker.send_company_alerts,
-        worker.send_instant_alerts,
+        company_alerts.send_company_alerts,
+        company_alerts.send_instant_alerts,
         closing_soon_alerts.send_closing_soon_alerts,
         saved_search_alerts.send_saved_search_alerts,
         weekly_report.send_weekly_reports,

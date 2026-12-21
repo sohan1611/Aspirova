@@ -14,16 +14,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import pipeline.closing_soon_alerts as closing_soon_module
+import pipeline.company_alerts as company_alerts_module
 import pipeline.notifications as notifications_module
 from core import email_outbox, models
 from core.alert_identity import announcement_meta
 from core.unsubscribe import unsubscribe_url, verify_token
 from pipeline.closing_soon_alerts import send_closing_soon_alerts
-from pipeline.notifications import (
-    send_company_alerts,
-    send_daily_digests,
-    send_instant_alerts,
-)
+from pipeline.company_alerts import send_company_alerts, send_instant_alerts
+from pipeline.notifications import send_daily_digests
 
 
 @pytest.fixture
@@ -55,6 +53,7 @@ def sent_emails(monkeypatch):
         "core.unsubscribe._signing_key", lambda: b"pinned-test-key-do-not-use-in-prod"
     )
     monkeypatch.setattr(notifications_module, "send_email", _fake_send)
+    monkeypatch.setattr(company_alerts_module, "send_email", _fake_send)
     monkeypatch.setattr(closing_soon_module, "send_email", _fake_send)
     return calls
 
@@ -733,7 +732,7 @@ def test_failed_send_records_failed_status_not_sent(
     db_session, monkeypatch, pro_plan, source_and_company
 ) -> None:
     monkeypatch.setattr(
-        notifications_module, "send_email", lambda to, subject, html, text, headers=None: False
+        company_alerts_module, "send_email", lambda to, subject, html, text, headers=None: False
     )
     _source, company = source_and_company
     user = _make_user(db_session)
@@ -1079,18 +1078,18 @@ def test_failed_company_alert_retries_all_rows(
     _follow(db_session, user, company, now)
     opportunity = _make_opportunity(db_session, company, first_seen_at=now)
     db_session.commit()
-    original = notifications_module.send_email
+    original = company_alerts_module.send_email
 
     def fail(*args, **kwargs):
         if raises:
             raise RuntimeError("simulated email failure")
         return False
 
-    monkeypatch.setattr(notifications_module, "send_email", fail)
+    monkeypatch.setattr(company_alerts_module, "send_email", fail)
     send_company_alerts(db_session, now=now)
     rows = _alert_rows(db_session, user)
     assert len(rows) == 1 and rows[0].status == "failed" and rows[0].sent_at is None
-    monkeypatch.setattr(notifications_module, "send_email", original)
+    monkeypatch.setattr(company_alerts_module, "send_email", original)
     email_outbox.drain(db_session, now=now + timedelta(minutes=3), sender=original)
     assert {row.status for row in _alert_rows(db_session, user)} == {"sent"}
     assert len(_alert_rows(db_session, user)) == 1
