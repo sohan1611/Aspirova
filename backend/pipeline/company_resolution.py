@@ -19,7 +19,6 @@ hints reset negative results, while saved logos and manual decisions are protect
 """
 
 import hashlib
-import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,13 +26,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.domains import clean_domain
 from core.textclean import fix_text
-from pipeline.normalize import company_key, normalize_company_name
-
-
-def _slugify(text: str) -> str:
-    slug = text.lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", slug)
-    return re.sub(r"-+", "-", slug).strip("-")
+from pipeline.normalize import company_key, normalize_company_name, slugify
 
 
 def resolve_company(
@@ -71,7 +64,7 @@ def resolve_company(
             existing.logo_status = None
         return existing
 
-    base_slug = _slugify(company_name)[:80] or "company"
+    base_slug = slugify(company_name)[:80] or "company"
     # Disambiguator from the normalized name, not raw input - two spellings
     # that normalize identically (whitespace/case/legal-suffix variants)
     # must resolve to the SAME slug attempt, so a retry lands on the

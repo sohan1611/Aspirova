@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from api.deps import get_db
 from core import models
-from core.email_components import _utc
 from core.hiring_calendar import IST
+from core.timeutil import as_utc
 from pipeline import notifications as worker
 
 router = APIRouter()
@@ -41,7 +41,7 @@ def _listing_item(opportunity: models.Opportunity) -> DigestItem:
         title=opportunity.title,
         company_name=opportunity.company.name if opportunity.company else None,
         category=opportunity.category or "uncategorized",
-        deadline=_utc(opportunity.deadline).isoformat() if opportunity.deadline else None,
+        deadline=as_utc(opportunity.deadline).isoformat() if opportunity.deadline else None,
         deadline_precision="day" if opportunity.deadline else None,
         deadline_confidence=opportunity.deadline_confidence,
     )

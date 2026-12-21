@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from core import ai_client, models
 from core.ai_budget import is_over_budget
 from core.config import get_settings
+from core.summarise import meta_with_summary_source, summary_source
 
 
 def _parse_tags(raw_tags: str) -> list[str]:
@@ -53,19 +54,6 @@ def _tag_slug(name: str) -> str:
     return re.sub(r"-+", "-", slug).strip("-")
 
 
-def _summary_source(meta: dict | None) -> str | None:
-    if not isinstance(meta, dict):
-        return None
-    value = meta.get("summary_source")
-    return value if isinstance(value, str) else None
-
-
-def _meta_with_summary_source(meta: dict | None, source: str) -> dict:
-    next_meta = dict(meta) if isinstance(meta, dict) else {}
-    next_meta["summary_source"] = source
-    return next_meta
-
-
 def _replace_tags(session: Session, opportunity_id: int, tag_names: list[str]) -> None:
     session.execute(
         delete(models.OpportunityTag).where(models.OpportunityTag.opportunity_id == opportunity_id)
@@ -95,7 +83,7 @@ def _replace_tags(session: Session, opportunity_id: int, tag_names: list[str]) -
 
 def enrich_opportunity(session: Session, opportunity: models.Opportunity) -> bool:
     """Set reusable summary, tags, and embedding for one canonical opportunity."""
-    summary_is_extracted = _summary_source(opportunity.meta) == "extracted"
+    summary_is_extracted = summary_source(opportunity.meta) == "extracted"
     # Extracted summaries are placeholders that Phase 3 AI may replace. If this
     # provenance is flattened away, every deterministic ingest/backfill summary
     # looks final and the AI enrichment path gets stranded for those rows.
@@ -137,7 +125,7 @@ def enrich_opportunity(session: Session, opportunity: models.Opportunity) -> boo
 
     opportunity.summary = summary or None
     if opportunity.summary is not None:
-        opportunity.meta = _meta_with_summary_source(opportunity.meta, "ai")
+        opportunity.meta = meta_with_summary_source(opportunity.meta, "ai")
     opportunity.embedding = embedding
     opportunity.embedding_model = get_settings().ai_embedding_model
     session.flush()

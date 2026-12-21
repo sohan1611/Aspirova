@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from core.adapters import NormalizedListing, RawListing
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
@@ -110,7 +111,7 @@ class DevpostAdapter:
                     raise TypeError("hackathon is not an object")
 
                 hackathon_id = hackathon.get("id")
-                source_url = _as_text(hackathon.get("url"))
+                source_url = as_text(hackathon.get("url"))
                 if hackathon_id is None or not source_url:
                     raise KeyError("id/url")
 
@@ -141,7 +142,7 @@ class DevpostAdapter:
         """Copy the page's exact cutoff into the payload, so it is part of the hash."""
         if not isinstance(hackathon, dict):
             return
-        url = _as_text(hackathon.get("url"))
+        url = as_text(hackathon.get("url"))
         official = None
         if (
             self._deadline_pages
@@ -173,12 +174,12 @@ class DevpostAdapter:
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         hackathon = raw.raw_payload
-        organizer = extract_text(_as_text(hackathon.get("organization_name"))) or None
+        organizer = extract_text(as_text(hackathon.get("organization_name"))) or None
 
         displayed_location = hackathon.get("displayed_location") or {}
         if not isinstance(displayed_location, dict):
             displayed_location = {}
-        location = extract_text(_as_text(displayed_location.get("location"))) or None
+        location = extract_text(as_text(displayed_location.get("location"))) or None
 
         themes: list[str] = []
         raw_themes = hackathon.get("themes") or []
@@ -186,23 +187,23 @@ class DevpostAdapter:
             for theme in raw_themes:
                 if not isinstance(theme, dict):
                     continue
-                name = extract_text(_as_text(theme.get("name")))
+                name = extract_text(as_text(theme.get("name")))
                 if name:
                     themes.append(name)
 
-        description_parts = [extract_text(_as_text(hackathon.get("description")))]
+        description_parts = [extract_text(as_text(hackathon.get("description")))]
         description_parts.extend(themes)
         description_raw = " ".join(part for part in description_parts if part)
 
-        dates = _as_text(hackathon.get("submission_period_dates")) or None
+        dates = as_text(hackathon.get("submission_period_dates")) or None
         deadline, precision = _deadline(hackathon, dates)
-        apply_url = _as_text(hackathon.get("url")) or raw.source_url
+        apply_url = as_text(hackathon.get("url")) or raw.source_url
 
         return NormalizedListing(
             source_slug=self.source_slug,
             external_id=raw.external_id,
             source_url=raw.source_url,
-            title=extract_text(_as_text(hackathon.get("title"))),
+            title=extract_text(as_text(hackathon.get("title"))),
             company_name=organizer or "Devpost",
             company_domain=None,
             location=location,
@@ -222,7 +223,7 @@ class DevpostAdapter:
                 "deadline_precision": precision,
                 "deadline_timezone": "America/New_York" if precision == "day" else None,
                 "deadline_source_text": (
-                    _as_text(hackathon.get("official_deadline_text")) or None
+                    as_text(hackathon.get("official_deadline_text")) or None
                     if precision == "minute"
                     else dates
                 ),
@@ -250,13 +251,13 @@ def official_deadline_from_page(page: str) -> tuple[str, str] | None:
     )
     if tag is None:
         return None
-    iso = _as_text(tag.get("data-iso-date"))
+    iso = as_text(tag.get("data-iso-date"))
     text = " ".join(tag.get_text(" ", strip=True).split())
     return (iso, text) if iso else None
 
 
 def _stated_deadline_day(value: Any) -> date | None:
-    text = _as_text(value)
+    text = as_text(value)
     if not text:
         return None
     # Ranges omit the year from the start date; the final segment is the
@@ -285,7 +286,7 @@ def _parse_submission_deadline(value: Any) -> datetime | None:
 def _deadline(hackathon: dict, dates: str | None) -> tuple[datetime | None, str | None]:
     """Prefer the page's exact cutoff when it agrees with the API's stated day."""
     day = _stated_deadline_day(dates)
-    iso = _as_text(hackathon.get("official_deadline_iso"))
+    iso = as_text(hackathon.get("official_deadline_iso"))
     if iso:
         try:
             exact = datetime.fromisoformat(iso.replace("Z", "+00:00"))
@@ -303,7 +304,7 @@ def _deadline(hackathon: dict, dates: str | None) -> tuple[datetime | None, str 
 
 
 def _strip_html(value: Any) -> str:
-    text = _as_text(value)
+    text = as_text(value)
     if not text:
         return ""
     return BeautifulSoup(html.unescape(text), "html.parser").get_text(strip=True)
@@ -327,12 +328,3 @@ def _declared_total(payload: Any) -> int | None:
             except (TypeError, ValueError):
                 return None
     return None
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

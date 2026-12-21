@@ -19,13 +19,13 @@ from core.email_components import (
     _collapse_whitespace,
     _http_url,
     _shorten,
-    _utc,
     greeting as email_greeting,
     logo_tile,
     opportunity_card,
     pill,
 )
 from core.email_templates import email_layout, text_footer
+from core.timeutil import as_utc
 
 ROLE_LABELS = {
     "software": "Software",
@@ -194,7 +194,7 @@ def render_company_alert(
             key=lambda o: (
                 o.category != "internship",
                 re.search(SENIOR_TITLE_PATTERN, o.title or "", re.IGNORECASE) is not None,
-                -_utc(o.first_seen_at or now).timestamp(),
+                -as_utc(o.first_seen_at or now).timestamp(),
             ),
         )
         for group in groups

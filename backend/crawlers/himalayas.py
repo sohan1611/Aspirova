@@ -11,6 +11,7 @@ from core.posting_dates import first_date_value, posting_date_fields
 from core.domains import http_url
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
@@ -193,7 +194,7 @@ class HimalayasAdapter:
         categories = _text_values(job.get("categories"))
         locations = _location_values(job)
         job_type = (
-            _as_text(job.get("jobType") or job.get("employmentType") or job.get("type")) or None
+            as_text(job.get("jobType") or job.get("employmentType") or job.get("type")) or None
         )
         source_url = _source_url(job) or raw.source_url
         apply_url = _apply_url(job) or source_url
@@ -210,7 +211,7 @@ class HimalayasAdapter:
             is_remote=_remote_value(job),
             category=classify_student_role(title, seniority),
             description_raw=extract_text(
-                _as_text(job.get("description") or job.get("jobDescription"))
+                as_text(job.get("description") or job.get("jobDescription"))
             ),
             apply_url=apply_url,
             **posting_date_fields(
@@ -315,11 +316,11 @@ def _declared_total(payload: dict[str, Any]) -> int | None:
 
 
 def _source_url(job: dict[str, Any]) -> str:
-    return _as_text(job.get("url") or job.get("jobUrl") or job.get("job_url"))
+    return as_text(job.get("url") or job.get("jobUrl") or job.get("job_url"))
 
 
 def _apply_url(job: dict[str, Any]) -> str:
-    return _as_text(
+    return as_text(
         job.get("applicationLink")
         or job.get("applicationUrl")
         or job.get("applyUrl")
@@ -328,7 +329,7 @@ def _apply_url(job: dict[str, Any]) -> str:
 
 
 def _job_title(job: dict[str, Any]) -> str:
-    return _as_text(job.get("title") or job.get("jobTitle") or job.get("name"))
+    return as_text(job.get("title") or job.get("jobTitle") or job.get("name"))
 
 
 def _job_seniority(job: dict[str, Any]) -> str:
@@ -340,15 +341,15 @@ def _job_seniority(job: dict[str, Any]) -> str:
 def _company_name(job: dict[str, Any]) -> str:
     company = job.get("company")
     if isinstance(company, dict):
-        company_name = _as_text(company.get("name") or company.get("companyName"))
+        company_name = as_text(company.get("name") or company.get("companyName"))
         if _valid_company_name(company_name):
             return company_name
 
-    company_name = _as_text(job.get("companyName") or job.get("company_name") or company)
+    company_name = as_text(job.get("companyName") or job.get("company_name") or company)
     if _valid_company_name(company_name):
         return company_name
 
-    company_slug = _as_text(job.get("companySlug") or job.get("company_slug"))
+    company_slug = as_text(job.get("companySlug") or job.get("company_slug"))
     return _company_name_from_slug(company_slug)
 
 
@@ -364,10 +365,10 @@ def _company_domain(job: dict[str, Any]) -> str | None:
     company = job.get("company")
     if isinstance(company, dict):
         for key in ("website", "websiteUrl", "domain"):
-            value = _as_text(company.get(key))
+            value = as_text(company.get(key))
             if value:
                 return value
-    return _as_text(job.get("companyDomain") or job.get("company_domain")) or None
+    return as_text(job.get("companyDomain") or job.get("company_domain")) or None
 
 
 def _location_values(job: dict[str, Any]) -> list[str]:
@@ -382,7 +383,7 @@ def _location_values(job: dict[str, Any]) -> list[str]:
         if values:
             return values
 
-    text = _as_text(location)
+    text = as_text(location)
     return [text] if text else []
 
 
@@ -394,11 +395,11 @@ def _text_values(value: Any) -> list[str]:
         return _dedupe(values)
     if isinstance(value, dict):
         for key in ("name", "label", "title", "value"):
-            text = _as_text(value.get(key))
+            text = as_text(value.get(key))
             if text:
                 return [text]
-        return _dedupe(_as_text(item) for item in value.values())
-    text = _as_text(value)
+        return _dedupe(as_text(item) for item in value.values())
+    text = as_text(value)
     return [text] if text else []
 
 
@@ -406,7 +407,7 @@ def _dedupe(values: Any) -> list[str]:
     seen: set[str] = set()
     deduped: list[str] = []
     for value in values:
-        text = _as_text(value)
+        text = as_text(value)
         lowered = text.lower()
         if text and lowered not in seen:
             seen.add(lowered)
@@ -420,7 +421,7 @@ def _remote_value(job: dict[str, Any]) -> bool | None:
         return value
     if value is None:
         return True
-    text = _as_text(value).lower()
+    text = as_text(value).lower()
     if text in {"true", "1", "yes", "remote"}:
         return True
     if text in {"false", "0", "no"}:
@@ -436,7 +437,7 @@ def _parse_datetime(value: Any) -> datetime | None:
     """
     if isinstance(value, bool):
         return None
-    text = _as_text(value)
+    text = as_text(value)
     if not text:
         return None
     if isinstance(value, int | float) or text.isdigit():
@@ -459,12 +460,3 @@ def _parse_datetime(value: Any) -> datetime | None:
     if parsed.year < 2000 or parsed > datetime.now(UTC) + timedelta(days=1):
         return None
     return parsed
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

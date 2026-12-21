@@ -17,17 +17,10 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core import models
 from core.destination import classify_destination
+from core.timeutil import as_utc
 from pipeline.normalize import normalize_company_name, normalize_title
 
 NEW_LISTING_EVENTS = frozenset({"digest", "instant_alert", "company_alert", "saved_search_alert"})
-
-
-def _utc(value: datetime) -> datetime:
-    return (
-        value.replace(tzinfo=timezone.utc)
-        if value.tzinfo is None
-        else value.astimezone(timezone.utc)
-    )
 
 
 def _meta(opportunity: models.Opportunity) -> dict:
@@ -62,7 +55,7 @@ def _reopened_after(opportunity: models.Opportunity) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return _utc(datetime.fromisoformat(value))
+        return as_utc(datetime.fromisoformat(value))
     except ValueError:
         return None
 
@@ -77,7 +70,9 @@ def version_key(opportunity: models.Opportunity, event: str) -> str:
         closed = _reopened_after(opportunity)
         return f"reopened:{closed.isoformat()}" if closed else "new"
     if event == "closing_soon":
-        return _utc(opportunity.deadline).date().isoformat() if opportunity.deadline else "undated"
+        return (
+            as_utc(opportunity.deadline).date().isoformat() if opportunity.deadline else "undated"
+        )
     raise ValueError(f"Unsupported alert event: {event}")
 
 
@@ -151,7 +146,7 @@ class SentAlertIndex:
         version: str | None,
         sent_at: datetime,
     ) -> None:
-        record = (event, version, _utc(sent_at))
+        record = (event, version, as_utc(sent_at))
         self._by_id.setdefault(identity_id, []).append(record)
         if role:
             self._by_role.setdefault(role, []).append(record)
@@ -301,12 +296,12 @@ def collapse_duplicates(opportunities: Iterable[models.Opportunity]) -> list[mod
         return (
             0 if destination.kind in {"company", "ats"} else 1,
             (
-                _utc(opportunity.deadline)
+                as_utc(opportunity.deadline)
                 if opportunity.deadline
                 else datetime.max.replace(tzinfo=timezone.utc)
             ),
             (
-                _utc(opportunity.first_seen_at)
+                as_utc(opportunity.first_seen_at)
                 if opportunity.first_seen_at
                 else datetime.max.replace(tzinfo=timezone.utc)
             ),

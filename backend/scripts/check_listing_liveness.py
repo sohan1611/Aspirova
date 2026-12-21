@@ -25,17 +25,11 @@ from pipeline.liveness import (
     check_listing_liveness,
 )
 from pipeline.revalidate import notify_changed
+from scripts.cli import positive_int
 
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
 WORKDAY_TENANT_REPORT_LIMIT = 40
 WORKDAY_TENANT_OUTCOMES = ("verified", "absent", "unmatched", "rate_limited", "unknown")
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _time_line(label: str, timing: dict[str, float]) -> str:
@@ -91,13 +85,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_LIMIT,
         help=f"Maximum listings to scan (default: {DEFAULT_LIMIT}).",
     )
     parser.add_argument(
         "--max-seconds",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_MAX_SECONDS,
         help=f"Wall-clock budget in seconds (default: {DEFAULT_MAX_SECONDS}).",
     )

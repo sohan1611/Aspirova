@@ -1,6 +1,5 @@
 """Devfolio aggregator adapter using its public hackathon API."""
 
-from datetime import UTC, datetime
 from time import sleep
 from typing import Any, Literal
 
@@ -9,10 +8,13 @@ import httpx
 from core.adapters import NormalizedListing, RawListing
 from crawlers.common import (
     USER_AGENT,
+    as_text,
     build_http_timeout,
     content_hash,
     extract_text,
     is_plausible_deadline,
+    iso_or_none,
+    parse_iso_datetime,
     request_with_retries,
 )
 from crawlers.watchdog import beat as watchdog_beat
@@ -158,13 +160,13 @@ class DevfolioAdapter:
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         hackathon = raw.raw_payload
-        title = extract_text(_as_text(hackathon.get("name")))
-        tagline = extract_text(_as_text(hackathon.get("tagline")))
-        description = extract_text(_as_text(hackathon.get("desc")))
+        title = extract_text(as_text(hackathon.get("name")))
+        tagline = extract_text(as_text(hackathon.get("tagline")))
+        description = extract_text(as_text(hackathon.get("desc")))
         themes = _theme_names(hackathon.get("themes"))
         description_raw = " ".join(part for part in [tagline, description, *themes] if part)
-        starts_at = _parse_datetime(hackathon.get("starts_at"))
-        ends_at = _parse_datetime(hackathon.get("ends_at"))
+        starts_at = parse_iso_datetime(hackathon.get("starts_at"))
+        ends_at = parse_iso_datetime(hackathon.get("ends_at"))
         deadline = ends_at if is_plausible_deadline(ends_at) else None
         apply_url = _apply_url(hackathon) or raw.source_url
         source_country = _as_optional_text(hackathon.get("country"))
@@ -206,8 +208,8 @@ class DevfolioAdapter:
                 "country": source_country,
                 "location": source_location,
                 "timezone": hackathon.get("timezone"),
-                "starts_at": _iso_or_none(starts_at),
-                "ends_at": _iso_or_none(ends_at),
+                "starts_at": iso_or_none(starts_at),
+                "ends_at": iso_or_none(ends_at),
             },
             deadline_confidence="explicit" if deadline is not None else "unknown",
         )
@@ -264,7 +266,7 @@ class DevfolioAdapter:
         if not isinstance(record, dict):
             raise TypeError("hackathon is not an object")
 
-        external_id = _as_text(record.get("uuid"))
+        external_id = as_text(record.get("uuid"))
         source_url = _apply_url(record)
         if not external_id or not source_url:
             raise KeyError("uuid/slug")
@@ -347,7 +349,7 @@ def _theme_names(value: Any) -> list[str]:
     for theme in value:
         if not isinstance(theme, dict):
             continue
-        name = extract_text(_as_text(theme.get("name")))
+        name = extract_text(as_text(theme.get("name")))
         lowered = name.lower()
         if name and lowered not in seen:
             seen.add(lowered)
@@ -356,7 +358,7 @@ def _theme_names(value: Any) -> list[str]:
 
 
 def _apply_url(record: dict[str, Any]) -> str:
-    slug = _as_text(record.get("slug"))
+    slug = as_text(record.get("slug"))
     if not slug:
         return ""
     return f"https://{slug}.{_BASE_APPLY_HOST}"
@@ -379,32 +381,6 @@ def _non_negative_int(value: Any) -> int | None:
         return None
 
 
-def _parse_datetime(value: Any) -> datetime | None:
-    text = _as_text(value)
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
-
-
-def _iso_or_none(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
 def _as_optional_text(value: Any) -> str | None:
-    text = _as_text(value)
+    text = as_text(value)
     return text or None
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

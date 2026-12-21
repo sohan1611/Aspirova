@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from bs4 import BeautifulSoup
@@ -189,6 +189,48 @@ def retry_after_seconds(
 def content_hash(payload: dict) -> str:
     canonical = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def as_text(value: Any) -> str:
+    """Any JSON value as stripped text; None or an unprintable value becomes ""."""
+    if value is None:
+        return ""
+    try:
+        return str(value).strip()
+    except (TypeError, ValueError):
+        return ""
+
+
+def parse_iso_datetime(value: Any) -> datetime | None:
+    """Parse ISO-8601 text (a trailing ``Z`` allowed). Naive values are read as UTC;
+    blank or malformed input returns None."""
+    text = as_text(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def parse_epoch_or_iso_datetime(value: Any) -> datetime | None:
+    """Like parse_iso_datetime, but also accept a Unix timestamp in seconds or
+    milliseconds, as a number or a string of digits."""
+    if isinstance(value, (int, float)):
+        timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
+        return datetime.fromtimestamp(timestamp, tz=UTC)
+    text = as_text(value)
+    if text.isdigit():
+        return parse_epoch_or_iso_datetime(int(text))
+    return parse_iso_datetime(text)
+
+
+def iso_or_none(value: datetime | None) -> str | None:
+    """``value`` as ISO-8601 text, or None."""
+    return value.isoformat() if value is not None else None
 
 
 def build_listings(

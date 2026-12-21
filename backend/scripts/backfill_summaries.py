@@ -15,8 +15,13 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core import models
 from core.db import make_engine
-from core.summarise import summarise_description
+from core.summarise import (
+    meta_with_summary_source,
+    meta_without_summary_source,
+    summarise_description,
+)
 from pipeline.revalidate import notify_changed, notify_opportunity_catalog
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
@@ -48,13 +53,6 @@ class BackfillResult(TypedDict):
     updated: int
     skipped_no_summary: int
     sample: list[SummarySample]
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _matching_filters() -> tuple[ColumnElement[bool], ...]:
@@ -112,17 +110,10 @@ def _matching_batches(
             remaining -= len(rows)
 
 
-def _copy_meta(meta: dict | None) -> dict:
-    return dict(meta) if isinstance(meta, dict) else {}
-
-
 def _meta_for_summary(meta: dict | None, summary: str | None) -> dict | None:
-    next_meta = _copy_meta(meta)
     if summary is None:
-        next_meta.pop("summary_source", None)
-    else:
-        next_meta["summary_source"] = "extracted"
-    return next_meta or None
+        return meta_without_summary_source(meta)
+    return meta_with_summary_source(meta, "extracted")
 
 
 def _should_update(
@@ -271,12 +262,12 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="Write changes and commit each batch.")
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         help="Maximum matching active opportunities to examine.",
     )
     parser.add_argument(
         "--batch-size",
-        type=_positive_int,
+        type=positive_int,
         default=BATCH_SIZE,
         help=f"Matching opportunities per commit batch (default: {BATCH_SIZE}).",
     )

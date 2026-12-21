@@ -14,6 +14,7 @@ from core.domains import http_url
 from crawlers.common import (
     RetriedResponse,
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
@@ -203,7 +204,7 @@ class UnstopAdapter:
                         continue
 
                     opportunity_id = item.get("id")
-                    source_url = _as_text(item.get("seo_url"))
+                    source_url = as_text(item.get("seo_url"))
                     if opportunity_id is None or not source_url:
                         degraded = True
                         continue
@@ -256,11 +257,11 @@ class UnstopAdapter:
         if not isinstance(organization, dict):
             organization = {}
 
-        organizer = extract_text(_as_text(organization.get("name"))) or None
+        organizer = extract_text(as_text(organization.get("name"))) or None
         # Category comes from the SEARCH that returned this item (authoritative),
         # not the item's own "type" (Unstop returns internships with type="jobs").
-        search_opportunity = _as_text(opportunity.get("_aspirova_opportunity")).lower()
-        item_type = (_as_text(opportunity.get("type")) or "").lower()
+        search_opportunity = as_text(opportunity.get("_aspirova_opportunity")).lower()
+        item_type = (as_text(opportunity.get("type")) or "").lower()
         if search_opportunity == "internships":
             category = "internship"
         elif search_opportunity == "jobs":
@@ -276,9 +277,7 @@ class UnstopAdapter:
             # or "Graduate Programme" - those are genuinely ambiguous, and
             # guessing at them would move far more rows than it fixed.
             category = (
-                "internship"
-                if _title_says_internship(_as_text(opportunity.get("title")))
-                else "job"
+                "internship" if _title_says_internship(as_text(opportunity.get("title"))) else "job"
             )
         elif search_opportunity == "scholarships":
             category = "scholarship"
@@ -286,9 +285,9 @@ class UnstopAdapter:
             category = "hackathon"
         else:
             category = "competition"
-        region = _as_text(opportunity.get("region")) or None
+        region = as_text(opportunity.get("region")) or None
         deadline = _registration_deadline(opportunity)
-        apply_url = _as_text(opportunity.get("seo_url")) or raw.source_url
+        apply_url = as_text(opportunity.get("seo_url")) or raw.source_url
         role_fields = unstop_role_fields(opportunity) if category in {"internship", "job"} else None
         location = (
             role_fields["location"] if role_fields else _location_from_payload(opportunity, region)
@@ -318,9 +317,9 @@ class UnstopAdapter:
             _seen_skills: set[str] = set()
             for skill in raw_skills:
                 name = (
-                    _as_text(skill.get("skill_name") or skill.get("skill"))
+                    as_text(skill.get("skill_name") or skill.get("skill"))
                     if isinstance(skill, dict)
-                    else _as_text(skill)
+                    else as_text(skill)
                 ).strip()
                 if name and name.lower() not in _seen_skills:
                     _seen_skills.add(name.lower())
@@ -352,7 +351,7 @@ class UnstopAdapter:
             source_slug=self.source_slug,
             external_id=raw.external_id,
             source_url=raw.source_url,
-            title=extract_text(_as_text(opportunity.get("title"))),
+            title=extract_text(as_text(opportunity.get("title"))),
             company_name=organizer or "Unstop",
             company_domain=None,
             company_logo_url=(
@@ -366,7 +365,7 @@ class UnstopAdapter:
                 role_fields["is_remote"] if role_fields else (region or "").lower() == "online"
             ),
             category=category,
-            description_raw=extract_text(_as_text(opportunity.get("details"))),
+            description_raw=extract_text(as_text(opportunity.get("details"))),
             apply_url=apply_url,
             **posting_date_fields(
                 self.source_slug, opportunity.get("approved_date"), _parse_approved_date
@@ -482,7 +481,7 @@ def _title_says_internship(title: Any) -> bool:
     "Internal" or "Interns" inside a longer word - the same lookalike trap the
     reputed-organiser regex in core/organisers.py exists to avoid.
     """
-    text = _as_text(title)
+    text = as_text(title)
     return bool(text) and _INTERNSHIP_TITLE_RE.search(text) is not None
 
 
@@ -510,7 +509,7 @@ def _declared_total(payload: Any) -> int | None:
 
 def is_high_quality_scholarship_title(title: Any, *, current_year: int) -> bool:
     """Return whether a scholarship title is current and shaped like financial aid."""
-    text = _as_text(title)
+    text = as_text(title)
     if not text or not _SCHOLARSHIP_AID_NOUN_RE.search(text):
         return False
 
@@ -576,13 +575,13 @@ def unstop_role_fields(opportunity: dict[str, Any]) -> dict[str, Any]:
         "is_remote": (
             detail.get("type") == "wfh"
             if has_detail
-            else _as_text(opportunity.get("region")).lower() == "online"
+            else as_text(opportunity.get("region")).lower() == "online"
         ),
         "meta": _role_meta(
             detail,
             internship=(
                 opportunity.get("subtype") == "internships"
-                or _title_says_internship(_as_text(opportunity.get("title")))
+                or _title_says_internship(as_text(opportunity.get("title")))
             ),
         ),
     }
@@ -601,7 +600,7 @@ def _role_location(opportunity: dict[str, Any], detail: dict[str, Any]) -> str |
             names = [
                 ", ".join(
                     part
-                    for part in (_as_text(place.get("city")), _as_text(place.get("state")))
+                    for part in (as_text(place.get("city")), as_text(place.get("state")))
                     if part
                 )
                 for place in locations
@@ -623,7 +622,7 @@ def _role_country(opportunity: dict[str, Any]) -> str | None:
     if isinstance(locations, list):
         for place in locations:
             if isinstance(place, dict):
-                country = _as_text(place.get("country")).casefold()
+                country = as_text(place.get("country")).casefold()
                 if country and country not in {"india", "in", "ind"}:
                     return None
     # Unstop presents these internships and jobs as roles in India.
@@ -686,8 +685,8 @@ def _location_from_payload(opportunity: dict[str, Any], region: str | None) -> s
         return None
 
     parts = [
-        _as_text(address.get("city")),
-        _as_text(address.get("state")),
+        as_text(address.get("city")),
+        as_text(address.get("state")),
         _country_name(address.get("country")),
     ]
     location = ", ".join(part for part in parts if part)
@@ -696,16 +695,16 @@ def _location_from_payload(opportunity: dict[str, Any], region: str | None) -> s
 
 def _country_name(country: Any) -> str:
     if isinstance(country, dict):
-        return _as_text(country.get("name"))
+        return as_text(country.get("name"))
 
-    text = _as_text(country)
+    text = as_text(country)
     if len(text) in {2, 3} and text.isalpha():
         return ""
     return text
 
 
 def _parse_iso_datetime(value: Any) -> datetime | None:
-    text = _as_text(value)
+    text = as_text(value)
     if not text:
         return None
     try:
@@ -729,7 +728,7 @@ def _parse_approved_date(value: Any) -> datetime | None:
     2026-11-10). A timestamp without an offset is ambiguous (IST or UTC), so it
     is treated as unknown, as is a future or implausibly old date.
     """
-    text = _as_text(value)
+    text = as_text(value)
     if not text:
         return None
     match = _APPROVED_DATE_RE.match(text)
@@ -794,12 +793,3 @@ def _filter_names(filters: list[Any], filter_type: str) -> list[str]:
         if isinstance(name, str) and name:
             names.append(name)
     return names
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""

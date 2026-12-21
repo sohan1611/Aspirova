@@ -23,6 +23,7 @@ from core.email_components import MUTED, TABLE, greeting, opportunity_card, sect
 from core.email_templates import email_layout, text_footer
 from core.gating import can
 from core.mail_recipients import lock_recipient, recipient_filters
+from core.timeutil import as_utc
 from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
 from pipeline.notifications import send_email, wants
 
@@ -44,14 +45,8 @@ class WeeklyReportData:
     intro: str | None = None
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
 def _iso_week_bounds(now: datetime) -> tuple[datetime, datetime]:
-    current = _as_utc(now)
+    current = as_utc(now)
     week_start = (current - timedelta(days=current.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -268,7 +263,7 @@ def send_weekly_reports(
 ) -> dict[str, int]:
     """Build and send at most one report per eligible user per ISO week."""
     delivery_now = now
-    current = _as_utc(now or datetime.now(timezone.utc))
+    current = as_utc(now or datetime.now(timezone.utc))
     budget = EmailBudget.for_step(session, current)
     result = {
         "sent": 0,

@@ -13,17 +13,11 @@ from core import models
 from core.db import make_engine
 from pipeline.normalize import normalize_company_name
 from pipeline.revalidate import notify_changed
+from scripts.cli import positive_int
 
 BATCH_SIZE = 500
 EXAMPLE_LIMIT = 10
 PRESTIGE_PATH = Path(__file__).resolve().parents[1] / "data" / "prestige_companies.json"
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
 
 
 def _best_rank(existing: int | None, candidate: int) -> int:
@@ -165,7 +159,7 @@ def main() -> None:
     parser.add_argument("--reset", action="store_true", help="Clear existing ranks before matching")
     parser.add_argument(
         "--batch-size",
-        type=_positive_int,
+        type=positive_int,
         default=BATCH_SIZE,
         help="Companies to scan between commits",
     )

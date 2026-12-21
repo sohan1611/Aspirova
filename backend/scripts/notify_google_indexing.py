@@ -29,6 +29,7 @@ from core import models
 from core.config import get_settings
 from core.db import make_engine
 from core.posting_dates import MIN_POSTED_AT
+from scripts.cli import positive_int
 
 INDEXING_ENDPOINT = "https://indexing.googleapis.com/v3/urlNotifications:publish"
 INDEXING_SCOPE = "https://www.googleapis.com/auth/indexing"
@@ -328,13 +329,6 @@ def _http_sender(client: httpx.Client, access_token: str) -> Sender:
     return send
 
 
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return parsed
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Publish stateful Google Indexing API notifications for job pages."
@@ -344,7 +338,7 @@ def main() -> int:
     mode.add_argument("--apply", action="store_true", help="Publish and record notifications.")
     parser.add_argument(
         "--limit",
-        type=_positive_int,
+        type=positive_int,
         help="Override the configured daily URL budget for testing.",
     )
     args = parser.parse_args()

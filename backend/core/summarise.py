@@ -152,6 +152,35 @@ HTML_TEXT_BLOCK_TAGS = (
 )
 
 
+# Who wrote an opportunity's summary is recorded in meta["summary_source"]:
+# "extracted" (this module) or "ai" (pipeline/enrich.py). Deterministic code
+# may replace an extracted summary but must never overwrite an AI one, so the
+# AI upgrade stays possible (decision log: all AI deferred).
+SUMMARY_SOURCE_KEY = "summary_source"
+
+
+def summary_source(meta: dict | None) -> str | None:
+    """Who wrote the summary ("extracted", "ai"), or None when unrecorded."""
+    if not isinstance(meta, dict):
+        return None
+    value = meta.get(SUMMARY_SOURCE_KEY)
+    return value if isinstance(value, str) else None
+
+
+def meta_with_summary_source(meta: dict | None, source: str) -> dict:
+    """A copy of ``meta`` recording ``source`` as the summary's author."""
+    next_meta = dict(meta) if isinstance(meta, dict) else {}
+    next_meta[SUMMARY_SOURCE_KEY] = source
+    return next_meta
+
+
+def meta_without_summary_source(meta: dict | None) -> dict | None:
+    """A copy of ``meta`` with no summary author; None when nothing else is left."""
+    next_meta = dict(meta) if isinstance(meta, dict) else {}
+    next_meta.pop(SUMMARY_SOURCE_KEY, None)
+    return next_meta or None
+
+
 def summarise_description(
     description: str | None,
     *,

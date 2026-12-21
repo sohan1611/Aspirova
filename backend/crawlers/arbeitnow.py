@@ -1,6 +1,5 @@
 """Arbeitnow aggregator adapter using its public job-board API."""
 
-from datetime import UTC, datetime
 from time import sleep
 from typing import Any, Literal
 
@@ -11,10 +10,12 @@ from core.posting_dates import posting_date_fields
 from crawlers.common import (
     RetriedResponse,
     USER_AGENT,
+    as_text,
     build_http_timeout,
     build_listings,
     content_hash,
     extract_text,
+    parse_epoch_or_iso_datetime,
     request_with_retries,
 )
 from crawlers.student_relevance import classify_student_role, is_student_relevant_role
@@ -167,8 +168,8 @@ class ArbeitnowAdapter:
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         job = raw.raw_payload
-        title = extract_text(_as_text(job.get("title")))
-        location = extract_text(_as_text(job.get("location"))) or None
+        title = extract_text(as_text(job.get("title")))
+        location = extract_text(as_text(job.get("location"))) or None
         tags = _text_list(job.get("tags"))
         job_types = _text_list(job.get("job_types"))
 
@@ -177,14 +178,16 @@ class ArbeitnowAdapter:
             external_id=raw.external_id,
             source_url=raw.source_url,
             title=title,
-            company_name=extract_text(_as_text(job.get("company_name"))) or "Arbeitnow",
+            company_name=extract_text(as_text(job.get("company_name"))) or "Arbeitnow",
             company_domain=None,
             location=location,
             is_remote=_as_bool(job.get("remote")),
             category=classify_student_role(title, job_types),
-            description_raw=extract_text(_as_text(job.get("description"))),
+            description_raw=extract_text(as_text(job.get("description"))),
             apply_url=raw.source_url,
-            **posting_date_fields(self.source_slug, job.get("created_at"), _parse_datetime),
+            **posting_date_fields(
+                self.source_slug, job.get("created_at"), parse_epoch_or_iso_datetime
+            ),
             deadline=None,
             meta={
                 "platform": "arbeitnow",
@@ -258,13 +261,13 @@ class ArbeitnowAdapter:
 
 
 def _source_url(job: dict[str, Any]) -> str:
-    return _as_text(job.get("url") or job.get("apply_url") or job.get("job_url"))
+    return as_text(job.get("url") or job.get("apply_url") or job.get("job_url"))
 
 
 def _text_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [text for text in (_as_text(item) for item in value) if text]
+    return [text for text in (as_text(item) for item in value) if text]
 
 
 def _as_bool(value: Any) -> bool | None:
@@ -277,31 +280,3 @@ def _as_bool(value: Any) -> bool | None:
         if lowered in {"false", "0", "no"}:
             return False
     return None
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    if isinstance(value, (int, float)):
-        timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(timestamp, tz=UTC)
-
-    text = _as_text(value)
-    if not text:
-        return None
-    if text.isdigit():
-        return _parse_datetime(int(text))
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
-
-
-def _as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except (TypeError, ValueError):
-        return ""
