@@ -7,10 +7,8 @@ listing explicitly refers to that location. No company, AI or network signals ta
 
 import re
 from html import unescape
-from typing import Literal
 
 ELIGIBILITY_FACTS_VERSION = 3  # DISC-06: remote restrictions and work authorization
-Stage = Literal["school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"]
 STAGES = frozenset({"school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"})
 SCAN_LIMIT = 60_000
 

@@ -12,7 +12,6 @@ import api.payments as payments_module
 from api.auth import get_current_user
 from api.deps import get_db
 from api.main import app
-from api.payments import _switch_to_annual_charge_paise
 from core import models
 from core.config import get_settings
 
@@ -182,24 +181,6 @@ def _assert_prepaid_annual_period(
     assert current_period_end is not None
     assert started_at + timedelta(days=365, seconds=-1) <= current_period_end
     assert current_period_end <= finished_at + timedelta(days=365, seconds=1)
-
-
-def test_switch_to_annual_charge_credits_remaining_monthly_days() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert _switch_to_annual_charge_paise(3_900, 39_900, now + timedelta(days=20), now) == 37_300
-
-
-def test_switch_to_annual_charge_zero_remaining_is_full_annual() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert _switch_to_annual_charge_paise(3_900, 39_900, now, now) == 39_900
-
-
-def test_switch_to_annual_charge_clamps_clock_skew_credit_to_monthly_price() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert _switch_to_annual_charge_paise(3_900, 39_900, now + timedelta(days=45), now) == 36_000
 
 
 def test_annual_switch_creation_is_refused_by_plan_change_policy(

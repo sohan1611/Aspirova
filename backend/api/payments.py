@@ -168,56 +168,6 @@ class AnnualSwitchVerificationRequest(BaseModel):
     razorpay_signature: str
 
 
-def _prorated_top_up_paise(
-    current_price_paise: int,
-    new_price_paise: int,
-    billing: str,
-    current_period_end: datetime,
-    now: datetime,
-) -> int:
-    """Return the remaining-period price difference in paise.
-
-    Billing periods deliberately use nominal 365-day annual and 30-day monthly
-    lengths. This is an approximation (rather than adding dateutil); at these
-    plan-price differences its error is sub-rupee.
-    """
-
-    nominal_days = 365 if billing == "annual" else 30
-    remaining_days = (current_period_end - now).total_seconds() / 86_400
-    fraction = max(0.0, min(1.0, remaining_days / nominal_days))
-    top_up = round((new_price_paise - current_price_paise) * fraction)
-    return max(0, int(top_up))
-
-
-def _switch_to_annual_charge_paise(
-    monthly_price_paise: int,
-    annual_price_paise: int,
-    current_period_end: datetime,
-    now: datetime,
-) -> int:
-    """Return the annual charge after crediting unused nominal monthly days."""
-
-    remaining_days = (current_period_end - now).total_seconds() / 86_400
-    remaining_fraction = max(0.0, min(1.0, remaining_days / 30))
-    credit = round(monthly_price_paise * remaining_fraction)
-    charge = annual_price_paise - credit
-    return max(int(charge), 0)
-
-
-def _active_subscription_with_plan(db: Session, user: models.User):
-    return db.execute(
-        select(models.Subscription, models.Plan)
-        .join(models.Plan, models.Plan.id == models.Subscription.plan_id)
-        .where(
-            models.Subscription.user_id == user.id,
-            *active_subscription_filters(),
-        )
-        .order_by(models.Subscription.created_at.desc())
-        .limit(1)
-        .with_for_update(of=models.Subscription)
-    ).first()
-
-
 def _send_upgrade_reconciliation_alert(
     db: Session,
     subscription: models.Subscription,

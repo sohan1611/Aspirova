@@ -873,18 +873,6 @@ export async function searchCompanies(query: string, signal?: AbortSignal): Prom
   return companies;
 }
 
-export async function addDreamCompany(slug: string, accessToken: string): Promise<void> {
-  const res = await fetch(`${API_URL}/dream-companies/${encodeURIComponent(slug)}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (res.status === 403) {
-    const payload = await res.json();
-    throw new FollowLimitError(payload.detail);
-  }
-  if (!res.ok) throw new Error("Couldn't follow this company");
-}
-
 export async function removeDreamCompany(slug: string, accessToken: string): Promise<void> {
   const res = await fetch(`${API_URL}/dream-companies/${encodeURIComponent(slug)}`, {
     method: "DELETE",

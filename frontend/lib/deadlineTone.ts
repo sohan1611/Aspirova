@@ -32,13 +32,3 @@ export const DEADLINE_TONE_SURFACE = {
   near: "bg-amber-50 border-amber-200",
   far: "bg-emerald-50 border-emerald-200",
 } as const;
-
-// Local wall-clock timestamps keep these runnable in any visitor time zone.
-export const DEADLINE_TONE_EXAMPLES = [
-  { label: "today", deadlineIso: "2026-11-06T18:00:00", now: "2026-11-06T12:00:00", expected: "imminent" },
-  { label: "tomorrow", deadlineIso: "2026-11-07T18:00:00", now: "2026-11-06T12:00:00", expected: "imminent" },
-  { label: "2 days", deadlineIso: "2026-11-08T18:00:00", now: "2026-11-06T12:00:00", expected: "near" },
-  { label: "7 days", deadlineIso: "2026-11-13T18:00:00", now: "2026-11-06T12:00:00", expected: "near" },
-  { label: "8 days", deadlineIso: "2026-11-14T18:00:00", now: "2026-11-06T12:00:00", expected: "far" },
-  { label: "yesterday", deadlineIso: "2026-11-05T18:00:00", now: "2026-11-06T12:00:00", expected: null },
-] as const;
