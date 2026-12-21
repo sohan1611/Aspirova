@@ -149,6 +149,12 @@ The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through 
    `report_crawl_staleness` fails the run if a source has gone stale, and `crawl_retry` re-dispatches a
    hung or truncated crawl.
 
+In `crawlers/runner.py`, `run_tier` is the outline of steps 2 and 3: `_load_work_list` picks the
+boards and aggregators (stalest first), `_run_ats_phase` prefetches and ingests the ATS boards under the
+ATS budget, and `_run_aggregator_phase` crawls one aggregator at a time, with
+`_aggregator_source_budget` deciding each one's share of the group budget. One board is crawled by
+`crawl_company_board`, one aggregator by `crawl_aggregator`.
+
 Inside step 2 and 3, every listing goes through the same path:
 
 ```

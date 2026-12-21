@@ -203,6 +203,56 @@ def _begin_freshness_run(
     return run
 
 
+def _rollback_quietly(session: Session) -> None:
+    """Roll back and ignore a failure: the connection may be what broke."""
+    try:
+        session.rollback()
+    except Exception:
+        pass
+
+
+def _record_crawl_run_or_warn(
+    session: Session,
+    label: str,
+    *,
+    base_log: dict[str, Any],
+    coverage: dict[str, Any],
+    failure_reason: str | None = None,
+    **fields: Any,
+) -> None:
+    """Write this crawl's crawl_runs row (with its coverage) and commit. A
+    failure is logged, never raised: the listings are already committed."""
+    try:
+        _record_crawl_run(
+            session, **fields, log=log_with_coverage(base_log, coverage, failure_reason)
+        )
+        session.commit()
+    except Exception as exc:
+        _rollback_quietly(session)
+        _emit(f"WARNING: failed to record crawl_runs for {label}: {exc}")
+
+
+def _fail_source(session: Session, result: dict, activity: str, exc: Exception) -> None:
+    """Mark a whole board or aggregator crawl failed, and say why.
+
+    A bare `except Exception:` here used to discard the exception entirely,
+    so a source could report "failed, 1 error" with no cause anywhere - not
+    in the workflow log, not in crawl_runs. Crawl 32183933552 hit this on
+    himalayas, mongodb and vercel at once, all with COMPLETE coverage, and
+    there was nothing to debug from. The per-listing handler already prints
+    its cause; the handler that fails a WHOLE source must not be quieter than
+    the one that skips a single row.
+    """
+    _rollback_quietly(session)
+    result["status"] = "failed"
+    result["errors"] += 1
+    result["failure_reason"] = f"{type(exc).__name__}: {exc}"
+    _emit(
+        f"    {activity} FAILED: {type(exc).__name__}: {exc}",
+    )
+    _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
+
+
 def _print_coverage_summary(coverage_by_source: dict[str, list[dict[str, Any]]]) -> None:
     if not coverage_by_source:
         _emit("COVERAGE: none/? (UNKNOWN - no sources crawled)")
@@ -372,10 +422,7 @@ def _ingest_ats_board(
                     changed_slugs=changed_slugs,
                 )
             except Exception:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
+                _rollback_quietly(session)
                 raise
     except Exception as exc:
         # Last-resort isolation includes session setup/teardown failures and
@@ -754,36 +801,25 @@ def crawl_company_board(
             if recovered_slugs:
                 run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:unchanged-committed")
-            try:
-                _record_crawl_run(
-                    session,
-                    source_id=source_id,
-                    tier=tier,
-                    started_at=started_at,
-                    run=crawl_run,
-                    status=result["status"],
-                    listings_found=result["listings_found"],
-                    new_opps=result["new_opps"],
-                    errors=result["errors"],
-                    log=log_with_coverage(
-                        {
-                            "company_slug": company_slug,
-                            "board_token": board_token,
-                            "skipped_unchanged": True,
-                            **outcome,
-                        },
-                        result["coverage"],
-                    ),
-                )
-                session.commit()
-            except Exception as exc:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
-                _emit(
-                    f"WARNING: failed to record crawl_runs for {company_slug}: {exc}",
-                )
+            _record_crawl_run_or_warn(
+                session,
+                company_slug,
+                base_log={
+                    "company_slug": company_slug,
+                    "board_token": board_token,
+                    "skipped_unchanged": True,
+                    **outcome,
+                },
+                coverage=result["coverage"],
+                source_id=source_id,
+                tier=tier,
+                started_at=started_at,
+                run=crawl_run,
+                status=result["status"],
+                listings_found=result["listings_found"],
+                new_opps=result["new_opps"],
+                errors=result["errors"],
+            )
             return result  # change-detection skip: nothing changed since last crawl
 
         # One bulk read of this board's existing raw_listings + this
@@ -845,13 +881,22 @@ def crawl_company_board(
         seen_opportunity_ids: set[int] = set()
         pending_changed_slugs: set[str] = set()
 
+        def commit_batch() -> None:
+            nonlocal since_last_commit, pending_new_opps
+            session.commit()
+            watchdog.beat(f"{activity}:batch-committed")
+            run_changed_slugs.update(pending_changed_slugs)
+            committed_changed_slugs.update(pending_changed_slugs)
+            pending_changed_slugs.clear()
+            result["changed_slugs"] = len(committed_changed_slugs)
+            result["new_opps"] += pending_new_opps
+            since_last_commit = 0
+            pending_new_opps = 0
+
         def rollback_batch(exc: Exception, external_id: str) -> None:
             nonlocal board_raw_by_external_id, board_state
             nonlocal since_last_commit, pending_new_opps
-            try:
-                session.rollback()
-            except Exception:
-                pass
+            _rollback_quietly(session)
             # See the board_state comment above - a rollback can leave
             # it holding invalid/detached objects from this same
             # uncommitted batch. Reload fresh rather than risk a later
@@ -903,27 +948,13 @@ def crawl_company_board(
                 if is_new:
                     pending_new_opps += 1
                 if since_last_commit >= BATCH_SIZE:
-                    session.commit()
-                    watchdog.beat(f"{activity}:batch-committed")
-                    run_changed_slugs.update(pending_changed_slugs)
-                    committed_changed_slugs.update(pending_changed_slugs)
-                    pending_changed_slugs.clear()
-                    result["changed_slugs"] = len(committed_changed_slugs)
-                    result["new_opps"] += pending_new_opps
-                    since_last_commit = 0
-                    pending_new_opps = 0
+                    commit_batch()
             except Exception as exc:
                 rollback_batch(exc, raw.external_id)
 
         if since_last_commit > 0:
             try:
-                session.commit()
-                watchdog.beat(f"{activity}:batch-committed")
-                run_changed_slugs.update(pending_changed_slugs)
-                committed_changed_slugs.update(pending_changed_slugs)
-                pending_changed_slugs.clear()
-                result["changed_slugs"] = len(committed_changed_slugs)
-                result["new_opps"] += pending_new_opps
+                commit_batch()
             except Exception as exc:
                 rollback_batch(exc, last_pending_external_id)
 
@@ -967,52 +998,24 @@ def crawl_company_board(
                 result["status"] = "partial"
 
     except Exception as exc:
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        result["status"] = "failed"
-        result["errors"] += 1
+        _fail_source(session, result, activity, exc)
         outcome = {**outcome, "board_state": "error"}
-        # A bare `except Exception:` here used to discard the exception
-        # entirely, so a source could report "failed, 1 error" with no cause
-        # anywhere - not in the workflow log, not in crawl_runs. Crawl
-        # 32183933552 hit this on himalayas, mongodb and vercel at once, all
-        # with COMPLETE coverage, and there was nothing to debug from. The
-        # per-listing handler already prints its cause; the handler that
-        # fails a WHOLE source must not be quieter than the one that skips a
-        # single row.
-        result["failure_reason"] = f"{type(exc).__name__}: {exc}"
-        _emit(
-            f"    {activity} FAILED: {type(exc).__name__}: {exc}",
-        )
-        _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
 
-    try:
-        _record_crawl_run(
-            session,
-            source_id=source_id,
-            tier=tier,
-            started_at=started_at,
-            run=crawl_run,
-            status=result["status"],
-            listings_found=result["listings_found"],
-            new_opps=result["new_opps"],
-            errors=result["errors"],
-            log=log_with_coverage(
-                {"company_slug": company_slug, "board_token": board_token, **outcome},
-                result["coverage"],
-                result.get("failure_reason"),
-            ),
-        )
-        session.commit()
-    except Exception as exc:
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        _emit(f"WARNING: failed to record crawl_runs for {company_slug}: {exc}")
-
+    _record_crawl_run_or_warn(
+        session,
+        company_slug,
+        base_log={"company_slug": company_slug, "board_token": board_token, **outcome},
+        coverage=result["coverage"],
+        failure_reason=result.get("failure_reason"),
+        source_id=source_id,
+        tier=tier,
+        started_at=started_at,
+        run=crawl_run,
+        status=result["status"],
+        listings_found=result["listings_found"],
+        new_opps=result["new_opps"],
+        errors=result["errors"],
+    )
     return result
 
 
@@ -1233,29 +1236,20 @@ def crawl_aggregator(
             if recovered_slugs:
                 run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:unchanged-committed")
-            try:
-                _record_crawl_run(
-                    session,
-                    source_id=source_id,
-                    tier=tier,
-                    started_at=started_at,
-                    run=crawl_run,
-                    status=result["status"],
-                    listings_found=result["listings_found"],
-                    new_opps=result["new_opps"],
-                    errors=result["errors"],
-                    log=log_with_coverage(
-                        {"aggregator": True, "skipped_unchanged": True},
-                        result["coverage"],
-                    ),
-                )
-                session.commit()
-            except Exception as exc:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
-                _emit(f"WARNING: failed to record crawl_runs for aggregator: {exc}")
+            _record_crawl_run_or_warn(
+                session,
+                "aggregator",
+                base_log={"aggregator": True, "skipped_unchanged": True},
+                coverage=result["coverage"],
+                source_id=source_id,
+                tier=tier,
+                started_at=started_at,
+                run=crawl_run,
+                status=result["status"],
+                listings_found=result["listings_found"],
+                new_opps=result["new_opps"],
+                errors=result["errors"],
+            )
             return result  # change-detection skip: nothing changed since last crawl
 
         shared_raw_by_external_id: dict[str, models.RawListing] | None = None
@@ -1274,6 +1268,21 @@ def crawl_aggregator(
         pending_new_opps = 0
         pending_changed_slugs: set[str] = set()
         pending_programme_company_change = False
+
+        def commit_batch() -> None:
+            nonlocal since_last_commit, pending_new_opps, pending_programme_company_change
+            session.commit()
+            watchdog.beat(f"{activity}:batch-committed")
+            run_changed_slugs.update(pending_changed_slugs)
+            committed_changed_slugs.update(pending_changed_slugs)
+            pending_changed_slugs.clear()
+            if pending_programme_company_change:
+                result["programme_company_changed"] = True
+            pending_programme_company_change = False
+            result["changed_slugs"] = len(committed_changed_slugs)
+            result["new_opps"] += pending_new_opps
+            since_last_commit = 0
+            pending_new_opps = 0
 
         for raw in raw_listings:
             if stop_now():
@@ -1343,23 +1352,9 @@ def crawl_aggregator(
                 if is_new:
                     pending_new_opps += 1
                 if since_last_commit >= BATCH_SIZE:
-                    session.commit()
-                    watchdog.beat(f"{activity}:batch-committed")
-                    run_changed_slugs.update(pending_changed_slugs)
-                    committed_changed_slugs.update(pending_changed_slugs)
-                    pending_changed_slugs.clear()
-                    if pending_programme_company_change:
-                        result["programme_company_changed"] = True
-                    pending_programme_company_change = False
-                    result["changed_slugs"] = len(committed_changed_slugs)
-                    result["new_opps"] += pending_new_opps
-                    since_last_commit = 0
-                    pending_new_opps = 0
+                    commit_batch()
             except Exception as exc:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
+                _rollback_quietly(session)
                 # Same reasoning as crawl_company_board: a rollback can
                 # leave board_states referencing objects (including newly
                 # resolved companies) that were pending in this same
@@ -1378,15 +1373,7 @@ def crawl_aggregator(
                 )
 
         if since_last_commit > 0:
-            session.commit()
-            watchdog.beat(f"{activity}:batch-committed")
-            run_changed_slugs.update(pending_changed_slugs)
-            committed_changed_slugs.update(pending_changed_slugs)
-            pending_changed_slugs.clear()
-            if pending_programme_company_change:
-                result["programme_company_changed"] = True
-            result["changed_slugs"] = len(committed_changed_slugs)
-            result["new_opps"] += pending_new_opps
+            commit_batch()
 
         # Bulk last_seen_at stamp, mirroring crawl_company_board. Ids from a
         # rolled-back batch are harmless here: the row simply does not exist,
@@ -1446,55 +1433,27 @@ def crawl_aggregator(
         watchdog.beat(f"{activity}:finished")
 
     except Exception as exc:
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        result["status"] = "failed"
-        result["errors"] += 1
-        # A bare `except Exception:` here used to discard the exception
-        # entirely, so a source could report "failed, 1 error" with no cause
-        # anywhere - not in the workflow log, not in crawl_runs. Crawl
-        # 32183933552 hit this on himalayas, mongodb and vercel at once, all
-        # with COMPLETE coverage, and there was nothing to debug from. The
-        # per-listing handler already prints its cause; the handler that
-        # fails a WHOLE source must not be quieter than the one that skips a
-        # single row.
-        result["failure_reason"] = f"{type(exc).__name__}: {exc}"
-        _emit(
-            f"    {activity} FAILED: {type(exc).__name__}: {exc}",
-        )
-        _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
+        _fail_source(session, result, activity, exc)
 
     if source_label == "github_lists" and result["status"] != "success":
         # Retirement reads coverage, so ingestion failures must also fail closed.
         result["coverage"] = result["coverage"] | {"status": "partial"}
 
-    try:
-        _record_crawl_run(
-            session,
-            source_id=source_id,
-            tier=tier,
-            started_at=started_at,
-            run=crawl_run,
-            status=result["status"],
-            listings_found=result["listings_found"],
-            new_opps=result["new_opps"],
-            errors=result["errors"],
-            log=log_with_coverage(
-                {"aggregator": True},
-                result["coverage"],
-                result.get("failure_reason"),
-            ),
-        )
-        session.commit()
-    except Exception as exc:
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        _emit(f"WARNING: failed to record crawl_runs for aggregator: {exc}")
-
+    _record_crawl_run_or_warn(
+        session,
+        "aggregator",
+        base_log={"aggregator": True},
+        coverage=result["coverage"],
+        failure_reason=result.get("failure_reason"),
+        source_id=source_id,
+        tier=tier,
+        started_at=started_at,
+        run=crawl_run,
+        status=result["status"],
+        listings_found=result["listings_found"],
+        new_opps=result["new_opps"],
+        errors=result["errors"],
+    )
     return result
 
 
@@ -1560,48 +1519,19 @@ def _finish_ats_freshness_batch(
             guard_session.commit()
 
 
-def run_tier(
-    tier: int,
-    group: str = "all",
-    *,
-    aggregator_max_seconds: float | None = None,
-    aggregator_group_max_seconds: float | None = None,
-    ats_max_seconds: float | None = None,
-    ats_ingest_workers: int | None = None,
-    should_stop: Callable[[], bool] | None = None,
-) -> None:
-    if aggregator_max_seconds is None:
-        aggregator_max_seconds = _configured_aggregator_max_seconds()
-    if aggregator_group_max_seconds is None:
-        aggregator_group_max_seconds = _configured_aggregator_group_max_seconds()
-    if ats_max_seconds is None:
-        ats_max_seconds = _configured_ats_max_seconds()
-    workers = (
-        _configured_ats_ingest_workers()
-        if ats_ingest_workers is None
-        else max(1, min(ats_ingest_workers, MAX_ATS_INGEST_WORKERS))
-    )
-    if should_stop is None:
-        should_stop = _STOP_REQUESTED.is_set
+def _load_work_list(engine, tier: int, group: str) -> tuple[list[_AtsJob], list[tuple[int, str]]]:
+    """Read the enabled sources at this tier and return the ATS boards and
+    aggregator sources to crawl, each ordered stalest first.
 
-    changed_slugs: set[str] = set()
-    programme_company_changed = False
-    truncations: list[_TruncationEvent] = []
-    coverage_by_source: dict[str, list[dict[str, Any]]] = {}
-
-    engine = make_engine()
-    # Fail fast if the query-timeout guard is missing; a pooler mismatch must never silently hang.
-    verify_connection_guards(engine)
-    watchdog.beat(f"{group}:db-guards-verified")
-
-    # Gather the (source_id, company_id) work list with one short-lived
-    # session, then process each company with its OWN fresh session below -
-    # not one session shared across all 12 companies. A connection that goes
-    # bad partway through company N would otherwise carry its damaged state
-    # into every company after it, not just N; a fresh session per company
-    # means a bad connection costs at most one company; the next gets a
-    # clean slate (Doc 04 sec 7 - per-source isolation, extended to cover
-    # connection health, not just exceptions).
+    The work list is gathered with one short-lived session; each board and
+    aggregator is then crawled with its OWN fresh session, not one session
+    shared across all of them. A connection that goes bad partway through
+    company N would otherwise carry its damaged state into every company
+    after it, not just N; a fresh session per company means a bad connection
+    costs at most one company; the next gets a clean slate (Doc 04 sec 7 -
+    per-source isolation, extended to cover connection health, not just
+    exceptions).
+    """
     with Session(engine) as session:
         # legal_status == "ok" is the kill switch (Doc handoffs/
         # PHASE-2-HANDOFF.md sec 5): flipping any source's legal_status
@@ -1692,14 +1622,31 @@ def run_tier(
                         last_crawled_by_source[state.source_id] = state.last_crawled_at
         aggregator_jobs = _order_aggregator_jobs(aggregator_jobs, last_crawled_by_source)
         watchdog.beat(f"{group}:worklist-loaded")
+    return ats_jobs, aggregator_jobs
 
-    # Fetches are pure HTTP and may safely overlap. The gather session above
+
+def _run_ats_phase(
+    engine,
+    tier: int,
+    ats_jobs: list[_AtsJob],
+    *,
+    workers: int,
+    ats_max_seconds: float,
+    should_stop: Callable[[], bool],
+    changed_slugs: set[str],
+    truncations: list[_TruncationEvent],
+    coverage_by_source: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Prefetch every ATS board, then ingest them with bounded workers until
+    the ATS budget or a stop request ends new starts. Adds to changed_slugs,
+    truncations and coverage_by_source."""
+    # Fetches are pure HTTP and may safely overlap. The work-list session
     # is already closed here. Ingest workers each open their own board session;
     # no Session or ORM object crosses threads. Conflicting boards serialize.
     # Soft wall-clock budget: stop the ATS loop cleanly before the workflow's
     # hard step cap, so committed boards persist and the aggregator + tail
     # steps still run (a completed, GREEN run) instead of a SIGKILL at the cap.
-    # Stalest-first ordering above means the boards skipped here are done first
+    # Stalest-first ordering (_load_work_list) means the boards skipped here are done first
     # next run. Only armed when there is ATS work (aggregator-only runs skip it).
     #
     # Armed BEFORE the prefetch, not after: the prefetch fetches every board's
@@ -1825,68 +1772,101 @@ def run_tier(
 
     _finish_ats_freshness_batch(engine, batch_run_ids, ats_jobs, ats_coverage)
 
+
+def _aggregator_source_budget(
+    adapter_key: str,
+    waiting_jobs: list[tuple[int, str]],
+    group_time_remaining: float,
+    aggregator_max_seconds: float,
+) -> float:
+    """Seconds the current aggregator may run, given the group time left and
+    the aggregators still waiting behind it.
+
+    A per-source budget alone does NOT guarantee every source runs: with
+    a 7200s per-source budget under an 8700s group ceiling, one slow
+    source can consume 83% of the group and the sources behind it are
+    skipped by the group-deadline check - the exact starvation that left devpost
+    and remoteok 11 days stale while unstop ate the shared budget.
+
+    So the current source may use everything still remaining EXCEPT the
+    measured per-source reserve held back for each source behind it. That
+    guarantees no source is skipped, without the waste of dividing the
+    group evenly or charging every waiter like the slowest one.
+
+    Even division was measured and found wanting: with 3 aggregators and an
+    8700s ceiling each got 2900s, so unstop truncated at 95.4% coverage
+    after 2904s while devpost finished in 130s and remoteok in 240s. The
+    slow source was starved to hand surplus to two that did not need it.
+    With the current seven-aggregator set, per-source reserves give
+    unstop about 6680s and still leave measured headroom for the waiters.
+    """
+    sources_remaining = len(waiting_jobs) + 1
+    waiting_reserve_seconds = _aggregator_waiting_reserve_seconds(waiting_jobs)
+    available_seconds = group_time_remaining - waiting_reserve_seconds
+    # The floor is itself capped at an even split of what is left. Without
+    # that cap, a group ceiling smaller than the source reserves would hand
+    # out deadlines PAST the group deadline, and the group-deadline check
+    # would skip the sources behind - reintroducing the starvation this exists to
+    # prevent.
+    floor_seconds = min(
+        _aggregator_reserve_seconds(adapter_key),
+        group_time_remaining / sources_remaining,
+    )
+    return min(aggregator_max_seconds, max(available_seconds, floor_seconds))
+
+
+def _run_aggregator_phase(
+    engine,
+    aggregator_jobs: list[tuple[int, str]],
+    *,
+    aggregator_max_seconds: float,
+    aggregator_group_max_seconds: float,
+    should_stop: Callable[[], bool],
+    changed_slugs: set[str],
+    truncations: list[_TruncationEvent],
+    coverage_by_source: dict[str, list[dict[str, Any]]],
+) -> bool:
+    """Crawl each aggregator in turn, each with its own session and a fair
+    share of the group budget. Adds to changed_slugs, truncations and
+    coverage_by_source; returns whether a programme's company changed."""
+    programme_company_changed = False
     aggregator_started_monotonic = time.monotonic()
     aggregator_group_deadline_monotonic = (
         aggregator_started_monotonic + aggregator_group_max_seconds
     )
 
+    def end_group(elapsed_seconds: float, message: str) -> None:
+        event = _TruncationEvent(
+            source="aggregator group",
+            elapsed_seconds=elapsed_seconds,
+            budget_seconds=aggregator_group_max_seconds,
+        )
+        truncations.append(event)
+        _print_truncation(event)
+        _emit(message)
+
     for job_index, (source_id, adapter_key) in enumerate(aggregator_jobs):
         if _is_stop_requested(should_stop):
-            event = _TruncationEvent(
-                source="aggregator group",
-                elapsed_seconds=time.monotonic() - aggregator_started_monotonic,
-                budget_seconds=aggregator_group_max_seconds,
+            end_group(
+                time.monotonic() - aggregator_started_monotonic,
+                "Stop requested; ending aggregator crawl after committed work",
             )
-            truncations.append(event)
-            _print_truncation(event)
-            _emit("Stop requested; ending aggregator crawl after committed work")
             break
 
         now_monotonic = time.monotonic()
         if now_monotonic >= aggregator_group_deadline_monotonic:
-            event = _TruncationEvent(
-                source="aggregator group",
-                elapsed_seconds=now_monotonic - aggregator_started_monotonic,
-                budget_seconds=aggregator_group_max_seconds,
+            end_group(
+                now_monotonic - aggregator_started_monotonic,
+                "Aggregator time budget reached; ending after committed work",
             )
-            truncations.append(event)
-            _print_truncation(event)
-            _emit("Aggregator time budget reached; ending after committed work")
             break
 
-        # A per-source budget alone does NOT guarantee every source runs: with
-        # a 7200s per-source budget under an 8700s group ceiling, one slow
-        # source can consume 83% of the group and the sources behind it are
-        # skipped by the `break` above - the exact starvation that left devpost
-        # and remoteok 11 days stale while unstop ate the shared budget.
-        #
-        # So the current source may use everything still remaining EXCEPT the
-        # measured per-source reserve held back for each source behind it. That
-        # guarantees no source is skipped, without the waste of dividing the
-        # group evenly or charging every waiter like the slowest one.
-        #
-        # Even division was measured and found wanting: with 3 aggregators and an
-        # 8700s ceiling each got 2900s, so unstop truncated at 95.4% coverage
-        # after 2904s while devpost finished in 130s and remoteok in 240s. The
-        # slow source was starved to hand surplus to two that did not need it.
-        # With the current seven-aggregator set, per-source reserves give
-        # unstop about 6680s and still leave measured headroom for the waiters.
-        sources_remaining = len(aggregator_jobs) - job_index
-        group_time_remaining = aggregator_group_deadline_monotonic - now_monotonic
-        waiting_reserve_seconds = _aggregator_waiting_reserve_seconds(
-            aggregator_jobs[job_index + 1 :]
+        source_budget_seconds = _aggregator_source_budget(
+            adapter_key,
+            aggregator_jobs[job_index + 1 :],
+            aggregator_group_deadline_monotonic - now_monotonic,
+            aggregator_max_seconds,
         )
-        available_seconds = group_time_remaining - waiting_reserve_seconds
-        # The floor is itself capped at an even split of what is left. Without
-        # that cap, a group ceiling smaller than the source reserves would hand
-        # out deadlines PAST the group deadline, and the `break` above would
-        # skip the sources behind - reintroducing the starvation this exists to
-        # prevent.
-        floor_seconds = min(
-            _aggregator_reserve_seconds(adapter_key),
-            group_time_remaining / sources_remaining,
-        )
-        source_budget_seconds = min(aggregator_max_seconds, max(available_seconds, floor_seconds))
         source_deadline_monotonic = now_monotonic + source_budget_seconds
         with Session(engine, expire_on_commit=False) as session:
             source = session.get(models.Source, source_id)
@@ -1903,10 +1883,7 @@ def run_tier(
                     changed_slugs=changed_slugs,
                 )
             except Exception as exc:
-                try:
-                    session.rollback()
-                except Exception:
-                    pass
+                _rollback_quietly(session)
                 _emit(f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}")
                 continue
             programme_company_changed |= bool(result.get("programme_company_changed"))
@@ -1923,6 +1900,68 @@ def run_tier(
                         budget_seconds=float(result.get("truncation_budget_seconds", 0.0)),
                     )
                 )
+    return programme_company_changed
+
+
+def run_tier(
+    tier: int,
+    group: str = "all",
+    *,
+    aggregator_max_seconds: float | None = None,
+    aggregator_group_max_seconds: float | None = None,
+    ats_max_seconds: float | None = None,
+    ats_ingest_workers: int | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> None:
+    """Crawl every enabled source at one tier: ATS boards first, then
+    aggregators, each phase under its own time budget. Then refresh prestige
+    matches, ask the frontend to revalidate changed pages, and print the
+    coverage and truncation summaries."""
+    if aggregator_max_seconds is None:
+        aggregator_max_seconds = _configured_aggregator_max_seconds()
+    if aggregator_group_max_seconds is None:
+        aggregator_group_max_seconds = _configured_aggregator_group_max_seconds()
+    if ats_max_seconds is None:
+        ats_max_seconds = _configured_ats_max_seconds()
+    workers = (
+        _configured_ats_ingest_workers()
+        if ats_ingest_workers is None
+        else max(1, min(ats_ingest_workers, MAX_ATS_INGEST_WORKERS))
+    )
+    if should_stop is None:
+        should_stop = _STOP_REQUESTED.is_set
+
+    changed_slugs: set[str] = set()
+    truncations: list[_TruncationEvent] = []
+    coverage_by_source: dict[str, list[dict[str, Any]]] = {}
+
+    engine = make_engine()
+    # Fail fast if the query-timeout guard is missing; a pooler mismatch must never silently hang.
+    verify_connection_guards(engine)
+    watchdog.beat(f"{group}:db-guards-verified")
+
+    ats_jobs, aggregator_jobs = _load_work_list(engine, tier, group)
+    _run_ats_phase(
+        engine,
+        tier,
+        ats_jobs,
+        workers=workers,
+        ats_max_seconds=ats_max_seconds,
+        should_stop=should_stop,
+        changed_slugs=changed_slugs,
+        truncations=truncations,
+        coverage_by_source=coverage_by_source,
+    )
+    programme_company_changed = _run_aggregator_phase(
+        engine,
+        aggregator_jobs,
+        aggregator_max_seconds=aggregator_max_seconds,
+        aggregator_group_max_seconds=aggregator_group_max_seconds,
+        should_stop=should_stop,
+        changed_slugs=changed_slugs,
+        truncations=truncations,
+        coverage_by_source=coverage_by_source,
+    )
 
     _refresh_prestige_matches(engine)
     if programme_company_changed:
