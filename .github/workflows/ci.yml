@@ -119,6 +119,12 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
+      # Every *.test.mjs under app/, components/, lib/ and scripts/. Node expands
+      # the globs itself, so paths with brackets such as app/opportunity/[slug]
+      # are matched literally instead of being read as a character class.
+      - name: Unit tests
+        run: pnpm test
+
       # Placeholders are sufficient: the dynamic routes never fetch at build
       # time, and /pricing renders from its canonical fallback if the API is
       # unreachable while Next.js statically prerenders it.
@@ -225,6 +231,3 @@ jobs:
             echo "::error::The asset list must use no-store and omit immutable caching"
             exit 1
           fi
-
-      - name: Test static site publishing
-        run: node --test scripts/publishStaticSite.test.mjs

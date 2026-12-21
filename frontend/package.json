@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --test \"app/**/*.test.mjs\" \"components/**/*.test.mjs\" \"lib/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
     "check:isr": "node scripts/check-isr-registration.mjs",
     "build:worker": "opennextjs-cloudflare build && node scripts/write-static-list.mjs",
     "preview": "pnpm run build:worker && opennextjs-cloudflare preview",

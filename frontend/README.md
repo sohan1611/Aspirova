@@ -17,3 +17,14 @@ Next.js (App Router) read UI: feed/search, SSR opportunity detail pages, basic a
 ```
 pnpm lint
 ```
+
+## Tests
+
+```
+pnpm test        # every *.test.mjs under app/, components/, lib/ and scripts/
+npx tsc --noEmit # type check
+```
+
+Unit tests use Node's built-in runner. `scripts/test-module.mjs` loads the real
+TypeScript modules with explicit stand-ins for Next.js and network calls, so the
+tests need no build, no API and no browser. CI runs `pnpm test` on every push.
