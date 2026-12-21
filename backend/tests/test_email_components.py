@@ -28,11 +28,8 @@ from core.email_components import (
 )
 from core.email_templates import email_layout, text_footer
 from pipeline.company_alert_email import CompanyAlertGroup, render_company_alert
-from pipeline.notifications import (
-    _render_closing_soon,
-    _render_closing_soon_text,
-    _render_digest,
-)
+from pipeline.closing_soon_alerts import render_closing_soon, render_closing_soon_text
+from pipeline.notifications import _render_digest
 from pipeline.saved_search_alerts import _render_saved_search_alert
 from pipeline.weekly_report import WeeklyReportData, _render_weekly_report
 from scripts import render_email_previews as previews
@@ -321,7 +318,7 @@ def test_largest_realistic_emails_stay_below_90kb():
             now=NOW,
             hackathons=previews.sample_opportunities(8, categories=["hackathon", "competition"]),
         )[0],
-        "closing": _render_closing_soon(items[:10], NOW, previews.UNSUBSCRIBE)[1],
+        "closing": render_closing_soon(items[:10], NOW, previews.UNSUBSCRIBE)[1],
     }
     assert largest["company"].count(">View &amp; Apply</a>") == 8
     assert largest["weekly"].count(">View &amp; Apply</a>") == 15
@@ -350,6 +347,7 @@ def test_preview_main_writes_gallery_and_auth_files_without_db_or_transport(tmp_
     # Reload the rendering imports too so a cached send module cannot conceal a regression.
     for name in [
         "pipeline.notifications",
+        "pipeline.closing_soon_alerts",
         "pipeline.saved_search_alerts",
         "pipeline.weekly_report",
     ]:
@@ -410,8 +408,8 @@ def test_group_order_input_stability_and_existing_button_destinations():
         assert f'href="{item.apply_url}"' in html and item.apply_url in text
     assert f'href="{get_settings().site_url}"' in html
     item = opportunity(deadline=NOW + timedelta(days=1), deadline_confidence="inferred")
-    subject, closing_html = _render_closing_soon([item], NOW)
-    closing_text = _render_closing_soon_text([item], now=NOW)
+    subject, closing_html = render_closing_soon([item], NOW)
+    closing_text = render_closing_soon_text([item], now=NOW)
     assert subject == f"'{item.title}' closes tomorrow"
     assert "09 Nov 2026" in closing_html and "09 Nov 2026" in closing_text
     assert item.apply_url in closing_text and f'href="{item.apply_url}"' in closing_html
@@ -486,7 +484,7 @@ def test_merged_digest_moves_events_after_all_job_sections_without_duplicates():
 
 @pytest.mark.parametrize("kind", ["closing_soon", "saved_search", "weekly_report"])
 def test_missing_signing_key_omits_unsubscribe_links_and_headers(kind, monkeypatch):
-    import pipeline.notifications as notifications
+    import pipeline.closing_soon_alerts as closing_soon_alerts
     import pipeline.saved_search_alerts as saved_alerts
     import pipeline.weekly_report as weekly_report
 
@@ -516,14 +514,16 @@ def test_missing_signing_key_omits_unsubscribe_links_and_headers(kind, monkeypat
     )
     monkeypatch.setattr(email_outbox, "reserved_notification_ids", lambda *a: set())
     if kind == "closing_soon":
-        monkeypatch.setattr(notifications, "load_closure_notice_breaker", lambda *a: Mock())
-        monkeypatch.setattr(notifications, "collect_saved_listing_changes", lambda *a, **kw: [])
+        monkeypatch.setattr(closing_soon_alerts, "load_closure_notice_breaker", lambda *a: Mock())
+        monkeypatch.setattr(
+            closing_soon_alerts, "collect_saved_listing_changes", lambda *a, **kw: []
+        )
         opportunities = Mock()
         opportunities.all.return_value = [item]
         session.scalars.side_effect = [users, opportunities]
-        monkeypatch.setattr(notifications, "already_notified", lambda *args, **kwargs: set())
-        monkeypatch.setattr(notifications, "send_email", send)
-        notifications.send_closing_soon_alerts(session, now=NOW)
+        monkeypatch.setattr(closing_soon_alerts, "already_notified", lambda *args, **kwargs: set())
+        monkeypatch.setattr(closing_soon_alerts, "send_email", send)
+        closing_soon_alerts.send_closing_soon_alerts(session, now=NOW)
     elif kind == "saved_search":
         saved = models.SavedSearch(
             id=42, user_id=user.id, params={}, created_at=NOW, alerts_enabled=True
@@ -562,8 +562,8 @@ def test_saved_warning_cards_never_offer_apply_or_future_deadline(has_source):
     unsafe.deadline_confidence = "explicit"
     if not has_source:
         unsafe.meta = {"safety": {**unsafe.meta["safety"], "source_url": None}}
-    html = _render_closing_soon([], NOW, safety=safety, closed=closed)[1]
-    text = _render_closing_soon_text([], now=NOW, safety=safety, closed=closed)
+    html = render_closing_soon([], NOW, safety=safety, closed=closed)[1]
+    text = render_closing_soon_text([], now=NOW, safety=safety, closed=closed)
     reference = unsafe.meta["safety"]["source_url"]
     for part in (html, text):
         assert unsafe.apply_url not in part
@@ -587,8 +587,8 @@ def test_deadline_verification_line_requires_closing_soon_cards(sections, has_cl
         "safety": safety if sections in {"safety", "both"} else [],
         "closed": closed if sections in {"closed", "both"} else [],
     }
-    html = _render_closing_soon(closing, NOW, **kwargs)[1]
-    text = _render_closing_soon_text(closing, now=NOW, **kwargs)
+    html = render_closing_soon(closing, NOW, **kwargs)[1]
+    text = render_closing_soon_text(closing, now=NOW, **kwargs)
     line = "Deadlines can change. Please verify them at the linked source."
     for part in (html, text):
         assert (line in part) is has_closing_soon

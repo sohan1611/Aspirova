@@ -18,7 +18,7 @@ from core.adapters import NormalizedListing, RawListing
 from core.config import get_settings
 from core.listing_safety import safety_flag
 from crawlers.runner import _reopen_seen_inventory_listings, _reopen_seen_rolling_listings
-from pipeline import liveness, notifications, revalidate
+from pipeline import closing_soon_alerts, liveness, notifications, revalidate
 from pipeline.ingest import _make_opportunity_slug, ingest_one, load_board_state
 from pipeline.reopen import reopen_estimate
 from pipeline.retirement import reopen_government_extension
@@ -72,6 +72,7 @@ def mail(monkeypatch):
         return True
 
     monkeypatch.setattr(notifications, "send_email", deliver)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", deliver)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"saved-safety-test-key")
     return calls
 
@@ -181,7 +182,7 @@ def test_closure_eligibility(
         status=stage,
         created_at=closed_at + timedelta(seconds=1) if created_after else None,
     )
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     rows = notices(db_session, user)
     assert bool(rows) is eligible
     assert bool([call for call in mail if call["to"] == user.email]) is eligible
@@ -197,7 +198,7 @@ def test_closure_eligibility(
 def test_safety_includes_every_tracker_stage(db_session, user, company, now, mail, stage):
     row = flagged(db_session, company, now)
     save(db_session, user, row, now, status=stage)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert [n.type for n in notices(db_session, user)] == ["saved_safety"]
     email = next(call for call in mail if call["to"] == user.email)
     for part in (email["html"], email["text"]):
@@ -223,7 +224,7 @@ def test_combined_email_and_dedupe(db_session, user, company, now, mail, client)
     for row in (unsafe, closed, soon):
         save(db_session, user, row, now)
     for _ in range(2):
-        notifications.send_closing_soon_alerts(db_session, now=now)
+        closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     emails = [call for call in mail if call["to"] == user.email]
     assert len(emails) == 1
     for part in (emails[0]["html"], emails[0]["text"]):
@@ -283,7 +284,7 @@ def test_breaker_holds_incident_four_days_later_but_not_quiet_closure_or_safety(
 
     for run_at in (now, now + timedelta(days=4)):
         caplog.clear()
-        notifications.send_closing_soon_alerts(db_session, now=run_at)
+        closing_soon_alerts.send_closing_soon_alerts(db_session, now=run_at)
         rows = notices(db_session, user)
         assert {(row.type, row.opportunity_id) for row in rows} == {
             ("saved_closed", quiet.id),
@@ -317,7 +318,7 @@ def test_breaker_window_quiet_after_mass_reopen(db_session, user, company, now, 
         .where(models.Opportunity.id.in_([*ids, reopened.id]))
         .values(closed_at=None)
     )
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert [(row.type, row.opportunity_id) for row in notices(db_session, user)] == [
         ("saved_closed", remaining.id)
     ]
@@ -339,7 +340,7 @@ def test_breaker_buckets_only_early_nonwithdrawn_closures(
     save(db_session, user, candidate, now)
     breaker = load_closure_notice_breaker(db_session, now)
     assert sum(count for _, count in breaker.buckets) == 1
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert [(row.type, row.opportunity_id) for row in notices(db_session, user)] == [
         ("saved_closed", candidate.id)
     ]
@@ -350,7 +351,7 @@ def test_email_off_keeps_in_app_notices(db_session, user, company, now, mail, cl
     user.notification_prefs = {"closing_soon": False}
     for row in (listing(db_session, company, now), flagged(db_session, company, now)):
         save(db_session, user, row, now)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     rows = notices(db_session, user)
     assert {row.type for row in rows} == {"saved_closed", "saved_safety"}
     assert all(row.channel == "in_app" and not row.meta["email_pending"] for row in rows)
@@ -364,22 +365,22 @@ def test_failed_email_retries_without_duplicate_in_app(
 ):
     for row in (listing(db_session, company, now), flagged(db_session, company, now)):
         save(db_session, user, row, now)
-    successful_send = notifications.send_email
+    successful_send = closing_soon_alerts.send_email
 
     def failed_send(*args, **kwargs):
         if raises:
             raise RuntimeError("temporary mail failure")
         return False
 
-    monkeypatch.setattr(notifications, "send_email", failed_send)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", failed_send)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     first_ids = {row.id for row in notices(db_session, user)}
     assert len(first_ids) == 2
     assert all(
         row.meta["email_pending"] and "emailed_at" not in row.meta
         for row in notices(db_session, user)
     )
-    monkeypatch.setattr(notifications, "send_email", successful_send)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", successful_send)
     email_outbox.drain(db_session, now=now + timedelta(hours=1), sender=successful_send)
     assert {row.id for row in notices(db_session, user)} == first_ids
     assert all(
@@ -396,17 +397,17 @@ def test_reopened_or_cleared_warning_is_not_emailed_on_retry(
     unsafe = flagged(db_session, company, now)
     for row in (closed, unsafe):
         save(db_session, user, row, now)
-    sender = notifications.send_email
-    monkeypatch.setattr(notifications, "send_email", lambda *a, **kw: False)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    sender = closing_soon_alerts.send_email
+    monkeypatch.setattr(closing_soon_alerts, "send_email", lambda *a, **kw: False)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     closed.closed_at = None
     flag_listing(db_session, slug=unsafe.slug, clear=True)
     # Clearing restored the earlier source closure, so remove the bookmark too.
     db_session.delete(db_session.get(models.Bookmark, (user.id, unsafe.id)))
     db_session.flush()
-    monkeypatch.setattr(notifications, "send_email", sender)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", sender)
     email_outbox.drain(db_session, now=now + timedelta(minutes=3), sender=sender)
-    notifications.send_closing_soon_alerts(db_session, now=now + timedelta(minutes=3))
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now + timedelta(minutes=3))
     assert not any(call["to"] == user.email for call in mail)
     assert len(notices(db_session, user)) == 2
     assert all(not row.meta["email_pending"] for row in notices(db_session, user))
@@ -416,7 +417,7 @@ def test_deleted_user_is_excluded(db_session, user, company, now, mail):
     user.deleted_at = now
     for row in (listing(db_session, company, now), flagged(db_session, company, now)):
         save(db_session, user, row, now)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert notices(db_session, user) == []
     assert not any(call["to"] == user.email for call in mail)
 
@@ -447,7 +448,7 @@ def test_free_and_paid_receive_both_notices(db_session, user, company, now, mail
     for recipient in (user, paid):
         for row in (closed, unsafe):
             save(db_session, recipient, row, now)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     for recipient in (user, paid):
         assert {n.type for n in notices(db_session, recipient)} == {"saved_closed", "saved_safety"}
         assert len([call for call in mail if call["to"] == recipient.email]) == 1
@@ -722,7 +723,7 @@ def test_safety_without_source_never_links_to_apply_url(
         db_session, slug=unsafe.slug, kind="scam", note="An unauthorised fee request.", now=now
     )
     save(db_session, user, unsafe, now)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     email = next(call for call in mail if call["to"] == user.email)
     for part in (email["html"], email["text"]):
         assert unsafe.apply_url not in part
@@ -804,17 +805,17 @@ def test_breaker_cancels_pending_email_for_a_held_candidate(
 ):
     closed = listing(db_session, company, now)
     save(db_session, user, closed, now)
-    sender = notifications.send_email
-    monkeypatch.setattr(notifications, "send_email", lambda *a, **kw: False)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    sender = closing_soon_alerts.send_email
+    monkeypatch.setattr(closing_soon_alerts, "send_email", lambda *a, **kw: False)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     original_id = notices(db_session, user)[0].id
-    monkeypatch.setattr(notifications, "send_email", sender)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", sender)
     monkeypatch.setattr(get_settings(), "saved_closure_notice_breaker", 0)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert not any(call["to"] == user.email for call in mail)
     assert not notices(db_session, user)[0].meta["email_pending"]
     monkeypatch.setattr(get_settings(), "saved_closure_notice_breaker", 1500)
-    notifications.send_closing_soon_alerts(db_session, now=now)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=now)
     assert notices(db_session, user)[0].id == original_id
     assert not any(call["to"] == user.email for call in mail)
 

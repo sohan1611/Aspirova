@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 
 from core.db import make_engine
 from core.email_outbox import DeliveryMetrics, drain
+from pipeline.closing_soon_alerts import send_closing_soon_alerts
 from pipeline.notifications import (
-    send_closing_soon_alerts,
     send_company_alerts,
     send_daily_digests,
     send_instant_alerts,

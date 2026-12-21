@@ -7,12 +7,14 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 
 from core import models
+from pipeline.closing_soon_alerts import (
+    CLOSING_SOON_REASON,
+    render_closing_soon,
+    render_closing_soon_text,
+)
 from pipeline.notifications import (
-    _CLOSING_SOON_REASON,
     DigestHistory,
     _digest_since_label,
-    _render_closing_soon,
-    _render_closing_soon_text,
     _render_digest,
 )
 from pipeline.saved_search_alerts import _filter_summary, _render_saved_search_alert
@@ -101,12 +103,12 @@ def test_since_label_matches_the_window_rule() -> None:
 def test_closing_soon_states_why_in_html_and_text() -> None:
     items = [_opportunity(1, "internship", deadline_days=2)]
 
-    _subject, html = _render_closing_soon(items, NOW)
-    text = _render_closing_soon_text(items, now=NOW)
+    _subject, html = render_closing_soon(items, NOW)
+    text = render_closing_soon_text(items, now=NOW)
 
-    assert _CLOSING_SOON_REASON in unescape(html)
-    assert _CLOSING_SOON_REASON in text
-    assert "as its source states it" in _CLOSING_SOON_REASON
+    assert CLOSING_SOON_REASON in unescape(html)
+    assert CLOSING_SOON_REASON in text
+    assert "as its source states it" in CLOSING_SOON_REASON
 
 
 def test_named_saved_search_shows_its_exact_filters() -> None:

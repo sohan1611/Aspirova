@@ -13,12 +13,11 @@ from core.config import get_settings
 from core.email_components import BODY_FONT, MUTED
 from core.email_templates import email_layout, subscription_layout, text_footer
 from pipeline.company_alert_email import CompanyAlertGroup, render_company_alert
+from pipeline.closing_soon_alerts import render_closing_soon, render_closing_soon_text
 from pipeline.notifications import (
     COMBINED_DIGEST_SUBJECT,
     DAILY_DIGEST_SUBJECT,
     HACKATHON_DIGEST_SUBJECT,
-    _render_closing_soon,
-    _render_closing_soon_text,
     _render_digest,
 )
 from pipeline.saved_search_alerts import _render_saved_search_alert
@@ -239,7 +238,7 @@ def preview_variants() -> dict[str, tuple[str, str, str]]:
     for opportunity, days in zip(closing, [0, 1, 3]):
         opportunity.deadline = NOW + timedelta(days=days)
     safety, closed = saved_notice_samples(NOW)
-    subject, html = _render_closing_soon(
+    subject, html = render_closing_soon(
         closing,
         NOW,
         unsub_url=UNSUBSCRIBE,
@@ -250,7 +249,7 @@ def preview_variants() -> dict[str, tuple[str, str, str]]:
     variants["closing-soon"] = (
         subject,
         html,
-        _render_closing_soon_text(
+        render_closing_soon_text(
             closing,
             unsub_url=UNSUBSCRIBE,
             now=NOW,
