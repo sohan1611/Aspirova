@@ -313,3 +313,18 @@ def collapse_duplicates(opportunities: Iterable[models.Opportunity]) -> list[mod
         if key not in chosen or preference(opportunity) < preference(chosen[key]):
             chosen[key] = opportunity
     return list(chosen.values())
+
+
+def exclude_sent_ids(ids: frozenset[int]) -> list:
+    """Filters that skip opportunities already sent to this reader, unless the
+    listing has reopened since (``meta["alert_reopened_at"]`` is set)."""
+    return (
+        [
+            or_(
+                models.Opportunity.id.not_in(sorted(ids)),
+                models.Opportunity.meta["alert_reopened_at"].astext.is_not(None),
+            )
+        ]
+        if ids
+        else []
+    )

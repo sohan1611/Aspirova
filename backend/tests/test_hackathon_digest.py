@@ -23,14 +23,16 @@ from core import models
 from core.alert_identity import announcement_meta
 from core.unsubscribe import unsubscribe_url, verify_token
 from tests.test_notifications import _expected_digest_reason
-from pipeline.notifications import (
-    COMBINED_DIGEST_SUBJECT,
-    DAILY_DIGEST_SUBJECT,
+from pipeline.hackathon_picks import (
     HACKATHON_DIGEST_MAX_PER_SOURCE,
     HACKATHON_DIGEST_REPUTED_RESERVE,
     HACKATHON_DIGEST_SIZE,
+    hackathon_digest_opportunities,
+)
+from pipeline.notifications import (
+    COMBINED_DIGEST_SUBJECT,
+    DAILY_DIGEST_SUBJECT,
     HACKATHON_DIGEST_SUBJECT,
-    _hackathon_digest_opportunities,
     send_daily_digests,
 )
 
@@ -164,7 +166,7 @@ def test_reputed_organiser_is_reserved_even_when_others_close_sooner(
     for i in range(4):
         competition_factory(unknown, title=f"Local Hack {i}", days_to_deadline=3 + i)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=3)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=3)
     _assert_isolated(picks)
 
     assert "Agentic AI Hackathon" in _titles(picks)
@@ -190,7 +192,7 @@ def test_recognised_top_tier_organisers(
     for i in range(5):
         competition_factory(unknown, title=f"Filler {i}", days_to_deadline=3 + i)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=3)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=3)
     _assert_isolated(picks)
 
     assert "Reputed Event" in _titles(picks), f"{organiser} should count as top tier"
@@ -227,7 +229,7 @@ def test_lookalike_organisers_are_not_treated_as_top_tier(
     # With only two slots, the real IIT and lookalike rows cannot both be
     # selected from the day-25 bucket. A substring false positive would spend
     # the reserve on the later-inserted lookalike and displace the real IIT row.
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=2)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=2)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -247,7 +249,7 @@ def test_national_level_in_title_counts_without_a_known_organiser(
     for i in range(5):
         competition_factory(other, title=f"Plain Event {i}", days_to_deadline=3 + i)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=3)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=3)
     _assert_isolated(picks)
 
     assert "Brand Phoenix - National Level Challenge" in _titles(picks)
@@ -262,7 +264,7 @@ def test_school_level_events_are_excluded(db_session, company_factory, competiti
     competition_factory(iim, title="The Pi Quiz Juniors: 6th to 8th", days_to_deadline=5)
     competition_factory(iim, title="Class 9 Science Olympiad", days_to_deadline=5)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=10)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=10)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -276,7 +278,7 @@ def test_closed_events_are_never_selected(db_session, company_factory, competiti
     competition_factory(company, title="Already Closed", days_to_deadline=-1)
     competition_factory(company, title="Still Open", days_to_deadline=6)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=10)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=10)
     _assert_isolated(picks)
 
     assert "Already Closed" not in _titles(picks)
@@ -298,7 +300,7 @@ def test_digest_requires_recent_last_seen_at(db_session, company_factory, compet
         last_seen_at=NOW - timedelta(hours=2),
     )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=10)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=10)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -330,7 +332,7 @@ def test_digest_requires_explicit_deadline_when_countdown_is_printed(
         days_to_deadline=None,
     )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=10)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=10)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -348,7 +350,7 @@ def test_events_with_enough_runway_outrank_ones_closing_immediately(
     competition_factory(a, title="Closing Today", days_to_deadline=0)
     competition_factory(b, title="Closing In A Week", days_to_deadline=7)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=2)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=2)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -375,7 +377,7 @@ def test_digest_spreads_deadline_days_and_is_not_rendered_in_deadline_order(
             primary_source="unstop",
         )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
     _assert_isolated(picks)
     chosen_days = _deadline_days(picks)
     sorted_days = sorted(chosen_days)
@@ -398,8 +400,8 @@ def test_digest_selection_is_deterministic_for_the_same_utc_day(
             primary_source="devpost",
         )
 
-    first = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
-    second = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    first = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    second = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
     _assert_isolated(first)
     _assert_isolated(second)
 
@@ -427,7 +429,7 @@ def test_structured_school_only_eligibility_is_excluded_and_strict_mode_is_ready
         competition_factory(company, title=title, days_to_deadline=day, meta=meta)
 
     monkeypatch.setattr(filters_module, "SCHOOL_AUDIENCE_STRICT", False)
-    default_titles = _titles(_hackathon_digest_opportunities(db_session, NOW, limit=10))
+    default_titles = _titles(hackathon_digest_opportunities(db_session, NOW, limit=10))
 
     assert "School Only Event" not in default_titles
     assert "Mixed Audience Event" in default_titles
@@ -436,7 +438,7 @@ def test_structured_school_only_eligibility_is_excluded_and_strict_mode_is_ready
     assert "String Eligibility Event" in default_titles
 
     monkeypatch.setattr(filters_module, "SCHOOL_AUDIENCE_STRICT", True)
-    strict_titles = _titles(_hackathon_digest_opportunities(db_session, NOW, limit=10))
+    strict_titles = _titles(hackathon_digest_opportunities(db_session, NOW, limit=10))
 
     assert "School Only Event" not in strict_titles
     assert "Mixed Audience Event" not in strict_titles
@@ -465,7 +467,7 @@ def test_digest_limits_dominant_source_when_other_sources_can_fill(
             primary_source="devpost",
         )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
     _assert_isolated(picks)
     source_counts = Counter(opportunity.primary_source for opportunity in picks)
 
@@ -487,7 +489,7 @@ def test_digest_prefers_distinct_deadline_days(db_session, company_factory, comp
             days_to_deadline=day,
         )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
     _assert_isolated(picks)
     days = _deadline_days(picks)
 
@@ -507,7 +509,7 @@ def test_digest_falls_back_to_repeated_days_when_distinct_days_cannot_fill(
             days_to_deadline=2 if i < 3 else 3,
         )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=HACKATHON_DIGEST_SIZE)
     _assert_isolated(picks)
     days = _deadline_days(picks)
 
@@ -532,7 +534,7 @@ def test_reputed_reserved_pick_wins_when_fill_collides_on_deadline_day(
             days_to_deadline=day,
         )
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=3)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=3)
     _assert_isolated(picks)
     titles = _titles(picks)
 
@@ -547,7 +549,7 @@ def test_one_slot_per_organiser(db_session, company_factory, competition_factory
     for i in range(5):
         competition_factory(prolific, title=f"IIT Bombay Event {i}", days_to_deadline=5 + i)
 
-    picks = _hackathon_digest_opportunities(db_session, NOW, limit=5)
+    picks = hackathon_digest_opportunities(db_session, NOW, limit=5)
     _assert_isolated(picks)
     from_prolific = [o for o in picks if o.company_id == prolific.id]
 
@@ -679,7 +681,7 @@ def test_jobs_only_keep_the_daily_subject(
     company = company_factory("Jobs Only Company")
     job = competition_factory(company, title="Student Product Intern", category="internship")
     user = _subscriber(db_session)
-    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", lambda *args: [])
     monkeypatch.setattr(
         notifications_module,
         "_dream_company_opportunities",
@@ -751,7 +753,7 @@ def test_daily_opt_out_stops_the_whole_email(
 
 def test_both_empty_skip_without_a_notification(db_session, monkeypatch, digest_deliveries):
     user = _subscriber(db_session)
-    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", lambda *args: [])
 
     result = send_daily_digests(db_session, now=NOW)
 
@@ -769,7 +771,7 @@ def test_second_run_on_the_same_day_is_capped(
     hackathon = competition_factory(company, title="One Daily Email Sprint", days_to_deadline=9)
     user = _subscriber(db_session)
     monkeypatch.setattr(
-        notifications_module, "_hackathon_digest_opportunities", lambda *args: [hackathon]
+        notifications_module, "hackathon_digest_opportunities", lambda *args: [hackathon]
     )
     # Delivery rows use the wall clock. Keep the injected run on that UTC date.
     current = datetime.combine(datetime.now(timezone.utc).date(), time(12), tzinfo=timezone.utc)
@@ -789,7 +791,7 @@ def test_yesterdays_late_digest_does_not_suppress_today(
     hackathon = competition_factory(company, title="Next UTC Day Sprint", days_to_deadline=9)
     user = _subscriber(db_session)
     monkeypatch.setattr(
-        notifications_module, "_hackathon_digest_opportunities", lambda *args: [hackathon]
+        notifications_module, "hackathon_digest_opportunities", lambda *args: [hackathon]
     )
     current = datetime.combine(datetime.now(timezone.utc).date(), time(10, 17), tzinfo=timezone.utc)
     db_session.add(
@@ -813,14 +815,14 @@ def test_selection_runs_once_and_each_reader_gets_their_own_daily_unsubscribe(
     company = company_factory("IIT Madras")
     hackathon = competition_factory(company, title="Two Readers Sprint", days_to_deadline=9)
     users = [_subscriber(db_session), _subscriber(db_session)]
-    original_selector = notifications_module._hackathon_digest_opportunities
+    original_selector = notifications_module.hackathon_digest_opportunities
     selections = []
 
     def select_once(session, now):
         selections.append(now)
         return original_selector(session, now)
 
-    monkeypatch.setattr(notifications_module, "_hackathon_digest_opportunities", select_once)
+    monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", select_once)
 
     send_daily_digests(db_session, now=NOW)
 

@@ -47,7 +47,7 @@ def deliveries(monkeypatch):
     monkeypatch.setattr(notifications, "send_email", deliver)
     monkeypatch.setattr(notifications, "_dream_company_opportunities", lambda *args: [])
     monkeypatch.setattr(notifications, "_generic_recent_opportunities", lambda *args: [])
-    monkeypatch.setattr(notifications, "_hackathon_digest_opportunities", lambda *args: [])
+    monkeypatch.setattr(notifications, "hackathon_digest_opportunities", lambda *args: [])
     monkeypatch.setattr(notifications, "can", lambda *args: True)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"watch-digest-test-key")
     return calls

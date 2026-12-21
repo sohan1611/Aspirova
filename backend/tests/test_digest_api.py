@@ -73,7 +73,7 @@ def seeded(db_session, monkeypatch):
     monkeypatch.setattr(get_settings(), "rate_limit_backend", "memory")
     monkeypatch.setattr(get_settings(), "read_cache_l2_enabled", False)
     monkeypatch.setattr(worker, "_generic_recent_opportunities", lambda *args: listings[:2])
-    monkeypatch.setattr(worker, "_hackathon_digest_opportunities", lambda *args: listings[2:])
+    monkeypatch.setattr(worker, "hackathon_digest_opportunities", lambda *args: listings[2:])
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"digest-api-test-key")
     send = Mock(side_effect=AssertionError("A read endpoint must never send email"))
     collect = Mock(side_effect=AssertionError("A read endpoint must never collect watch changes"))
@@ -250,7 +250,7 @@ def test_public_sample_empty_and_uses_the_worker_global_selectors(client, seeded
     generic = Mock(return_value=[])
     hacks = Mock(return_value=[])
     monkeypatch.setattr(worker, "_generic_recent_opportunities", generic)
-    monkeypatch.setattr(worker, "_hackathon_digest_opportunities", hacks)
+    monkeypatch.setattr(worker, "hackathon_digest_opportunities", hacks)
     body = client.get("/digest/sample").json()
     assert body == {
         "date": NOW.date().isoformat(),
@@ -268,7 +268,7 @@ def test_public_top_six_keep_full_category_counts(client, seeded, monkeypatch):
         worker, "_generic_recent_opportunities", lambda *args: seeded["listings"][:1] * 5
     )
     monkeypatch.setattr(
-        worker, "_hackathon_digest_opportunities", lambda *args: seeded["listings"][2:] * 3
+        worker, "hackathon_digest_opportunities", lambda *args: seeded["listings"][2:] * 3
     )
     body = client.get("/digest/sample").json()
     assert len(body["items"]) == 6
