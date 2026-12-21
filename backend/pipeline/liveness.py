@@ -15,6 +15,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from heapq import heappop, heappush
 from html import unescape
 from threading import Lock, TIMEOUT_MAX
@@ -826,15 +827,18 @@ def check_listing_liveness(
     rescue: bool = False,
     changed_slugs: set[str] | None = None,
 ) -> LivenessResult:
-    """Refresh verification and apply proven closure/reopen in committed batches."""
-    if limit < 1:
-        raise ValueError("limit must be at least 1")
-    if max_seconds < 1:
-        raise ValueError("max_seconds must be at least 1")
-    if concurrency < 1:
-        raise ValueError("concurrency must be at least 1")
-    if batch_size < 1:
-        raise ValueError("batch_size must be at least 1")
+    """Refresh verification and apply proven closure/reopen in committed batches.
+
+    Outline: select candidates, group same-board Workday rows into one list
+    sweep (_workday_sweeps), then check them in concurrent batches
+    (_checked_batches calling _observe). For each batch, _apply_checks writes
+    the evidence when `apply` is set and _count_batch tallies it. Afterwards
+    _account_unfinished records what the time budget or a rate limit left
+    unchecked, and _finish_result fills in ages and the time breakdown.
+    """
+    _require_at_least_one(
+        limit=limit, max_seconds=max_seconds, concurrency=concurrency, batch_size=batch_size
+    )
 
     detected_at = now or datetime.now(timezone.utc)
     started = monotonic()
@@ -857,36 +861,13 @@ def check_listing_liveness(
     limits = RequestLimits(deadline, timing)
     workday_checker = WorkdayLivenessChecker(deadline, limits)
     forbidden_hosts = ForbiddenHosts()
-    boards: dict[str, list[LivenessCandidate]] = defaultdict(list)
-    if freshness_mode and not rescue and checker is None:
-        for candidate in candidates:
-            if candidate.source == "workday" and (endpoints := cxs_endpoints(candidate.apply_url)):
-                boards[endpoints[0]].append(candidate)
-    sweeps = {rows[0].id: (endpoint, rows) for endpoint, rows in boards.items() if len(rows) > 1}
-    followers = {candidate.id for _, rows in sweeps.values() for candidate in rows[1:]}
+    sweeps, followers = _workday_sweeps(
+        candidates, enabled=freshness_mode and not rescue and checker is None
+    )
     sweep_counts: dict[int, Counter[str]] = {}
     deferred: list[LivenessCandidate] = []
     processed: set[int] = set()
     checked_ids: set[int] = set()
-
-    def record_rate_limit(candidate: LivenessCandidate) -> None:
-        deferred.append(candidate)
-        result.deferred_rate_limited += 1
-        result.by_source[_source_name(candidate)].deferred_rate_limited += 1
-
-    def record_tenant(
-        candidate: LivenessCandidate, status: CheckStatus, reason: str | None
-    ) -> None:
-        tenant = _workday_tenant(candidate)
-        if tenant is None:
-            return
-        verdict = {"alive": "verified", "closed": "absent"}.get(status, "unknown")
-        outcome = {
-            RATE_LIMIT_DEFERRED: "rate_limited",
-            "list_absent": "absent",
-            "list_unmatched": "unmatched",
-        }.get(reason, verdict)
-        result.workday_tenants[tenant][outcome] += 1
 
     slugs = (
         dict(
@@ -912,50 +893,18 @@ def check_listing_liveness(
         else nullcontext()
     )
     with client_context as client:
-
-        def observe(candidate: LivenessCandidate) -> list[Check]:
-            if checker is not None:
-                # Injected statuses alone carry no positive HTTP evidence.
-                status = checker(candidate.apply_url)
-                return [
-                    (candidate, status if status in {"alive", "closed"} else "inconclusive", None)
-                ]
-            cluster = _workday_cluster(candidate.apply_url)
-            sweep = sweeps.get(candidate.id)
-            if limits.deferred(_host_key(candidate.apply_url)):
-                return [
-                    _skip(row, RATE_LIMIT_DEFERRED) for row in (sweep[1] if sweep else [candidate])
-                ]
-            if cluster is not None and workday_checker.forbidden.blocked(cluster):
-                return [_skip(row, "skipped_403") for row in (sweep[1] if sweep else [candidate])]
-            if sweep is not None:
-                checks, counts = workday_checker.sweep(client, *sweep)
-                sweep_counts[candidate.id] = counts
-                return checks
-            if rescue:
-                # Rescue is serial in the worker, at most one posting per second.
-                with timing.measure(_source_name(candidate), cluster, "sleep"):
-                    sleep(RESCUE_DELAY_SECONDS)
-            board = (
-                (candidate.ats_type, candidate.ats_board_id)
-                if candidate.ats_type and candidate.ats_board_id
-                else None
-            )
-            observation = fetch_destination_observation(
-                candidate.apply_url,
-                client,
-                workday_checker=workday_checker,
-                allowed_board=board,
-                expected_title=candidate.title,
-                forbidden_hosts=forbidden_hosts,
-                limits=limits,
-                source=_source_name(candidate),
-            )
-            reason = observation.get("failure_reason")
-            if reason in {"skipped_403", RATE_LIMIT_DEFERRED}:
-                return [_skip(candidate, reason)]
-            return [(candidate, observation_liveness(observation), observation)]
-
+        observe = partial(
+            _observe,
+            client=client,
+            checker=checker,
+            sweeps=sweeps,
+            sweep_counts=sweep_counts,
+            limits=limits,
+            workday_checker=workday_checker,
+            forbidden_hosts=forbidden_hosts,
+            timing=timing,
+            rescue=rescue,
+        )
         for batch in _checked_batches(
             [candidate for candidate in candidates if candidate.id not in followers],
             checker=observe,
@@ -974,30 +923,8 @@ def check_listing_liveness(
             gone_ids = [candidate.id for candidate, status in checks if status == "closed"]
             rejected_closures: dict[int, str] = {}
             if apply and checks:
-                closed_ids: set[int] = set()
-                reopened_ids: set[int] = set()
-                stamp_checked(session, [candidate.id for candidate, _ in checks], detected_at)
-                store_observations(session, checks, observations, detected_at)
-                reopen_verified(
-                    session,
-                    checks,
-                    observations,
-                    detected_at,
-                    rescue=rescue,
-                    confirmed_ids=reopened_ids,
-                )
-                expected_urls = {c.id: c.apply_url for c, status in checks if status == "closed"}
-                mark_closed(
-                    session,
-                    opportunity_ids=gone_ids,
-                    detected_at=detected_at,
-                    expected_urls=expected_urls,
-                    confirmed_ids=closed_ids,
-                )
-                rejected_closures = closure_rejection_reasons(
-                    session,
-                    {key: url for key, url in expected_urls.items() if key not in closed_ids},
-                    detected_at,
+                closed_ids, reopened_ids, rejected_closures = _apply_checks(
+                    session, checks, observations, gone_ids, detected_at, rescue=rescue
                 )
                 if commit_each_batch:
                     session.commit()
@@ -1013,51 +940,270 @@ def check_listing_liveness(
 
             result.gone += len(gone_ids)
             checked_ids.update(candidate.id for candidate, _ in checks)
-            for candidate, status, observation in batch:
-                processed.add(candidate.id)
-                reason = observation.get("failure_reason") if observation else None
-                record_tenant(candidate, status, reason)
-                if reason == RATE_LIMIT_DEFERRED:
-                    record_rate_limit(candidate)
-                    continue
-                counts = result.by_source[_source_name(candidate)]
-                for total in (result, counts):
-                    if status == "skipped":
-                        total.skipped += 1
-                        total.reasons[observation["failure_reason"]] += 1
-                        continue
-                    total.scanned += 1
-                    total.reopened += candidate.id in reopened_ids
-                    if status == "alive":
-                        total.alive += 1
-                    elif status == "closed":
-                        if candidate.id in closed_ids:
-                            total.closed += 1
-                        else:
-                            total.not_applied += 1
-                            total.not_applied_reasons[rejected_closures[candidate.id]] += 1
-                    else:
-                        total.inconclusive += 1
-                        total.reasons[_inconclusive_reason(observation)] += 1
+            _count_batch(
+                result,
+                batch,
+                processed=processed,
+                deferred=deferred,
+                closed_ids=closed_ids,
+                reopened_ids=reopened_ids,
+                rejected_closures=rejected_closures,
+            )
 
-    cutoff = min(monotonic(), deadline)
-    for candidate in candidates:
-        if candidate.id not in processed:
-            limited = limits.deferred(_host_key(candidate.apply_url), at=cutoff)
-            if limited:
-                record_rate_limit(candidate)
-            else:
-                result.timed_out = True
-            record_tenant(candidate, "skipped", RATE_LIMIT_DEFERRED if limited else None)
-        if candidate.id not in checked_ids and candidate.due_at is not None:
-            due_at = oldest_unselected.get(candidate.source, candidate.due_at)
-            oldest_unselected[candidate.source] = min(due_at, candidate.due_at)
-        result.by_source.setdefault(_source_name(candidate), LivenessSourceCounts())
+    _account_unfinished(
+        result,
+        candidates,
+        processed=processed,
+        checked_ids=checked_ids,
+        deferred=deferred,
+        oldest_unselected=oldest_unselected,
+        limits=limits,
+        deadline=deadline,
+    )
     if apply and deferred:
         remember_rate_limit(session, deferred, detected_at)
         if commit_each_batch:
             session.commit()
 
+    return _finish_result(
+        result,
+        candidates,
+        oldest_unselected=oldest_unselected,
+        sweep_counts=sweep_counts,
+        detected_at=detected_at,
+        started=started,
+        max_seconds=max_seconds,
+        timing=timing,
+    )
+
+
+def _require_at_least_one(**values: int) -> None:
+    for name, value in values.items():
+        if value < 1:
+            raise ValueError(f"{name} must be at least 1")
+
+
+def _workday_sweeps(
+    candidates: list[LivenessCandidate], *, enabled: bool
+) -> tuple[dict[int, tuple[str, list[LivenessCandidate]]], set[int]]:
+    """Group Workday candidates that share a board into one list sweep each.
+
+    Returns the sweeps keyed by the first candidate's id (the one scheduled)
+    and the ids of the other candidates on those boards, which the sweep
+    covers and the scheduler skips.
+    """
+    boards: dict[str, list[LivenessCandidate]] = defaultdict(list)
+    if enabled:
+        for candidate in candidates:
+            if candidate.source == "workday" and (endpoints := cxs_endpoints(candidate.apply_url)):
+                boards[endpoints[0]].append(candidate)
+    sweeps = {rows[0].id: (endpoint, rows) for endpoint, rows in boards.items() if len(rows) > 1}
+    followers = {candidate.id for _, rows in sweeps.values() for candidate in rows[1:]}
+    return sweeps, followers
+
+
+def _observe(
+    candidate: LivenessCandidate,
+    *,
+    client: httpx.Client | None,
+    checker: Callable[[str], LivenessStatus] | None,
+    sweeps: dict[int, tuple[str, list[LivenessCandidate]]],
+    sweep_counts: dict[int, Counter[str]],
+    limits: RequestLimits,
+    workday_checker: WorkdayLivenessChecker,
+    forbidden_hosts: ForbiddenHosts,
+    timing: LivenessTime,
+    rescue: bool,
+) -> list[Check]:
+    """Check one scheduled candidate (or its whole Workday sweep); runs in a worker thread."""
+    if checker is not None:
+        # Injected statuses alone carry no positive HTTP evidence.
+        status = checker(candidate.apply_url)
+        return [(candidate, status if status in {"alive", "closed"} else "inconclusive", None)]
+    cluster = _workday_cluster(candidate.apply_url)
+    sweep = sweeps.get(candidate.id)
+    if limits.deferred(_host_key(candidate.apply_url)):
+        return [_skip(row, RATE_LIMIT_DEFERRED) for row in (sweep[1] if sweep else [candidate])]
+    if cluster is not None and workday_checker.forbidden.blocked(cluster):
+        return [_skip(row, "skipped_403") for row in (sweep[1] if sweep else [candidate])]
+    if sweep is not None:
+        checks, counts = workday_checker.sweep(client, *sweep)
+        sweep_counts[candidate.id] = counts
+        return checks
+    if rescue:
+        # Rescue is serial in the worker, at most one posting per second.
+        with timing.measure(_source_name(candidate), cluster, "sleep"):
+            sleep(RESCUE_DELAY_SECONDS)
+    board = (
+        (candidate.ats_type, candidate.ats_board_id)
+        if candidate.ats_type and candidate.ats_board_id
+        else None
+    )
+    observation = fetch_destination_observation(
+        candidate.apply_url,
+        client,
+        workday_checker=workday_checker,
+        allowed_board=board,
+        expected_title=candidate.title,
+        forbidden_hosts=forbidden_hosts,
+        limits=limits,
+        source=_source_name(candidate),
+    )
+    reason = observation.get("failure_reason")
+    if reason in {"skipped_403", RATE_LIMIT_DEFERRED}:
+        return [_skip(candidate, reason)]
+    return [(candidate, observation_liveness(observation), observation)]
+
+
+def _apply_checks(
+    session: Session,
+    checks: list[tuple[LivenessCandidate, CheckStatus]],
+    observations: dict[int, dict],
+    gone_ids: list[int],
+    detected_at: datetime,
+    *,
+    rescue: bool,
+) -> tuple[set[int], set[int], dict[int, str]]:
+    """Write one batch: stamp the check, store observations, reopen, close.
+
+    Returns the ids the database actually closed and reopened, and the reason
+    for each closure it refused. The caller commits.
+    """
+    closed_ids: set[int] = set()
+    reopened_ids: set[int] = set()
+    stamp_checked(session, [candidate.id for candidate, _ in checks], detected_at)
+    store_observations(session, checks, observations, detected_at)
+    reopen_verified(
+        session,
+        checks,
+        observations,
+        detected_at,
+        rescue=rescue,
+        confirmed_ids=reopened_ids,
+    )
+    expected_urls = {c.id: c.apply_url for c, status in checks if status == "closed"}
+    mark_closed(
+        session,
+        opportunity_ids=gone_ids,
+        detected_at=detected_at,
+        expected_urls=expected_urls,
+        confirmed_ids=closed_ids,
+    )
+    rejected_closures = closure_rejection_reasons(
+        session,
+        {key: url for key, url in expected_urls.items() if key not in closed_ids},
+        detected_at,
+    )
+    return closed_ids, reopened_ids, rejected_closures
+
+
+def _record_rate_limit(
+    result: LivenessResult, deferred: list[LivenessCandidate], candidate: LivenessCandidate
+) -> None:
+    deferred.append(candidate)
+    result.deferred_rate_limited += 1
+    result.by_source[_source_name(candidate)].deferred_rate_limited += 1
+
+
+def _record_tenant(
+    result: LivenessResult,
+    candidate: LivenessCandidate,
+    status: CheckStatus,
+    reason: str | None,
+) -> None:
+    tenant = _workday_tenant(candidate)
+    if tenant is None:
+        return
+    verdict = {"alive": "verified", "closed": "absent"}.get(status, "unknown")
+    outcome = {
+        RATE_LIMIT_DEFERRED: "rate_limited",
+        "list_absent": "absent",
+        "list_unmatched": "unmatched",
+    }.get(reason, verdict)
+    result.workday_tenants[tenant][outcome] += 1
+
+
+def _count_batch(
+    result: LivenessResult,
+    batch: list[Check],
+    *,
+    processed: set[int],
+    deferred: list[LivenessCandidate],
+    closed_ids: set[int],
+    reopened_ids: set[int],
+    rejected_closures: dict[int, str],
+) -> None:
+    """Add one batch to the run totals and to each source's totals."""
+    for candidate, status, observation in batch:
+        processed.add(candidate.id)
+        reason = observation.get("failure_reason") if observation else None
+        _record_tenant(result, candidate, status, reason)
+        if reason == RATE_LIMIT_DEFERRED:
+            _record_rate_limit(result, deferred, candidate)
+            continue
+        counts = result.by_source[_source_name(candidate)]
+        for total in (result, counts):
+            if status == "skipped":
+                total.skipped += 1
+                total.reasons[observation["failure_reason"]] += 1
+                continue
+            total.scanned += 1
+            total.reopened += candidate.id in reopened_ids
+            if status == "alive":
+                total.alive += 1
+            elif status == "closed":
+                if candidate.id in closed_ids:
+                    total.closed += 1
+                else:
+                    total.not_applied += 1
+                    total.not_applied_reasons[rejected_closures[candidate.id]] += 1
+            else:
+                total.inconclusive += 1
+                total.reasons[_inconclusive_reason(observation)] += 1
+
+
+def _account_unfinished(
+    result: LivenessResult,
+    candidates: list[LivenessCandidate],
+    *,
+    processed: set[int],
+    checked_ids: set[int],
+    deferred: list[LivenessCandidate],
+    oldest_unselected: dict[str | None, datetime],
+    limits: RequestLimits,
+    deadline: float,
+) -> None:
+    """Record candidates the run never reached: rate-limited, or out of time.
+
+    Unchecked candidates also count toward each source's oldest due listing.
+    """
+    cutoff = min(monotonic(), deadline)
+    for candidate in candidates:
+        if candidate.id not in processed:
+            limited = limits.deferred(_host_key(candidate.apply_url), at=cutoff)
+            if limited:
+                _record_rate_limit(result, deferred, candidate)
+            else:
+                result.timed_out = True
+            _record_tenant(result, candidate, "skipped", RATE_LIMIT_DEFERRED if limited else None)
+        if candidate.id not in checked_ids and candidate.due_at is not None:
+            due_at = oldest_unselected.get(candidate.source, candidate.due_at)
+            oldest_unselected[candidate.source] = min(due_at, candidate.due_at)
+        result.by_source.setdefault(_source_name(candidate), LivenessSourceCounts())
+
+
+def _finish_result(
+    result: LivenessResult,
+    candidates: list[LivenessCandidate],
+    *,
+    oldest_unselected: dict[str | None, datetime],
+    sweep_counts: dict[int, Counter[str]],
+    detected_at: datetime,
+    started: float,
+    max_seconds: int,
+    timing: LivenessTime,
+) -> LivenessResult:
+    """Fill in oldest-due ages, Workday list counts, timeout and time breakdowns."""
     for source, due_at in oldest_unselected.items():
         counts = result.by_source[source if source in SOURCE_CADENCE else "other"]
         age = (detected_at - due_at).total_seconds() / 3600
