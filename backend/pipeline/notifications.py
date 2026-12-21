@@ -22,7 +22,7 @@ from time import monotonic
 from sqlalchemy import case, func, or_, select, union_all
 from sqlalchemy.orm import Session, aliased, joinedload, load_only
 
-from api.filters import (
+from core.opportunity_filters import (
     exclude_closed_competitions,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,

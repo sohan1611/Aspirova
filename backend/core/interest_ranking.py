@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import ColumnElement
 
-from api.filters import listing_closed
+from core.opportunity_filters import listing_closed
 from core import models
 
 

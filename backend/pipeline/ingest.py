@@ -61,8 +61,8 @@ from core.summarise import (
 from core.textclean import fix_multiline_text, fix_text
 from pipeline.competition_signals import merge_competition_signals
 from pipeline.dedup import find_matching_opportunity
-from pipeline.location_country import derive_country
-from pipeline.normalize import normalize_title, slugify
+from core.location_country import derive_country
+from core.normalize import normalize_title, slugify
 from pipeline.role_signals import merge_role_signals
 from pipeline.skills import extract_opportunity_skills
 

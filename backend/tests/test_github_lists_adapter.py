@@ -12,7 +12,7 @@ import pytest
 from core.summarise import summarise_description
 from crawlers import github_lists as github
 from crawlers.runner import AGGREGATOR_ADAPTERS, _coverage_from_adapter
-from pipeline.normalize import NEW_GRAD_TITLE_PATTERN
+from core.normalize import NEW_GRAD_TITLE_PATTERN
 from scripts.seed_companies import _AGGREGATOR_SOURCES
 
 FIXTURE = Path(__file__).parent / "fixtures" / "github_lists_sample.json"

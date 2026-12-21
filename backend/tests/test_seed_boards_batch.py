@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from core.models import Company
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 from scripts import seed_boards_batch
 
 

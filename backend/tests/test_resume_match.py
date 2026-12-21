@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 import pipeline.resume_match as resume_match_module
 from api.auth import get_current_user
 from api.deps import get_db
-from api.filters import STALE_AFTER_DAYS
+from core.opportunity_filters import STALE_AFTER_DAYS
 from api.main import app
 from core import models
 from core.config import get_settings

@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,

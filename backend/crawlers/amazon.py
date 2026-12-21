@@ -23,7 +23,7 @@ from crawlers.common import (
     content_hash,
     extract_text,
 )
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 _BASE_URL = "https://www.amazon.jobs"
 _SEARCH_URL = f"{_BASE_URL}/en/search.json"

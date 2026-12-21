@@ -14,7 +14,7 @@ import pytest
 
 from core.adapters import RawListing
 from crawlers.greenhouse import GreenhouseAdapter, _content_hash
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "greenhouse_cloudflare_sample.json"
 

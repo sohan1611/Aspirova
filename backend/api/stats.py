@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.filters import open_opportunity_filters
+from core.opportunity_filters import open_opportunity_filters
 from api.schemas import StatsResponse
 from core import models
 

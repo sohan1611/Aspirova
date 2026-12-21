@@ -1,4 +1,13 @@
-"""Shared optional filters for opportunity query endpoints."""
+"""Which opportunities are visible, and the optional filters readers can apply.
+
+These SQLAlchemy expressions are the single definition of listing visibility
+(stale, closed, experienced-only, school-only) and of every feed and search
+filter. The API routes, the digests and alerts in pipeline/, and several
+scripts build their queries from here, so they all share one definition.
+
+Bad reader input (an unknown visa or stage value, an out-of-range grad year or
+posted_within) raises HTTPException(422), which the API returns as is.
+"""
 
 import re
 from collections.abc import Mapping
@@ -31,7 +40,7 @@ from core.pay_format import (
     PERIOD_TO_MONTH,
 )
 from core.timeutil import as_utc
-from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
+from core.normalize import NEW_GRAD_TITLE_PATTERN, _INTERNSHIP_PATTERN
 
 SOURCE_GROUPS = {
     # Official bodies publish their own notices, just as employers do via ATS.

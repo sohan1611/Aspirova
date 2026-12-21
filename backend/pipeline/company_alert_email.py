@@ -6,7 +6,7 @@ from datetime import datetime
 from html import escape
 from urllib.parse import quote
 
-from api.filters import SENIOR_TITLE_PATTERN
+from core.opportunity_filters import SENIOR_TITLE_PATTERN
 from core import models
 from core.config import get_settings
 from core.email_components import (

@@ -1,6 +1,6 @@
 import pytest
 
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 
 
 @pytest.mark.parametrize(

@@ -24,7 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from api.filters import role_rank_fallback_expression, student_rank_expression
+from core.opportunity_filters import role_rank_fallback_expression, student_rank_expression
 from core.role_level import ROLE_LEVELS, classify_role_level
 from scripts.backfill_role_rank import backfill_role_rank
 

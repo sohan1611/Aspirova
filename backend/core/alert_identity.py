@@ -18,7 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from core import models
 from core.destination import classify_destination
 from core.timeutil import as_utc
-from pipeline.normalize import normalize_company_name, normalize_title
+from core.normalize import normalize_company_name, normalize_title
 
 NEW_LISTING_EVENTS = frozenset({"digest", "instant_alert", "company_alert", "saved_search_alert"})
 

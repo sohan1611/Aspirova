@@ -956,7 +956,7 @@ def _work_modes(clause: str, source: str) -> set[str]:
 
 def _referenced_location_country(text: str) -> list[str]:
     """Only explicit authorization references may use the physical location."""
-    from pipeline.location_country import derive_country
+    from core.location_country import derive_country
 
     if _LOCATION_GEO_NAMES.get(text.strip().casefold()) in REGION_TOKENS:
         return []

@@ -15,7 +15,7 @@ import pytest
 from core.adapters import RawListing
 from crawlers.ashby import AshbyAdapter
 from crawlers.common import content_hash
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "ashby_notion_sample.json"
 

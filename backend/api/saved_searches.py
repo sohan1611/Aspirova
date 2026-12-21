@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     DEADLINE_WITHIN_DAYS,
     ROLE_TERMS,
     _clean_values,

@@ -11,7 +11,7 @@ from core.adapters import RawListing
 from crawlers import devfolio
 from crawlers.common import content_hash
 from crawlers.devfolio import DevfolioAdapter
-from pipeline.location_country import derive_country
+from core.location_country import derive_country
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "devfolio_sample.json"
 

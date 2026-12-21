@@ -28,7 +28,7 @@ import httpx
 
 from core.config import Settings, get_settings
 from core.domains import brand_label, clean_domain, http_url
-from core.logo_store import (
+from pipeline.logo_store import (
     NormalizedLogo,
     best_logo,
     logo_storage_configured,
@@ -52,7 +52,7 @@ from pipeline.company_logos import (
     wikidata_candidates,
     wikimedia_logo_url,
 )
-from pipeline.normalize import company_key
+from core.normalize import company_key
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -423,7 +423,7 @@ def guard_outcome(guard: GenericGuard, result: Outcome, name: str) -> None:
 
 
 def active_filters() -> "tuple[ColumnElement[bool], ...]":
-    from api.filters import (
+    from core.opportunity_filters import (
         exclude_experienced_only_opportunities,
         exclude_school_only_opportunities,
         exclude_stale_opportunities,
@@ -491,7 +491,7 @@ def select_companies(
 
     from core.external_companies import EXTERNAL_COMPANIES
     from core.models import Company, Programme
-    from pipeline.normalize import normalize_company_name
+    from core.normalize import normalize_company_name
 
     counts = active_counts()
     count = func.coalesce(counts.c.active_count, 0)

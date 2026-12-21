@@ -7,7 +7,7 @@ from sqlalchemy import SmallInteger, Text, cast, column, event, select, values
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from api.filters import student_rank_expression
+from core.opportunity_filters import student_rank_expression
 from core.role_level import ROLE_LEVELS, classify_role_level, role_level_expression
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "role_levels.json").read_text("utf-8"))

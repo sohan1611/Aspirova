@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from api import middleware
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     location_scope_filters,
     regions_for_country,
     saved_search_base_filters,

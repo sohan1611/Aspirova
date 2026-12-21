@@ -72,7 +72,7 @@ from pipeline.retirement import (
 )
 from pipeline.revalidate import PROGRAMME_PATHS, notify_changed
 from core.freshness import age_stale_expression, verification_stale_expression
-from scripts.match_prestige import match_prestige
+from pipeline.company_ranks import match_prestige
 
 # adapter_key (sources.adapter_key, companies.ats_type - same string, Doc
 # 04 sec 11) -> adapter class, for the per-company ATS sources. Adding a

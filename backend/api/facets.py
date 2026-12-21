@@ -5,7 +5,7 @@ from sqlalchemy import and_, case, func, not_, select, text, true
 from sqlalchemy.orm import Session, aliased
 
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     COMP_TYPE_LABELS,
     COMPETITION_MODE_LABELS,
     DEADLINE_WITHIN_DAYS,

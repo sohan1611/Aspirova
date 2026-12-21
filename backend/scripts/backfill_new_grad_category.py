@@ -19,7 +19,7 @@ from crawlers.arbeitnow import _text_list as arbeitnow_job_types
 from crawlers.himalayas import _job_seniority as himalayas_seniority
 from crawlers.common import as_text as jobicy_level_text
 from crawlers.student_relevance import classify_student_role
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 from pipeline.revalidate import notify_changed
 
 BATCH_SIZE = 500

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api import middleware
 from api.deps import get_db
-from api.filters import competition_mode_expression, normalize_competition_mode
+from core.opportunity_filters import competition_mode_expression, normalize_competition_mode
 from api.main import app
 from core import models
 from pipeline.competition_signals import merge_competition_signals

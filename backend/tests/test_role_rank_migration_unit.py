@@ -9,7 +9,7 @@ from sqlalchemy import Text, column
 from sqlalchemy.dialects.postgresql import JSONB, dialect
 from sqlalchemy.exc import OperationalError
 
-from api.filters import role_rank_fallback_expression, student_rank_expression
+from core.opportunity_filters import role_rank_fallback_expression, student_rank_expression
 from core import models
 
 

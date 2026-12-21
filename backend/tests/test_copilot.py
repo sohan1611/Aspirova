@@ -12,7 +12,7 @@ import pipeline.copilot as copilot_pipeline
 from api import copilot as copilot_api
 from api.auth import get_current_user
 from api.deps import get_db
-from api.filters import STALE_AFTER_DAYS
+from core.opportunity_filters import STALE_AFTER_DAYS
 from api.main import app
 from core import models
 from core.ai_client import GenerationResult

@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-import api.filters as filters_module
+import core.opportunity_filters as filters_module
 import pipeline.notifications as notifications_module
 from core import models
 from core.alert_identity import announcement_meta

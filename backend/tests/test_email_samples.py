@@ -8,7 +8,7 @@ from sqlalchemy.engine import Engine
 
 from api.deps import get_db
 from api.main import app
-from core.email_samples import render_sample
+from pipeline.email_samples import render_sample
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.filters import exclude_closed_now, exclude_stale_opportunities
+from core.opportunity_filters import exclude_closed_now, exclude_stale_opportunities
 from api.schemas import SitemapCompany, SitemapOpportunity
 from core import models
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from api.auth import get_current_user
 from api.bookmarks import list_bookmarks
 from api.deps import get_db
-from api.filters import followed_company_match, open_opportunity_filters
+from core.opportunity_filters import followed_company_match, open_opportunity_filters
 from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import OpportunityListItem, SavedOpportunityItem
 from core import models

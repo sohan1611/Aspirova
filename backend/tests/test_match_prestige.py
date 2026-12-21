@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from core import models
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 from scripts.match_prestige import PRESTIGE_PATH, match_prestige
 
 

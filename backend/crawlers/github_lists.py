@@ -17,8 +17,8 @@ from core.adapters import NormalizedListing, RawListing
 from core.posting_dates import posting_date_fields
 from core.domains import clean_domain
 from crawlers.common import USER_AGENT, build_http_timeout, content_hash, request_with_retries
-from pipeline.location_country import derive_country
-from pipeline.normalize import NEW_GRAD_TITLE_PATTERN, normalize_company_name, normalize_title
+from core.location_country import derive_country
+from core.normalize import NEW_GRAD_TITLE_PATTERN, normalize_company_name, normalize_title
 
 logger = logging.getLogger(__name__)
 ATTRIBUTION = "GitHub internship lists (SimplifyJobs)"

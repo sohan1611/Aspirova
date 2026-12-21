@@ -14,7 +14,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from core.domains import brand_label, clean_domain, http_url, same_site
-from pipeline.normalize import company_key
+from core.normalize import company_key
 
 MAX_BODY_BYTES = 1_048_576
 MAX_ATS_BODY_BYTES = 5 * MAX_BODY_BYTES

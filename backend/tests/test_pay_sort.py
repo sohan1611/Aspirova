@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api import feed, middleware
 from api.deps import get_db
-from api.filters import pay_rank_expression
+from core.opportunity_filters import pay_rank_expression
 from api.main import app
 from core import models
 from core.pay_format import (

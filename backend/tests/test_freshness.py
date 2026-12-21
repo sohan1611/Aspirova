@@ -113,7 +113,7 @@ def test_recent_unknown_is_not_verification_and_sql_uses_the_same_evidence():
 
 
 def test_old_posting_stays_stale_after_positive_verification():
-    from api.filters import is_stale_opportunity
+    from core.opportunity_filters import is_stale_opportunity
 
     row = listing(
         age=1000, posted_at=NOW - timedelta(days=400), first_seen_at=NOW - timedelta(days=400)
@@ -466,7 +466,7 @@ def test_slo_cli_enforces_read_only_before_measurement(monkeypatch, capsys):
 
 def test_sql_freshness_matches_python_and_read_only_measurement(db_session):
     from scripts.freshness_slo import measure
-    from api.filters import exclude_stale_opportunities
+    from core.opportunity_filters import exclude_stale_opportunities
 
     baseline = measure(db_session)
     row = listing(
@@ -563,7 +563,7 @@ def test_deploy_preview_counts_only_new_verification_exclusions(db_session, caps
 
 def test_landing_staleness_is_a_row_predicate():
     from sqlalchemy import func
-    from api.filters import exclude_stale_opportunities
+    from core.opportunity_filters import exclude_stale_opportunities
 
     sql = str(
         select(func.count())

@@ -3,7 +3,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from api.filters import exclude_stale_opportunities
+from core.opportunity_filters import exclude_stale_opportunities
 from core import ai_client, models
 from core.config import get_settings
 

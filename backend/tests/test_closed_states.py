@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from api import facets, for_you, middleware, opportunity, sitemap, trending
 from api.auth import get_current_user
 from api.deps import get_db
-from api.filters import exclude_stale_opportunities, saved_search_base_filters
+from core.opportunity_filters import exclude_stale_opportunities, saved_search_base_filters
 from api.main import app
 from core import models
 from pipeline import liveness

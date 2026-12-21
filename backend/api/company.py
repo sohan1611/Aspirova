@@ -5,7 +5,7 @@ from sqlalchemy import desc, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
@@ -22,7 +22,7 @@ from api.schemas import (
 from core import models
 from core.entity_search import COMPANY_MATCH_ORDER, CompanyMatch, match_company, normalize
 from core.external_companies import EXTERNAL_COMPANIES
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 
 router = APIRouter()
 

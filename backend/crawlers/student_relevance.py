@@ -9,8 +9,8 @@ means.
 import re
 from typing import Any
 
-from api.filters import SENIOR_TITLE_PATTERN
-from pipeline.normalize import classify_category
+from core.opportunity_filters import SENIOR_TITLE_PATTERN
+from core.normalize import classify_category
 
 _SENIOR_SIGNAL_RE = re.compile(SENIOR_TITLE_PATTERN, re.IGNORECASE)
 # "campus" is deliberately NOT a bare signal: it admitted "Campus Recruiter -

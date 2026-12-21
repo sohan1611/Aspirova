@@ -11,7 +11,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageOps
 
 from core.config import Settings
-from core.logo_store import (
+from pipeline.logo_store import (
     best_logo,
     logo_storage_configured,
     s3_client,
@@ -391,7 +391,7 @@ def test_svg_external_resources_are_refused_before_rendering(resource, monkeypat
         calls.append(kwargs)
         raise AssertionError("unsafe SVG must never reach resvg")
 
-    monkeypatch.setattr("core.logo_store.resvg_py.svg_to_bytes", forbidden)
+    monkeypatch.setattr("pipeline.logo_store.resvg_py.svg_to_bytes", forbidden)
     content = (
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">'
         + resource
@@ -493,7 +493,7 @@ def test_s3_client_uses_logo_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append((service, kwargs))
         return stub
 
-    monkeypatch.setattr("core.logo_store.boto3.client", client)
+    monkeypatch.setattr("pipeline.logo_store.boto3.client", client)
     settings = configured_settings()
     assert s3_client(settings) is stub
     assert calls == [

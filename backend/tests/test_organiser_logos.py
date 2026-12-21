@@ -18,7 +18,7 @@ from api.deps import get_db
 from core import models
 from pipeline import organiser_companies
 from pipeline.company_logos import FetchResult
-from pipeline.normalize import normalize_company_name
+from core.normalize import normalize_company_name
 from scripts import logo_worker as worker
 
 

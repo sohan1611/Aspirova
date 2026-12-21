@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import pipeline.weekly_report as weekly_report_module
-from api.filters import STALE_AFTER_DAYS
+from core.opportunity_filters import STALE_AFTER_DAYS
 from core import models
 from core.ai_client import GenerationResult
 from core.config import get_settings

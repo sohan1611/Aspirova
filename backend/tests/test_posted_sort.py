@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from api import for_you, middleware
 from api.deps import get_db
 from api.facets import _deadline_within_facets
-from api.filters import exclude_stale_opportunities, listing_closed
+from core.opportunity_filters import exclude_stale_opportunities, listing_closed
 from api.main import app
 from api.search import TRIGRAM_FALLBACK_THRESHOLD, _search_ordering
 from core import models

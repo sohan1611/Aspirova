@@ -17,7 +17,7 @@ import httpx
 from core.adapters import NormalizedListing, RawListing
 from core.posting_dates import posting_date_fields
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings, content_hash
-from pipeline.normalize import classify_category
+from core.normalize import classify_category
 
 
 class AshbyAdapter:
