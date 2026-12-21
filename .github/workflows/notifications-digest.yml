@@ -28,7 +28,7 @@ name: Daily Digest
 # rather than spare capacity.
 #
 # Multiple entries are safe because every recipient is gated on
-# _already_sent_today() against the UTC calendar day. Later firings can resume
+# already_sent_today() against the UTC calendar day. Later firings can resume
 # an incomplete run without sending a second digest to readers already served.
 on:
   schedule:

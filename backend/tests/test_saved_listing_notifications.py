@@ -18,7 +18,7 @@ from core.adapters import NormalizedListing, RawListing
 from core.config import get_settings
 from core.listing_safety import safety_flag
 from crawlers.runner import _reopen_seen_inventory_listings, _reopen_seen_rolling_listings
-from pipeline import closing_soon_alerts, liveness, notifications, revalidate
+from pipeline import closing_soon_alerts, company_alerts, liveness, notifications, revalidate
 from pipeline.ingest import _make_opportunity_slug, ingest_one, load_board_state
 from pipeline.reopen import reopen_estimate
 from pipeline.retirement import reopen_government_extension
@@ -72,6 +72,7 @@ def mail(monkeypatch):
         return True
 
     monkeypatch.setattr(notifications, "send_email", deliver)
+    monkeypatch.setattr(company_alerts, "send_email", deliver)
     monkeypatch.setattr(closing_soon_alerts, "send_email", deliver)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"saved-safety-test-key")
     return calls
@@ -782,7 +783,7 @@ def test_withdrawn_excluded_from_public_surfaces(db_session, company, now, clien
     db_session.flush()
     followed = notifications._dream_company_opportunities(db_session, user.id, since, now)
     assert unsafe.id not in {row.id for row in followed}
-    notifications.send_company_alerts(db_session, now=now)
+    company_alerts.send_company_alerts(db_session, now=now)
     email = next(call for call in mail if call["to"] == user.email)
     assert unsafe.slug not in email["html"] + email["text"]
     assert active.slug in email["html"] + email["text"]

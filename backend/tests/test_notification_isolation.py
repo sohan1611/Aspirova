@@ -53,7 +53,7 @@ def test_daily_digest_isolates_per_user_render_failure(
     monkeypatch.setattr(db_session, "scalars", only_override_readers)
     monkeypatch.setattr(
         notifications_module,
-        "_already_sent_today",
+        "already_sent_today",
         lambda *_args, **_kwargs: False,
     )
 

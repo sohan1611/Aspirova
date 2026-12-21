@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event, select
 
 import pipeline.closing_soon_alerts as closing_soon_alerts
+import pipeline.company_alerts as company_alerts
 import pipeline.notifications as notifications
 import pipeline.saved_search_alerts as searches
 from core import email_outbox, models
@@ -36,6 +37,7 @@ def deliveries(monkeypatch):
         return True
 
     monkeypatch.setattr(notifications, "send_email", deliver)
+    monkeypatch.setattr(company_alerts, "send_email", deliver)
     monkeypatch.setattr(closing_soon_alerts, "send_email", deliver)
     monkeypatch.setattr(searches, "send_email", deliver)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"alert-identity-test-signing-key")
@@ -121,8 +123,8 @@ def ledger(db, user):
 
 def run_senders(db, now, order):
     senders = {
-        "company": notifications.send_company_alerts,
-        "instant": notifications.send_instant_alerts,
+        "company": company_alerts.send_company_alerts,
+        "instant": company_alerts.send_instant_alerts,
         "search": searches.send_saved_search_alerts,
         "digest": notifications.send_daily_digests,
     }
@@ -224,7 +226,7 @@ def test_distinct_title_company_and_country_still_announced(db_session, free_pla
         duplicate_crawl(db_session, second),
         duplicate_crawl(db_session, first, country="US"),
     ]
-    notifications.send_company_alerts(db_session, now=NOW)
+    company_alerts.send_company_alerts(db_session, now=NOW)
     rows = ledger(db_session, user)
     assert {row.opportunity_id for row in rows} == {pair[1].id for pair in pairs}
     assert len([email for email in deliveries if email["to"] == user.email]) == 1

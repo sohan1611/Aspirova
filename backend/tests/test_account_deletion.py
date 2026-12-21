@@ -22,6 +22,7 @@ import api.auth as auth
 import api.payments as payments
 import core.account_deletion as deletion
 import pipeline.closing_soon_alerts as closing_soon_alerts
+import pipeline.company_alerts as company_alerts
 import pipeline.notifications as notifications
 import pipeline.saved_search_alerts as searches
 import pipeline.weekly_report as weekly
@@ -58,6 +59,7 @@ def outbound(monkeypatch):
     mail = MagicMock(return_value=True)
     monkeypatch.setattr(account, "send_email", mail)
     monkeypatch.setattr(notifications, "send_email", mail)
+    monkeypatch.setattr(company_alerts, "send_email", mail)
     monkeypatch.setattr(closing_soon_alerts, "send_email", mail)
     monkeypatch.setattr(searches, "send_email", mail)
     monkeypatch.setattr(weekly, "send_email", mail)
@@ -600,13 +602,15 @@ def test_each_sender_excludes_tombstones_at_query_level(
     monkeypatch.setattr(notifications, "can", no_recipient)
     monkeypatch.setattr(notifications, "collect_programme_watch_changes", no_recipient)
     monkeypatch.setattr(notifications, "wants", no_recipient)
+    monkeypatch.setattr(company_alerts, "can", no_recipient)
+    monkeypatch.setattr(company_alerts, "wants", no_recipient)
     monkeypatch.setattr(closing_soon_alerts, "wants", no_recipient)
     monkeypatch.setattr(weekly, "can", no_recipient)
     monkeypatch.setattr(searches, "saved_search_base_filters", no_recipient)
     senders = {
         "daily": notifications.send_daily_digests,
-        "company": notifications.send_company_alerts,
-        "instant": notifications.send_instant_alerts,
+        "company": company_alerts.send_company_alerts,
+        "instant": company_alerts.send_instant_alerts,
         "closing": closing_soon_alerts.send_closing_soon_alerts,
         "saved": searches.send_saved_search_alerts,
         "weekly": weekly.send_weekly_reports,
