@@ -279,12 +279,12 @@ def test_every_scanned_verdict_is_counted_per_source(monkeypatch):
     verdicts = dict(
         zip((row.apply_url for row in candidates), ("alive", "closed", "closed", "inconclusive"))
     )
-    monkeypatch.setattr(liveness, "_select_candidates", lambda *a, **k: candidates)
-    monkeypatch.setattr(liveness, "_stamp_checked", lambda *a: None)
-    monkeypatch.setattr(liveness, "_store_observations", lambda *a: None)
-    monkeypatch.setattr(liveness, "_reopen_verified", lambda *a, **k: None)
-    monkeypatch.setattr(liveness, "_mark_closed", lambda *a, **k: k["confirmed_ids"].add(1))
-    monkeypatch.setattr(liveness, "_closure_rejection_reasons", lambda *a: {2: "url_changed"})
+    monkeypatch.setattr(liveness, "select_candidates", lambda *a, **k: candidates)
+    monkeypatch.setattr(liveness, "stamp_checked", lambda *a: None)
+    monkeypatch.setattr(liveness, "store_observations", lambda *a: None)
+    monkeypatch.setattr(liveness, "reopen_verified", lambda *a, **k: None)
+    monkeypatch.setattr(liveness, "mark_closed", lambda *a, **k: k["confirmed_ids"].add(1))
+    monkeypatch.setattr(liveness, "closure_rejection_reasons", lambda *a: {2: "url_changed"})
     result = liveness.check_listing_liveness(
         None, apply=True, checker=verdicts.__getitem__, commit_each_batch=False
     )
@@ -378,7 +378,7 @@ def test_source_totals_and_all_reason_buckets_in_cli(
             )
             for row in rows
         ]
-        monkeypatch.setattr(liveness, "_select_freshness_candidates", lambda *a, **k: candidates)
+        monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *a, **k: candidates)
         # Bind the CLI to the fixture transaction so it can see the uncommitted rows.
         connection = setup.connection()
         monkeypatch.setattr(cli, "Session", lambda _: Session(connection))

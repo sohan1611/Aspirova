@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from pipeline.liveness import check_listing_liveness, classify_liveness_status_code
-from pipeline.liveness import _select_candidates, fetch_url_liveness_status
+from pipeline.liveness import select_candidates, fetch_url_liveness_status
 
 
 @pytest.fixture(autouse=True)
@@ -310,7 +310,7 @@ def test_liveness_rotates_every_outcome_without_clobbering_meta(db_session):
             "keep": {"nested": True},
             "liveness_checked_at": now.isoformat(),
         }
-    selected = {row.id for row in _select_candidates(db_session, limit=100)}
+    selected = {row.id for row in select_candidates(db_session, limit=100)}
     assert not selected.intersection(row.id for row in rows)
 
 
@@ -327,7 +327,7 @@ def test_liveness_orders_never_checked_then_old_checks_and_skips_rolling(db_sess
     rows[2].meta = {"liveness_checked_at": (now - timedelta(days=2)).isoformat()}
     rows[3].primary_source = "remoteok"
     db_session.flush()
-    assert [row.id for row in _select_candidates(db_session, limit=100)] == [rows[0].id, rows[1].id]
+    assert [row.id for row in select_candidates(db_session, limit=100)] == [rows[0].id, rows[1].id]
 
 
 def test_liveness_stamps_json_null_meta(db_session):
@@ -368,10 +368,10 @@ def test_liveness_holds_no_transaction_across_slow_checks(engine, monkeypatch) -
         setup.commit()
         ids = {row.id for row in rows}
 
-    original = liveness._select_candidates
+    original = liveness.select_candidates
     monkeypatch.setattr(
         liveness,
-        "_select_candidates",
+        "select_candidates",
         lambda session, *, limit: [c for c in original(session, limit=100_000) if c.id in ids],
     )
 
