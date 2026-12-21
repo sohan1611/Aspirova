@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import event, select
 
+import pipeline.closing_soon_alerts as closing_soon_alerts
 import pipeline.notifications as notifications
 import pipeline.saved_search_alerts as searches
 from core import email_outbox, models
@@ -35,6 +36,7 @@ def deliveries(monkeypatch):
         return True
 
     monkeypatch.setattr(notifications, "send_email", deliver)
+    monkeypatch.setattr(closing_soon_alerts, "send_email", deliver)
     monkeypatch.setattr(searches, "send_email", deliver)
     monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"alert-identity-test-signing-key")
     monkeypatch.setattr(notifications, "hackathon_digest_opportunities", lambda *args: [])
@@ -181,13 +183,13 @@ def test_closing_soon_duplicate_rows_and_changed_deadline(db_session, deliveries
     for row in (board, direct):
         db_session.add(models.Bookmark(user_id=user.id, opportunity_id=row.id, status="saved"))
     db_session.flush()
-    notifications.send_closing_soon_alerts(db_session, now=NOW)
-    notifications.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=1))
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=1))
     for row in (board, direct):
         row.deadline += timedelta(days=1)
     db_session.flush()
-    notifications.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=2))
-    notifications.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=3))
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=2))
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW + timedelta(hours=3))
     emails = [email for email in deliveries if email["to"] == user.email]
     assert len(emails) == 2
     assert all(
@@ -359,7 +361,7 @@ def test_saved_listing_notices_remain_specific_to_each_saved_row(db_session, del
         )
     )
     db_session.flush()
-    notifications.send_closing_soon_alerts(db_session, now=NOW)
+    closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW)
     rows = db_session.scalars(
         select(models.Notification).where(
             models.Notification.user_id == user.id,

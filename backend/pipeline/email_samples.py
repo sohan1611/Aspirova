@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from core import models
 from pipeline.company_alert_email import CompanyAlertGroup, render_company_alert
 from pipeline.weekly_report import WeeklyReportData, _render_weekly_report
-from pipeline.notifications import _render_closing_soon
+from pipeline.closing_soon_alerts import render_closing_soon
 
 
 def _today() -> datetime:
@@ -89,7 +89,7 @@ def render_sample(kind: str, *, now: datetime | None = None) -> tuple[str, str] 
     if kind == "saved-listings":
         safety, closed = saved_notice_samples(now)
         opportunities[2].deadline = now + timedelta(days=2)
-        return _render_closing_soon(
+        return render_closing_soon(
             opportunities[2:3], now, UNSUBSCRIBE, safety=safety, closed=closed
         )
     if kind == "company-alert":

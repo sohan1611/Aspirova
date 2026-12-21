@@ -13,12 +13,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import pipeline.closing_soon_alerts as closing_soon_module
 import pipeline.notifications as notifications_module
 from core import email_outbox, models
 from core.alert_identity import announcement_meta
 from core.unsubscribe import unsubscribe_url, verify_token
+from pipeline.closing_soon_alerts import send_closing_soon_alerts
 from pipeline.notifications import (
-    send_closing_soon_alerts,
     send_company_alerts,
     send_daily_digests,
     send_instant_alerts,
@@ -54,6 +55,7 @@ def sent_emails(monkeypatch):
         "core.unsubscribe._signing_key", lambda: b"pinned-test-key-do-not-use-in-prod"
     )
     monkeypatch.setattr(notifications_module, "send_email", _fake_send)
+    monkeypatch.setattr(closing_soon_module, "send_email", _fake_send)
     return calls
 
 
@@ -1335,7 +1337,7 @@ def test_closing_soon_failed_send_records_failed_status(
     db_session, monkeypatch, source_and_company
 ) -> None:
     monkeypatch.setattr(
-        notifications_module, "send_email", lambda to, subject, html, text, headers=None: False
+        closing_soon_module, "send_email", lambda to, subject, html, text, headers=None: False
     )
     _source, company = source_and_company
     now = datetime(2026, 7, 11, 12, tzinfo=timezone.utc)

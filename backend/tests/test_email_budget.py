@@ -16,7 +16,7 @@ from core.alert_identity import already_notified, announcement_meta
 from core.config import get_settings
 from core.email_budget import EmailBudget, sent_today
 from pipeline import notifications as worker
-from pipeline import saved_search_alerts, weekly_report
+from pipeline import closing_soon_alerts, saved_search_alerts, weekly_report
 from scripts import notification_worker
 
 NOW = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
@@ -40,7 +40,7 @@ def setup(db_session, monkeypatch):
     """Limit worker recipients to this test, without replacing selection/ranking."""
     audience = []
     calls = []
-    for module in (worker, saved_search_alerts, weekly_report):
+    for module in (worker, closing_soon_alerts, saved_search_alerts, weekly_report):
         monkeypatch.setattr(module, "recipient_filters", lambda: (models.User.id.in_(audience),))
         monkeypatch.setattr(
             module,
@@ -322,7 +322,7 @@ def test_reserve_shared_by_closing_and_saved_search_then_stops(db_session, setup
         db_session.add(models.Bookmark(user_id=user.id, opportunity_id=closing.id))
     searches = [search(db_session, user) for user in users[2:4]]
     db_session.flush()
-    assert worker.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 2
+    assert closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW)["users_notified"] == 2
     assert saved_search_alerts.send_saved_search_alerts(db_session, now=NOW)["emailed"] == 0
     assert sent_today(db_session, NOW) == 9
     assert len(setup[1]) == 9
@@ -475,7 +475,7 @@ def test_saved_notice_defers_email_but_keeps_in_app_and_pending(db_session, setu
     opportunity = listing(db_session, setup, status="withdrawn")
     db_session.add(models.Bookmark(user_id=user.id, opportunity_id=opportunity.id))
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    result = worker.send_closing_soon_alerts(db_session, now=NOW)
+    result = closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW)
     assert result["users_notified"] == result["failed"] == 0
     assert result["deferred"] == 1
     row = db_session.scalars(
@@ -493,12 +493,18 @@ def test_saved_notice_defers_email_but_keeps_in_app_and_pending(db_session, setu
     counts = email_outbox.drain(db_session, now=tomorrow, sender=worker.send_email)
     assert counts["expired"] == 1 and counts["attempted"] == 0
     assert email_outbox.reserved_notification_ids(db_session, user.id) == set()
-    assert worker.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"] == 1
+    assert (
+        closing_soon_alerts.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"]
+        == 1
+    )
     assert len(setup[1]) == 1
     db_session.refresh(row)
     assert row.meta["email_pending"] is False
     assert sent_today(db_session, NOW + timedelta(days=1)) == 1
-    assert worker.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"] == 0
+    assert (
+        closing_soon_alerts.send_closing_soon_alerts(db_session, now=tomorrow)["users_notified"]
+        == 0
+    )
     assert len(setup[1]) == 1
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[get_current_user] = lambda: user
@@ -522,7 +528,7 @@ def test_deadline_email_defers_durably_and_retries(db_session, setup, monkeypatc
     )
     db_session.add(models.Bookmark(user_id=user.id, opportunity_id=opportunity.id))
     monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
-    result = worker.send_closing_soon_alerts(db_session, now=NOW)
+    result = closing_soon_alerts.send_closing_soon_alerts(db_session, now=NOW)
     assert result["deferred"] == 1 and result["failed"] == 0
     assert db_session.scalar(select(models.Notification.status)) == "deferred"
     monkeypatch.setattr(get_settings(), "email_daily_budget", 1)
@@ -547,7 +553,7 @@ def test_digest_worker_stops_before_starting_new_readers(db_session, setup, monk
         worker.send_daily_digests,
         worker.send_company_alerts,
         worker.send_instant_alerts,
-        worker.send_closing_soon_alerts,
+        closing_soon_alerts.send_closing_soon_alerts,
         saved_search_alerts.send_saved_search_alerts,
         weekly_report.send_weekly_reports,
     ],
