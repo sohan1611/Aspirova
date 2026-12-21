@@ -21,7 +21,7 @@ from sqlalchemy import and_, case, exists, func, not_, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql import Select
 
-from api.filters import competition_prize_expression, open_opportunity_filters
+from core.opportunity_filters import competition_prize_expression, open_opportunity_filters
 from core import models
 from core.config import get_settings
 from core.db import make_engine

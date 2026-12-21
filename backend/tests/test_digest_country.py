@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from api import digest
 from api.deps import get_db
-from api.filters import preferred_country_rank
+from core.opportunity_filters import preferred_country_rank
 from api.main import app
 from core import models
 from core.config import get_settings

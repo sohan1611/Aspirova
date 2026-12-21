@@ -8,7 +8,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.filters import open_opportunity_filters
+from core.opportunity_filters import open_opportunity_filters
 from core import models
 from core.db import make_engine
 from core.freshness import SOURCE_CADENCE, cadence_value, stale_expression, verified_expression

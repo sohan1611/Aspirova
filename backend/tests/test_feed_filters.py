@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from api import middleware
 from api.deps import get_db
-from api.filters import is_stale_opportunity
+from core.opportunity_filters import is_stale_opportunity
 from api.main import app
 from core import models
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY

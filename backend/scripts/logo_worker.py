@@ -423,7 +423,7 @@ def guard_outcome(guard: GenericGuard, result: Outcome, name: str) -> None:
 
 
 def active_filters() -> "tuple[ColumnElement[bool], ...]":
-    from api.filters import (
+    from core.opportunity_filters import (
         exclude_experienced_only_opportunities,
         exclude_school_only_opportunities,
         exclude_stale_opportunities,

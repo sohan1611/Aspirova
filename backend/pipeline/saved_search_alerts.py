@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from api.filters import saved_search_base_filters
+from core.opportunity_filters import saved_search_base_filters
 from core import models
 from core import email_outbox
 from core.email_budget import EmailBudget

@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from api.filters import SOURCE_GROUPS
+from core.opportunity_filters import SOURCE_GROUPS
 from core import models
 from core.organisers import classify_organiser
 from crawlers import runner

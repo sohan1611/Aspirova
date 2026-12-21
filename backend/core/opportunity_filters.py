@@ -1,4 +1,13 @@
-"""Shared optional filters for opportunity query endpoints."""
+"""Which opportunities are visible, and the optional filters readers can apply.
+
+These SQLAlchemy expressions are the single definition of listing visibility
+(stale, closed, experienced-only, school-only) and of every feed and search
+filter. The API routes, the digests and alerts in pipeline/, and several
+scripts build their queries from here, so they all share one definition.
+
+Bad reader input (an unknown visa or stage value, an out-of-range grad year or
+posted_within) raises HTTPException(422), which the API returns as is.
+"""
 
 import re
 from collections.abc import Mapping

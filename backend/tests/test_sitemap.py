@@ -9,7 +9,11 @@ from sqlalchemy.orm import Session
 from api import middleware
 from api import sitemap
 from api.deps import get_db
-from api.filters import STALE_AFTER_DAYS, exclude_closed_now, exclude_stale_opportunities
+from core.opportunity_filters import (
+    STALE_AFTER_DAYS,
+    exclude_closed_now,
+    exclude_stale_opportunities,
+)
 from api.main import app
 from core import models
 

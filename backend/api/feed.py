@@ -10,7 +10,7 @@ from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.filters import (
+from core.opportunity_filters import (
     ROLE_QUERY_PATTERN,
     SOURCE_GROUPS,
     competition_filters,

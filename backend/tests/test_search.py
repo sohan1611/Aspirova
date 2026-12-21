@@ -431,7 +431,7 @@ def test_review_csv_contains_ambiguous_and_conflicting_rows(db_session, role_lev
 def test_feed_and_digest_share_role_level_ranking(client, db_session, role_level_rows):
     from sqlalchemy import select
 
-    from api.filters import student_rank_expression
+    from core.opportunity_filters import student_rank_expression
 
     _, company, rows = role_level_rows
     response = client.get("/feed", params={"company": company.slug, "sort": "student"})

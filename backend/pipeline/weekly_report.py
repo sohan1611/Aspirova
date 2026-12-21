@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from api.filters import exclude_stale_opportunities, followed_company_match
+from core.opportunity_filters import exclude_stale_opportunities, followed_company_match
 from core import ai_budget, ai_client, models
 from core.config import get_settings
 from core import email_outbox

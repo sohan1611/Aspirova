@@ -3,7 +3,7 @@
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.sql import visitors
 
-from api.filters import listing_closed
+from core.opportunity_filters import listing_closed
 from api.landing import famous_company_filter, landing_rows
 from api.opportunity_loading import opportunity_list_load_options
 from core import models

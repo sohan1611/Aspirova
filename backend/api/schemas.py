@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-from api.filters import ROLE_TERMS
+from core.opportunity_filters import ROLE_TERMS
 from core import models
 from core.freshness import is_stale as freshness_is_stale, last_verified, cadence, freshness_reason
 from core.destination import DestinationKind, classify_destination

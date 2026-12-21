@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from api import feed, middleware, trending
 from api.deps import get_db
-from api.filters import ROLE_TERMS, STALE_AFTER_DAYS, role_match_expression
+from core.opportunity_filters import ROLE_TERMS, STALE_AFTER_DAYS, role_match_expression
 from api.main import app
 from core import models
 from tests.landing_reference import legacy_landing_feed_rows

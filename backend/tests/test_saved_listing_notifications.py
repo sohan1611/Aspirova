@@ -737,7 +737,7 @@ def test_safety_without_source_never_links_to_apply_url(
 
 
 def test_withdrawn_excluded_from_public_surfaces(db_session, company, now, client, mail, user):
-    from api.filters import saved_search_base_filters
+    from core.opportunity_filters import saved_search_base_filters
     from api.sitemap import SITEMAP_PAGE_SIZE, _eligible_sitemap_opportunity_filters
     from scripts.notify_google_indexing import select_opened_candidates
     from scripts.post_telegram import select_candidates

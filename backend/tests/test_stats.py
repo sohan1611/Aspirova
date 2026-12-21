@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from api import middleware
 from api.deps import get_db
-from api.filters import STALE_AFTER_DAYS, open_opportunity_filters
+from core.opportunity_filters import STALE_AFTER_DAYS, open_opportunity_filters
 from api.main import app
 from core import models
 from core.config import get_settings

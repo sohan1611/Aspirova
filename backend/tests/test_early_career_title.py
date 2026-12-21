@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql import operators
 
-from api.filters import experience_filters, is_early_career_title
+from core.opportunity_filters import experience_filters, is_early_career_title
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -24,7 +24,11 @@ from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import Select
 
-from api.filters import deadline_passed, exclude_stale_opportunities, source_publication_date
+from core.opportunity_filters import (
+    deadline_passed,
+    exclude_stale_opportunities,
+    source_publication_date,
+)
 from core import models
 from core.config import get_settings
 from core.db import make_engine
