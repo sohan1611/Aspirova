@@ -97,10 +97,6 @@ export function programmeCountLabel(count: number): string {
   return `${count} ${count === 1 ? "programme" : "programmes"}`;
 }
 
-export function programmesTotalPages(total: number, limit = PROGRAMMES_LIMIT): number {
-  return Math.max(1, Math.ceil(total / limit));
-}
-
 export function appendCurrentProgrammeFilters(
   search: URLSearchParams,
   query: ProgrammeSearchParams,

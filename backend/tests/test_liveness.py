@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core import models
-from pipeline.liveness import _classify_status_code, check_listing_liveness
+from pipeline.liveness import check_listing_liveness, classify_liveness_status_code
 from pipeline.liveness import _select_candidates, fetch_url_liveness_status
 
 
@@ -196,15 +196,15 @@ def test_liveness_dry_run_does_not_mutate_rows(db_session: Session) -> None:
 
 
 def test_liveness_status_code_classification_is_conservative() -> None:
-    assert _classify_status_code(404) == "closed"
-    assert _classify_status_code(410) == "closed"
-    assert _classify_status_code(200) == "alive"
-    assert _classify_status_code(302) == "alive"
-    assert _classify_status_code(400) == "inconclusive"
-    assert _classify_status_code(403) == "inconclusive"
-    assert _classify_status_code(429) == "inconclusive"
-    assert _classify_status_code(500) == "inconclusive"
-    assert _classify_status_code(503) == "inconclusive"
+    assert classify_liveness_status_code(404) == "closed"
+    assert classify_liveness_status_code(410) == "closed"
+    assert classify_liveness_status_code(200) == "alive"
+    assert classify_liveness_status_code(302) == "alive"
+    assert classify_liveness_status_code(400) == "inconclusive"
+    assert classify_liveness_status_code(403) == "inconclusive"
+    assert classify_liveness_status_code(429) == "inconclusive"
+    assert classify_liveness_status_code(500) == "inconclusive"
+    assert classify_liveness_status_code(503) == "inconclusive"
 
 
 @pytest.mark.parametrize(

@@ -148,27 +148,6 @@ def _already_sent_today(session: Session, user_id, notification_type: str, now: 
     )
 
 
-def _already_alerted(
-    session: Session,
-    user_id,
-    opportunity_id: int,
-    notification_type: str = "instant_alert",
-) -> bool:
-    return (
-        session.scalar(
-            select(models.Notification.id)
-            .where(
-                models.Notification.user_id == user_id,
-                models.Notification.opportunity_id == opportunity_id,
-                models.Notification.type == notification_type,
-                models.Notification.status == "sent",
-            )
-            .limit(1)
-        )
-        is not None
-    )
-
-
 def _digest_open_filters(now: datetime) -> list:
     """An email may only carry listings the reader can still act on.
 

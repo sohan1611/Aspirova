@@ -12,7 +12,6 @@ import api.payments as payments_module
 from api.auth import get_current_user
 from api.deps import get_db
 from api.main import app
-from api.payments import _prorated_top_up_paise
 from core import models
 from core.config import get_settings
 
@@ -173,58 +172,6 @@ def _verify_payload(
         "razorpay_payment_id": f"pay_upgrade_{uuid.uuid4().hex}",
         "razorpay_signature": signature,
     }
-
-
-def test_prorated_top_up_annual_nine_months_is_within_25_paise_of_7500() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    amount = _prorated_top_up_paise(
-        39_900,
-        49_900,
-        "annual",
-        now + timedelta(days=273),
-        now,
-    )
-
-    # The nominal 365-day formula returns 7,479 paise; the 25-paise tolerance
-    # expresses the founder's approximately-Rs.75 nine-month example.
-    assert abs(amount - 7_500) <= 25
-
-
-def test_prorated_top_up_zero_remaining_is_zero() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert _prorated_top_up_paise(39_900, 49_900, "annual", now, now) == 0
-
-
-def test_prorated_top_up_clamps_clock_skew_to_full_difference() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert (
-        _prorated_top_up_paise(
-            39_900,
-            49_900,
-            "annual",
-            now + timedelta(days=500),
-            now,
-        )
-        == 10_000
-    )
-
-
-def test_prorated_top_up_monthly_half_period_is_500() -> None:
-    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-    assert (
-        _prorated_top_up_paise(
-            3_900,
-            4_900,
-            "monthly",
-            now + timedelta(days=15),
-            now,
-        )
-        == 500
-    )
 
 
 def test_upgrade_creation_is_refused_by_plan_change_policy(
