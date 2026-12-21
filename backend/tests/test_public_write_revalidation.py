@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy.engine import Engine
 
+from pipeline import company_ranks
 from pipeline.revalidate import COMPANY_PATHS, PROGRAMME_PATHS
 from scripts import (
     backfill_competition_signals,
@@ -30,8 +31,6 @@ from scripts import (
     fix_encoding,
     fix_garbage_deadlines,
     import_calendar,
-    match_forbes,
-    match_prestige,
     refresh_calendar,
     reopen_rolling_ttl,
     reopen_windowed_source_closures,
@@ -409,19 +408,19 @@ def test_backfill_defers_notifications_for_caller_owned_transactions(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "module, field", [(match_forbes, "global_rank"), (match_prestige, "prestige_rank")]
+    "match, field",
+    [(company_ranks.match_forbes, "global_rank"), (company_ranks.match_prestige, "prestige_rank")],
 )
-def test_rank_refresh_notifies_changed_batches(monkeypatch, module, field):
+def test_rank_refresh_notifies_changed_batches(monkeypatch, match, field):
     events, session = Mock(), Mock()
     session.commit.side_effect = events.commit
     company = SimpleNamespace(name="Company", **{field: None})
-    kind = module.__name__.split("_")[-1]
-    monkeypatch.setattr(module, f"_load_{kind}_rows", lambda _: [])
-    monkeypatch.setattr(module, "_batches", lambda *a, **kw: [[company], [company]])
-    monkeypatch.setattr(module, "_rank_for_company", lambda *a, **kw: 1)
-    monkeypatch.setattr(module, "notify_changed", events.notify)
+    monkeypatch.setattr(company_ranks, "_load_rows", lambda *a, **kw: [])
+    monkeypatch.setattr(company_ranks, "_batches", lambda *a, **kw: [[company], [company]])
+    monkeypatch.setattr(company_ranks, "_rank_for_company", lambda *a, **kw: 1)
+    monkeypatch.setattr(company_ranks, "notify_changed", events.notify)
 
-    getattr(module, module.__name__.split(".")[-1])(session)
+    match(session)
     events.notify.assert_called_once_with(())
     assert [call[0] for call in events.mock_calls] == ["commit", "notify", "commit"]
 
