@@ -118,14 +118,7 @@ class UnstopAdapter:
             received_count = 0
             for page in range(1, _MAX_PAGES + 1):
                 if _should_stop(deadline_monotonic, should_stop):
-                    self._stopped_early = True
-                    self._mark_type_incomplete(opportunity_type, "stopped_early")
-                    # Health is normally applied after the type loop, which this
-                    # early return skips. A type that already failed must not be
-                    # reported healthy just because a LATER type then ran out of
-                    # budget - unstop hits stopped_early on most runs, so that
-                    # would quietly hide real degradation.
-                    self._last_health = "degraded" if degraded else "ok"
+                    self._record_early_stop(opportunity_type, degraded=degraded)
                     return listings
 
                 result = self._get_page(opportunity_type, page)
@@ -142,14 +135,7 @@ class UnstopAdapter:
                     break
 
                 if _should_stop(deadline_monotonic, should_stop):
-                    self._stopped_early = True
-                    self._mark_type_incomplete(opportunity_type, "stopped_early")
-                    # Health is normally applied after the type loop, which this
-                    # early return skips. A type that already failed must not be
-                    # reported healthy just because a LATER type then ran out of
-                    # budget - unstop hits stopped_early on most runs, so that
-                    # would quietly hide real degradation.
-                    self._last_health = "degraded" if degraded else "ok"
+                    self._record_early_stop(opportunity_type, degraded=degraded)
                     return listings
 
                 if response.status_code == 404:
@@ -185,54 +171,15 @@ class UnstopAdapter:
                     self._fully_paged_types.add(opportunity_type)
                     break
 
-                for item in items:
-                    if not isinstance(item, dict):
-                        degraded = True
-                        continue
-
-                    deadline = _registration_deadline(item)
-                    if deadline is not None and deadline < expiry_cutoff:
-                        continue
-                    if (
-                        opportunity_type == "scholarships"
-                        and not is_high_quality_scholarship_title(
-                            item.get("title"),
-                            current_year=current_year,
-                        )
-                    ):
-                        self._record_low_quality_rejection(opportunity_type)
-                        continue
-
-                    opportunity_id = item.get("id")
-                    source_url = as_text(item.get("seo_url"))
-                    if opportunity_id is None or not source_url:
-                        degraded = True
-                        continue
-
-                    external_id = str(opportunity_id)
-                    if external_id in seen_ids:
-                        continue
-
-                    seen_ids.add(external_id)
-                    # Record WHICH search returned this item — Unstop's per-item
-                    # "type" is unreliable (internships come back with type="jobs"),
-                    # so category must be derived from the search opportunity type.
-                    item["_aspirova_opportunity"] = opportunity_type
-                    item_listings = build_listings(
-                        [item],
-                        lambda item: RawListing(
-                            source_slug=self.source_slug,
-                            external_id=external_id,
-                            source_url=source_url,
-                            content_hash=content_hash(item),
-                            raw_payload=item,
-                        ),
-                        source_slug=self.source_slug,
-                    )
-                    if not item_listings:
-                        degraded = True
-                        continue
-                    listings.extend(item_listings)
+                page_listings, malformed = self._page_listings(
+                    items,
+                    opportunity_type,
+                    seen_ids,
+                    expiry_cutoff=expiry_cutoff,
+                    current_year=current_year,
+                )
+                listings.extend(page_listings)
+                degraded = degraded or malformed
 
                 if (declared_total is not None and page * _PAGE_SIZE >= declared_total) or (
                     declared_total is None and len(items) < _PAGE_SIZE
@@ -250,6 +197,78 @@ class UnstopAdapter:
 
         self._last_health = "degraded" if degraded else "ok"
         return listings
+
+    def _page_listings(
+        self,
+        items: list[Any],
+        opportunity_type: str,
+        seen_ids: set[str],
+        *,
+        expiry_cutoff: datetime,
+        current_year: int,
+    ) -> tuple[list[RawListing], bool]:
+        """The new listings worth keeping from one page, and whether any item was malformed.
+
+        Skips listings whose registration closed before ``expiry_cutoff``, scholarships
+        that are not real aid, and ids already in ``seen_ids``, which it updates.
+        """
+        listings: list[RawListing] = []
+        malformed = False
+        for item in items:
+            if not isinstance(item, dict):
+                malformed = True
+                continue
+
+            deadline = _registration_deadline(item)
+            if deadline is not None and deadline < expiry_cutoff:
+                continue
+            if opportunity_type == "scholarships" and not is_high_quality_scholarship_title(
+                item.get("title"),
+                current_year=current_year,
+            ):
+                self._record_low_quality_rejection(opportunity_type)
+                continue
+
+            opportunity_id = item.get("id")
+            source_url = as_text(item.get("seo_url"))
+            if opportunity_id is None or not source_url:
+                malformed = True
+                continue
+
+            external_id = str(opportunity_id)
+            if external_id in seen_ids:
+                continue
+
+            seen_ids.add(external_id)
+            # Record WHICH search returned this item — Unstop's per-item
+            # "type" is unreliable (internships come back with type="jobs"),
+            # so category must be derived from the search opportunity type.
+            item["_aspirova_opportunity"] = opportunity_type
+            item_listings = build_listings(
+                [item],
+                lambda item: RawListing(
+                    source_slug=self.source_slug,
+                    external_id=external_id,
+                    source_url=source_url,
+                    content_hash=content_hash(item),
+                    raw_payload=item,
+                ),
+                source_slug=self.source_slug,
+            )
+            if not item_listings:
+                malformed = True
+                continue
+            listings.extend(item_listings)
+        return listings, malformed
+
+    def _record_early_stop(self, opportunity_type: str, *, degraded: bool) -> None:
+        self._stopped_early = True
+        self._mark_type_incomplete(opportunity_type, "stopped_early")
+        # Health is normally applied after the type loop, which an early stop
+        # skips. A type that already failed must not be reported healthy just
+        # because a LATER type then ran out of budget - unstop hits stopped_early
+        # on most runs, so that would quietly hide real degradation.
+        self._last_health = "degraded" if degraded else "ok"
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         opportunity = raw.raw_payload
