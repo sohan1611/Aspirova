@@ -49,7 +49,7 @@ def closed_rows(db_session: Session, monkeypatch):
     ]:
         row = models.Opportunity(
             slug=f"closed-states-{name}-{suffix}",
-            title=f"{term} {name}",
+            title=f"{term} Software Developer {name}",
             company=company,
             category=category,
             location=suffix,
@@ -75,8 +75,8 @@ def closed_rows(db_session: Session, monkeypatch):
         monkeypatch.setattr(
             module,
             "exclude_stale_opportunities",
-            lambda: and_(
-                exclude_stale_opportunities(), models.Opportunity.company_id == company.id
+            lambda now=None: and_(
+                exclude_stale_opportunities(now), models.Opportunity.company_id == company.id
             ),
         )
     return {"rows": rows, "company": company, "user": user, "term": term, "now": now}
@@ -160,7 +160,7 @@ def test_other_discovery_and_sitemap_exclude_closed_immediately(client, closed_r
     assert _slugs(client.get("/trending")) == {rows["open-role"].slug}
     similar = client.get(f"/opportunity/{rows['closed-role'].slug}/similar")
     assert similar.status_code == 200
-    assert {item["slug"] for item in similar.json()} == opened
+    assert {item["slug"] for item in similar.json()} == {rows["open-role"].slug}
     counts = client.get("/facets")
     assert counts.status_code == 200
     assert counts.json()["company_counts"] == [

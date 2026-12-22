@@ -1196,3 +1196,9 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex round 2 (Cloudflare Pages publish step): reviewed and accepted. Claude fixed two things directly: a failed upload hid Wrangler's error, and the live check tried each file only once.
 - Verified by Claude: real build on the local Pages emulator (six pages plus a résumé upload), two releases in a row, a rejected upload, `node --test` 414 of 415 (the pricing fallback test also fails on master).
 - Open: the founder chooses the host. Go-live steps are in the PR.
+
+## 2026-12-23 IST — Launch PDF order A: listing checks, relevance, similar opportunities (Claude + Codex)
+- Task: F06, F07 and F10 from the launch-readiness PDF, with five wrong production listings as golden fixtures.
+- Codex (one round, cut off by its usage limit near the end): rules, stored evidence, migration, backfill, review script, ranker, UI, unit tests.
+- Review by Claude, fixed directly while Codex was unavailable: the early-experience filter had started admitting manager and counsel titles; India-tagged remote scope went back to the DISC-06 rule; the conflict filter read JSON on every row and now uses a trigger-kept column; one year of required experience no longer marks a role experienced; a hiring team name such as "University Recruiting" no longer counts as the role.
+- Verified: full backend suite, 558 live listings through the rules, 33 seed roles for similar, migration up and down, pages at 375 px.

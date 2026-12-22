@@ -152,7 +152,11 @@ class Opportunity(Base):
     meta: Mapped[dict | None] = mapped_column(JSONB)
     eligibility_facts: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     destination_facts: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
-    # Maintained by the role-rank trigger; omitted from ORM INSERT/UPDATE values.
+    listing_quality: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # Both are maintained by the role-rank trigger; omitted from ORM INSERT/UPDATE values.
+    listing_conflict: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), server_onupdate=FetchedValue()
+    )
     role_rank: Mapped[int | None] = mapped_column(
         SmallInteger, nullable=True, server_default=FetchedValue(), server_onupdate=FetchedValue()
     )
@@ -887,3 +891,59 @@ def refresh_destination_for_opportunity(connection: Connection, target: Opportun
     )
     if facts != target.destination_facts:
         target.destination_facts = facts
+
+
+def refresh_campus_for_opportunity(target: Opportunity) -> bool:
+    """Fill campus evidence on a legacy row without rewriting unrelated facts."""
+    from core.eligibility_facts import campus_restriction, extract_eligibility_facts
+
+    facts = dict(target.eligibility_facts or {})
+    campus = campus_restriction(target.title, target.description_raw)
+    if campus == facts.get("campuses"):
+        return False
+    if campus:
+        if not facts:
+            facts = extract_eligibility_facts(
+                target.title,
+                target.description_raw,
+                target.meta,
+                location=target.location,
+                is_remote=target.is_remote,
+            )
+        facts["campuses"] = campus
+    else:
+        facts.pop("campuses", None)
+    target.eligibility_facts = facts
+    return True
+
+
+def refresh_listing_quality_for_opportunity(target: Opportunity) -> bool:
+    from core.listing_quality import derive_listing_quality
+
+    quality = derive_listing_quality(target)
+    if quality == target.listing_quality:
+        return False
+    target.listing_quality = quality
+    return True
+
+
+@event.listens_for(Opportunity, "before_insert")
+@event.listens_for(Opportunity, "before_update")
+def _refresh_listing_quality(mapper, connection, target: Opportunity) -> None:
+    state = inspect(target)
+    if state.pending or any(
+        state.attrs[name].history.has_changes()
+        for name in (
+            "title",
+            "category",
+            "description_raw",
+            "meta",
+            "posted_at",
+            "posted_at_kind",
+            "first_seen_at",
+            "deadline",
+            "apply_url",
+            "destination_facts",
+        )
+    ):
+        refresh_listing_quality_for_opportunity(target)

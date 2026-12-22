@@ -3,7 +3,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from core.opportunity_filters import exclude_stale_opportunities
+from core.opportunity_filters import exclude_listing_conflicts, exclude_stale_opportunities
 from core import ai_client, models
 from core.config import get_settings
 
@@ -56,6 +56,7 @@ def match_for_user(
         .where(
             models.Opportunity.status == "active",
             exclude_stale_opportunities(),
+            exclude_listing_conflicts(),
             models.Opportunity.embedding.is_not(None),
         )
         .order_by(cosine_distance.asc(), models.Opportunity.id.asc())

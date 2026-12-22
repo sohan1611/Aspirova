@@ -251,6 +251,32 @@ alerts patches `pipeline.company_alerts.send_email`, not the copy in `notificati
 
 ---
 
+### 4.5 Listing validation and student relevance
+
+`core/listing_quality.py` extracts versioned findings and description evidence into
+`opportunities.listing_quality`. The role-rank trigger keeps `listing_conflict`, the plain
+column every feed filters on. Ingest refreshes the result from canonical fields. Founder
+decisions in `meta.listing_quality_overrides` survive source refreshes and can clear a finding or
+confirm its evidence after the source text changes. Run `scripts.review_listings` to group current
+findings by code. Add `--apply` to record a single `--clear SLUG` or `--confirm SLUG` decision with
+`--code` and `--reason`.
+
+Apply Alembic revision `a0f06d23c7e1` before deploying the readers or writers. From `backend/`,
+run `uv run python -m scripts.backfill_role_rank --listing-quality --dry-run` and then
+`uv run python -m scripts.backfill_role_rank --listing-quality --batch 500`. This refreshes stored
+judgments, the trigger-maintained rank, and additive campus facts in short transactions. Direct
+detail and bounded similar reads can check legacy rows before backfill. Catalogue filters treat
+unprocessed rows as unknown until ingest or backfill supplies evidence.
+
+`core/opportunity_filters.py` excludes conflicts from recommendations and outbound picks. Explicit
+search and direct listing pages retain them under the existing search and safety rules. Grad year,
+study level, degree, campus and work authorization filters keep unstated facts by default.
+`GET /opportunity/{slug}/similar` uses two database queries at most. The second combines up to
+four indexed pools capped at 32 IDs apiece, so the ranker receives at most 128 candidates. Domain
+or meaningful skill overlap is required. Same-market broader matches carry `similar_fallback`.
+
+---
+
 ## 5. Data model cheat sheet
 
 All tables are defined in `backend/core/models.py` and created by `backend/migrations/versions/`.

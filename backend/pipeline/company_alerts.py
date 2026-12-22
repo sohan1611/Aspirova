@@ -29,6 +29,7 @@ from core.opportunity_filters import (
     exclude_closed_competitions,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
     followed_company_match,
 )
@@ -113,6 +114,7 @@ def send_company_alerts(
                     models.Opportunity.is_hidden.is_not(True),
                     models.Opportunity.closed_at.is_(None),
                     exclude_stale_opportunities(now),
+                    exclude_listing_conflicts(),
                     exclude_experienced_only_opportunities(),
                     exclude_school_only_opportunities(),
                     exclude_closed_competitions(),

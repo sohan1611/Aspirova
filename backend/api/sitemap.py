@@ -5,7 +5,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from core.opportunity_filters import exclude_closed_now, exclude_stale_opportunities
+from core.opportunity_filters import (
+    exclude_closed_now,
+    exclude_listing_conflicts,
+    exclude_stale_opportunities,
+)
 from api.schemas import SitemapCompany, SitemapOpportunity
 from core import models
 
@@ -18,6 +22,7 @@ def _eligible_sitemap_opportunity_filters() -> tuple:
     return (
         models.Opportunity.status == "active",
         exclude_stale_opportunities(),
+        exclude_listing_conflicts(),
         exclude_closed_now(),
         models.Opportunity.is_hidden.is_not(True),
     )

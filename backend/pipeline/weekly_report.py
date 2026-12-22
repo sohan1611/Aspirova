@@ -14,7 +14,11 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from core.opportunity_filters import exclude_stale_opportunities, followed_company_match
+from core.opportunity_filters import (
+    exclude_listing_conflicts,
+    exclude_stale_opportunities,
+    followed_company_match,
+)
 from core import ai_budget, ai_client, models
 from core.config import get_settings
 from core import email_outbox
@@ -87,6 +91,7 @@ def _recent_dream_company_matches(
                 followed_company_match(),
                 models.Opportunity.status == "active",
                 exclude_stale_opportunities(now),
+                exclude_listing_conflicts(),
                 models.Opportunity.first_seen_at >= since,
                 models.Opportunity.first_seen_at <= now,
             )
@@ -104,6 +109,7 @@ def _closing_soon_opportunities(session: Session, now: datetime) -> list[models.
             .where(
                 models.Opportunity.status == "active",
                 exclude_stale_opportunities(now),
+                exclude_listing_conflicts(),
                 models.Opportunity.deadline.is_not(None),
                 models.Opportunity.deadline >= now,
                 models.Opportunity.deadline <= now + CLOSING_SOON_WINDOW,
@@ -124,6 +130,7 @@ def _recent_hidden_opportunities(
             .where(
                 models.Opportunity.status == "active",
                 exclude_stale_opportunities(now),
+                exclude_listing_conflicts(),
                 models.Opportunity.is_hidden.is_(True),
                 models.Opportunity.first_seen_at >= since,
                 models.Opportunity.first_seen_at <= now,

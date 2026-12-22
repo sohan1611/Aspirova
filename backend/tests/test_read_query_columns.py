@@ -60,6 +60,9 @@ def test_feed_list_query_does_not_select_heavy_opportunity_columns(
         experience=None,
         grad_year=None,
         stage=None,
+        degree=None,
+        campus=None,
+        work_authorization=None,
         eligibility_stated=False,
         visa=None,
         # Called as a plain function, not through FastAPI, so an omitted

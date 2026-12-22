@@ -43,13 +43,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from core import models
 from core.adapters import NormalizedListing, RawListing
 from core.destination import DIRECT_SOURCE_SLUGS, classify_destination
+from core.listing_quality import OVERRIDE_KEY, QUALITY_VERSION, findings, title_mentions_cycle
 from core.listing_safety import has_manual_closure, safety_flag
 from core.posting_dates import sanitize_posting_date
 from core.summarise import (
@@ -74,6 +75,7 @@ def _listing_meta(
     normalized: NormalizedListing, country: str | None, existing: dict | None = None
 ) -> dict | None:
     protected = {
+        OVERRIDE_KEY,
         "safety",
         "closed_reason",
         "duplicate_of",
@@ -539,14 +541,47 @@ def _mark_seen(
     session: Session,
     opportunity: models.Opportunity,
     seen_opportunity_ids: set[int] | None,
+    changed_slugs: set[str] | None,
 ) -> None:
     """Record that this crawl saw the listing. With a seen-ids set the caller
     stamps last_seen_at in one bulk UPDATE; without one it is stamped here."""
     models.refresh_destination_for_opportunity(session.connection(), opportunity)
+    _refresh_quality(opportunity, changed_slugs)
     if seen_opportunity_ids is not None and opportunity.id is not None:
         seen_opportunity_ids.add(opportunity.id)
     else:
         opportunity.last_seen_at = func.now()
+
+
+def _refresh_quality(opportunity: models.Opportunity, changed_slugs: set[str] | None) -> None:
+    previous = opportunity.listing_quality
+    state = inspect(opportunity)
+    if (previous or {}).get("v") == QUALITY_VERSION and not any(
+        state.attrs[name].history.has_changes()
+        for name in (
+            "title",
+            "category",
+            "description_raw",
+            "meta",
+            "posted_at",
+            "posted_at_kind",
+            "deadline",
+            "apply_url",
+            "destination_facts",
+        )
+    ):
+        return
+    if previous is None and models.refresh_campus_for_opportunity(opportunity):
+        if changed_slugs is not None:
+            changed_slugs.add(opportunity.slug)
+    if models.refresh_listing_quality_for_opportunity(opportunity) and changed_slugs is not None:
+        current = opportunity.listing_quality
+        if (
+            findings(previous, opportunity.meta, severity="conflict")
+            != findings(current, opportunity.meta, severity="conflict")
+            or (previous or {}).get("experienced_role") != current["experienced_role"]
+        ):
+            changed_slugs.add(opportunity.slug)
 
 
 def _user_visible_fields(opportunity: models.Opportunity) -> dict:
@@ -616,7 +651,7 @@ def _merge_into_existing(
     upgraded = _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
     if _take_longer_description(opportunity, normalized) and changed_slugs is not None:
         changed_slugs.add(opportunity.slug)
-    _mark_seen(session, opportunity, seen_opportunity_ids)
+    _mark_seen(session, opportunity, seen_opportunity_ids, changed_slugs)
     return upgraded
 
 
@@ -634,8 +669,8 @@ def _refresh_linked_opportunity(
 ) -> tuple[models.Opportunity, bool]:
     """Refresh the opportunity this raw listing is already linked to.
 
-    Date-only changes take a fast path without a row lock. Any other change
-    re-reads the row under lock; only the primary source may overwrite
+    Ordinary re-stamps keep the unlocked fast path. Validation inputs, legacy
+    rows and canonical changes re-read the row under lock; only the primary source may overwrite
     canonical fields, and another source may only lengthen the description.
     """
     cached = board_state.opportunities_by_id.get(raw_row.opportunity_id)
@@ -651,7 +686,23 @@ def _refresh_linked_opportunity(
         return cached, False
     payload_changed = raw_row.content_hash != raw.content_hash
     diff = _content_change_diff(cached, normalized, country, raw) if payload_changed else set()
-    if diff <= {"posted_at", "posted_at_kind"} and not _would_upgrade_direct_apply_url(cached, raw):
+    date_fields = {"posted_at", "posted_at_kind"}
+    incoming_date = _posting_date_values(
+        cached, raw.source_slug, normalized, refresh=payload_changed or bool(rejected_date_meta)
+    )
+    date_affects_quality = incoming_date != (cached.posted_at, cached.posted_at_kind) and (
+        cached.deadline is not None or title_mentions_cycle(cached.title)
+    )
+    refresh_rejected_date = rejected_date_meta and (
+        (cached.meta or {}).get("raw_posted_at") != rejected_date_meta["raw_posted_at"]
+    )
+    if (
+        diff <= date_fields
+        and (cached.listing_quality or {}).get("v") == QUALITY_VERSION
+        and not date_affects_quality
+        and not refresh_rejected_date
+        and not _would_upgrade_direct_apply_url(cached, raw)
+    ):
         # Date-only changes skip the per-listing locking SELECT.
         # last_seen_at is stamped in bulk through seen ids, and the
         # raw row plus posting-date changes flush as narrow UPDATEs
@@ -677,7 +728,7 @@ def _refresh_linked_opportunity(
             and cached.__dict__.get("posted_at") is not None
         ):
             changed_slugs.add(cached.slug)
-        _mark_seen(session, cached, seen_opportunity_ids)
+        _mark_seen(session, cached, seen_opportunity_ids, changed_slugs)
         if not raw_row.processed:
             raw_row.processed = True
         _ensure_provenance(session, board_state, cached, source_id, raw, raw_row, is_primary=False)
@@ -695,10 +746,13 @@ def _refresh_linked_opportunity(
     content_changed = raw_row.content_hash != raw.content_hash
 
     if content_changed:
-        previous_user_visible_fields = _user_visible_fields(opportunity)
-        # Sources can re-timestamp posted_at without a content change.
         raw_row.content_hash = raw.content_hash
         raw_row.raw_payload = raw.raw_payload
+    if content_changed and (
+        diff - date_fields
+        or _content_change_diff(opportunity, normalized, country, raw) - date_fields
+    ):
+        previous_user_visible_fields = _user_visible_fields(opportunity)
         if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
             if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
                 opportunity.description_raw = normalized.description_raw
@@ -747,7 +801,7 @@ def _refresh_linked_opportunity(
     if changed_slugs is not None and filled_from is None and opportunity.posted_at is not None:
         changed_slugs.add(opportunity.slug)
 
-    _mark_seen(session, opportunity, seen_opportunity_ids)
+    _mark_seen(session, opportunity, seen_opportunity_ids, changed_slugs)
     raw_row.processed = True
 
     _ensure_provenance(session, board_state, opportunity, source_id, raw, raw_row, is_primary=False)
@@ -923,6 +977,7 @@ def ingest_one(
                 summary=summary,
                 apply_url=normalized.apply_url,
                 posted_at=normalized.posted_at,
+                first_seen_at=datetime.now(UTC),
                 posted_at_kind=normalized.posted_at_kind if normalized.posted_at else None,
                 deadline=normalized.deadline,
                 meta=meta,
@@ -940,6 +995,8 @@ def ingest_one(
     _stamp_posting_date(
         opportunity, raw.source_slug, normalized, rejected_date_meta, refresh=upgraded
     )
+    if not is_new:
+        _refresh_quality(opportunity, changed_slugs)
 
     if is_new and changed_slugs is not None:
         changed_slugs.add(opportunity.slug)

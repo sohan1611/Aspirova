@@ -1,5 +1,6 @@
 """Shared company-domain normalization and identity exclusions."""
 
+import re
 from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlparse, urlsplit
@@ -270,3 +271,48 @@ def brand_label(domain: str) -> str:
     elif len(labels) >= 2:
         labels = labels[:-1]
     return labels[-1] if labels else domain.lower()
+
+
+ROLE_TERMS = {
+    "software": (
+        "software | developer | developers | programmer | programming | coding | backend | "
+        "frontend | fullstack | android | ios | sde | devops | web | cloud | "
+        "swe | sdet | qa | sre | site <-> reliability | full <-> stack | front <-> end | "
+        "back <-> end | react | kernel | database | infrastructure | cybersecurity | "
+        "security <-> engineer | information <-> security | network <-> engineer | "
+        "solutions <-> engineer | systems <-> engineer | support <-> engineer | "
+        "technical <-> staff | it <-> support | it <-> administrator | systems <-> administrator"
+    ),
+    "data": "data | analytics | analyst | analysts | scientist | ml | ai | machine <-> learning",
+    "design": "design | designer | designers | designing | ux | ui | graphic",
+    "marketing": "marketing | growth | seo | brand | branding | social <-> media",
+    "finance": "finance | financial | accounting | accountant | accounts | investment | audit",
+    "hr": "hr | recruitment | recruiter | recruiting | talent | human <-> resources",
+    "sales": "sales | business <-> development | bd | bde | account <-> executive",
+    "product": "product",
+    "operations": "operations | ops | logistics | supply <-> chain",
+    "content": "content | copywriter | copywriting | writer | writing | editorial | editor",
+    "engineering": (
+        "mechanical | electrical | electronics | civil | manufacturing | hardware | embedded | "
+        "automotive | aerospace | chemical | industrial | instrumentation | robotics | vlsi | "
+        "firmware | mechatronics | engineer <-> trainee | graduate <-> engineer | "
+        "engineering <-> intern | engineering <-> internship | process <-> engineer | "
+        "quality <-> engineer | project <-> engineer"
+    ),
+    "research": "research | researcher | researchers",
+}
+
+_ROLE_PHRASES = {
+    domain: tuple(f" {term.strip().replace(' <-> ', ' ')} " for term in query.split("|"))
+    for domain, query in ROLE_TERMS.items()
+}
+
+
+def role_domains(title: str) -> set[str]:
+    """The same exact title words and adjacent phrases as the role filters."""
+    words = " " + " ".join(re.findall(r"[a-z0-9]+", title.lower())) + " "
+    return {
+        domain
+        for domain, phrases in _ROLE_PHRASES.items()
+        if any(phrase in words for phrase in phrases)
+    }

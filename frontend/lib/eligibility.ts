@@ -1,7 +1,7 @@
 import { getCountry } from "./countries";
 import type { EligibilityFacts, EligibilityFact, Stage } from "./types";
 
-export const ELIGIBILITY_FILTER_KEYS = ["grad_year", "stage", "eligibility_stated", "visa"] as const;
+export const ELIGIBILITY_FILTER_KEYS = ["grad_year", "stage", "eligibility_stated", "visa", "degree", "campus", "work_authorization"] as const;
 export const STAGE_OPTIONS: { value: Stage; label: string }[] = [
   { value: "school", label: "School" },
   { value: "undergraduate", label: "Undergraduate" },
@@ -14,6 +14,9 @@ export interface EligibilityParams {
   grad_year?: number;
   stage?: Stage[];
   eligibility_stated?: boolean;
+  degree?: "diploma" | "bachelor" | "master" | "doctorate";
+  campus?: string;
+  work_authorization?: string[];
   visa?: "needs";
 }
 
@@ -23,7 +26,13 @@ export function parseEligibilityParams(sp: { get(key: string): string | null; ge
   const stage = [...new Set(sp.getAll("stage").flatMap((value) => value.split(",")))].filter(
     (value): value is Stage => STAGE_OPTIONS.some((option) => option.value === value),
   );
+  const degree = sp.get("degree");
+  const campus = sp.get("campus")?.trim().slice(0, 120);
+  const authorization = sp.getAll("work_authorization").filter((value) => /^[A-Za-z]{2}$/.test(value)).slice(0, 12);
   return {
+    degree: degree === "diploma" || degree === "bachelor" || degree === "master" || degree === "doctorate" ? degree : undefined,
+    campus: campus || undefined,
+    work_authorization: authorization.length ? authorization : undefined,
     visa: sp.get("visa") === "needs" ? "needs" : undefined,
     grad_year: year && year >= 2015 && year <= 2035 ? year : undefined,
     stage: stage.length ? stage : undefined,
@@ -32,6 +41,9 @@ export function parseEligibilityParams(sp: { get(key: string): string | null; ge
 }
 
 export function appendEligibilityParams(sp: URLSearchParams, params: EligibilityParams): void {
+  if (params.degree) sp.set("degree", params.degree);
+  if (params.campus) sp.set("campus", params.campus);
+  for (const country of params.work_authorization ?? []) sp.append("work_authorization", country);
   if (params.visa === "needs") sp.set("visa", "needs");
   if (params.grad_year !== undefined) sp.set("grad_year", String(params.grad_year));
   for (const stage of params.stage ?? []) sp.append("stage", stage);
@@ -42,7 +54,7 @@ export const ELIGIBILITY_DIMENSIONS = [
   ["grad_years", "Graduation year"], ["stages", "Study level"],
   ["final_year_only", "Final year"], ["degree_levels", "Required degree"],
   ["college_restriction", "College restriction"], ["citizenship", "Citizenship"],
-  ["remote_mode", "Work mode"], ["remote_regions", "Remote from"],
+  ["campuses", "Campus"], ["remote_mode", "Work mode"], ["remote_regions", "Remote from"],
   ["work_authorization", "Work authorization"], ["visa_sponsorship", "Visa sponsorship"],
   ["timezones", "Time zone"],
 ] as const;
@@ -51,6 +63,10 @@ const STAGE_LABELS: Record<Stage, string> = {
   school: "School students", undergraduate: "Undergraduates", postgraduate: "Postgraduates",
   doctoral: "PhD students", recent_graduate: "Recent graduates",
 };
+
+export function campusLabelText(campuses: string[]): string {
+  return `${campuses.join(" / ")} students only`;
+}
 
 export function eligibilityValueText(key: typeof ELIGIBILITY_DIMENSIONS[number][0], fact: EligibilityFact<unknown>): string {
   const value = fact.value;
@@ -65,6 +81,7 @@ export function eligibilityValueText(key: typeof ELIGIBILITY_DIMENSIONS[number][
   if (key === "work_authorization") return (value as string[]).length ? (value as string[]).join(" / ") + " work authorization required" : "Work authorization required — country not stated";
   if (key === "final_year_only") return "Final year students only";
   if (key === "college_restriction") return "Specific colleges only";
+  if (key === "campuses") return campusLabelText(value as string[]);
   if (!Array.isArray(value)) return "Not stated";
   if (key === "grad_years") {
     const years = value as number[];
@@ -77,8 +94,8 @@ export function eligibilityValueText(key: typeof ELIGIBILITY_DIMENSIONS[number][
 }
 
 export function eligibilityLabelText(facts?: EligibilityFacts | null, filters: EligibilityParams = {}): string | null {
-  if ((filters.grad_year !== undefined && !facts?.grad_years) || (filters.stage?.length && !facts?.stages)) return "Eligibility not stated";
-  const parts = ELIGIBILITY_DIMENSIONS.slice(0, 6).flatMap(([key]) => facts?.[key] ? [eligibilityValueText(key, facts[key])] : []);
+  if ((filters.grad_year !== undefined && !facts?.grad_years) || (filters.stage?.length && !facts?.stages) || (filters.campus && !facts?.campuses) || (filters.degree && !facts?.degree_levels) || (filters.work_authorization?.length && !facts?.work_authorization?.value.length)) return "Eligibility not stated";
+  const parts = ELIGIBILITY_DIMENSIONS.slice(0, 6).flatMap(([key]) => facts?.[key] && !(key === "college_restriction" && facts.campuses) ? [eligibilityValueText(key, facts[key])] : []);
   return parts.length ? parts.join(" · ") : null;
 }
 
@@ -97,6 +114,7 @@ export function assertEligibilityFacts(value: unknown): void {
     const valid = key === "remote_mode" ? typeof result === "string" && ["remote", "hybrid", "onsite"].includes(result)
       : key === "visa_sponsorship" ? typeof result === "boolean"
       : key === "timezones" ? !!zone && typeof zone === "object" && !Array.isArray(zone) && Object.keys(zone).length === 2 && offset(zone.min) && offset(zone.max) && zone.min <= zone.max
+      : key === "campuses" ? Array.isArray(result) && result.length > 0 && result.every((name) => typeof name === "string" && name.trim().length > 0)
       : key === "remote_regions" ? Array.isArray(result) && result.length > 0 && result.every((item) => typeof item === "string" && (REGION_TOKENS.has(item) || (/^[A-Z]{2}$/.test(item) && !!getCountry(item))))
       : key === "work_authorization" ? Array.isArray(result) && result.every((item) => typeof item === "string" && /^[A-Z]{2}$/.test(item) && !!getCountry(item))
       : key === "final_year_only" || key === "college_restriction" ? result === true

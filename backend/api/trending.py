@@ -13,6 +13,7 @@ from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
     experience_filters,
 )
@@ -148,6 +149,7 @@ def get_trending(
         .where(
             models.Opportunity.status == "active",
             exclude_stale_opportunities(),
+            exclude_listing_conflicts(),
             exclude_experienced_only_opportunities(),
             exclude_school_only_opportunities(),
             exclude_closed_now(),

@@ -30,6 +30,7 @@ from core.alert_identity import (
 )
 from core.opportunity_filters import (
     exclude_school_only_opportunities,
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
 )
 from core.organisers import REPUTED_ORGANISER_REGEX
@@ -116,6 +117,7 @@ def _eligibility_filters(now: datetime, exclude_ids: frozenset[int]) -> list:
         *exclude_sent_ids(exclude_ids),
         models.Opportunity.category.in_(["hackathon", "competition"]),
         exclude_stale_opportunities(now),
+        exclude_listing_conflicts(),
         models.Opportunity.last_seen_at >= now - HACKATHON_DIGEST_MAX_STALENESS,
         # A printed countdown needs an explicit source date. No-deadline rows are
         # still allowed, because they render honestly as "no stated deadline".

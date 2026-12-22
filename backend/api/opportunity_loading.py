@@ -20,6 +20,7 @@ OPPORTUNITY_LIST_COLUMNS = (
     models.Opportunity.closed_at,
     models.Opportunity.meta,
     models.Opportunity.eligibility_facts,
+    models.Opportunity.listing_quality,
     models.Opportunity.destination_facts,
     models.Opportunity.status,
     models.Opportunity.summary,
