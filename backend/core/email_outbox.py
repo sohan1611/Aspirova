@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from core import email_policy, models
-from core.config import get_settings
+from core.config import Settings, get_settings
 from core.email_budget import sent_today, utc_midnight
 
 SAFE_RETRY_WINDOW = timedelta(hours=23)  # Resend expires keys at 24 h; allow clock margin.
@@ -420,6 +420,286 @@ def retry_is_safe(row: models.EmailOutbox, now: datetime) -> bool:
     return row.uncertain_since is None or now < row.uncertain_since + SAFE_RETRY_WINDOW
 
 
+@dataclass(frozen=True)
+class _Lease:
+    """What one committed attempt needs after its transaction has ended."""
+
+    token: str
+    number: int
+    payload: dict
+    key: str
+    user_id: uuid.UUID | None
+    kind: str
+    prior_uncertainty: datetime | None
+
+
+def _recipient_withdrew(
+    row: models.EmailOutbox, user: models.User | None, search: models.SavedSearch | None
+) -> bool:
+    """Whether the account is gone, opted out, or removed the search behind this email."""
+    preference = row.effects.get("preference_key")
+    opted_out = (
+        user is not None
+        and preference
+        and isinstance(user.notification_prefs, dict)
+        and user.notification_prefs.get(preference) is False
+    )
+    search_removed = row.effects.get("saved_search_id") and (
+        search is None or not search.alerts_enabled
+    )
+    return bool(user is None or user.deleted_at is not None or opted_out or search_removed)
+
+
+def _settle_without_sending(
+    session: Session,
+    row: models.EmailOutbox,
+    address: str,
+    now: datetime,
+    metrics: DeliveryMetrics | None,
+) -> bool | None:
+    """The result if this intent must not be attempted now, else None. Caller commits."""
+    if row.provider_id is not None:
+        # A recovered webhook/response is definitive even if an operator raced
+        # with it while requeueing. Never submit an accepted message again.
+        row.status = (
+            "failed"
+            if row.delivery_status in {"bounced", "complained", "failed", "suppressed"}
+            else "sent"
+        )
+        return row.status == "sent"
+    if row.status in {"sent", "dead", "failed", "suppressed"}:
+        return row.status == "sent"
+    if email_policy.is_expired(row, now):
+        _expire_row(session, row, now, metrics)
+        return False
+    if row.status == "sending" and row.lease_until and row.lease_until > now:
+        return False
+    if row.next_attempt_at > now:
+        return False
+    if _notices_cancelled(session, row, now):
+        row.status = "suppressed"
+        row.updated_at = now
+        row.last_error = "Cancelled because a notice was withdrawn or unwatched"
+        _receipt_status(session, row, "suppressed")
+        return False
+    if session.get(models.EmailSuppression, address):
+        row.status = "suppressed"
+        row.updated_at = now
+        _receipt_status(session, row, "suppressed")
+        return False
+    return None
+
+
+def _close_lost_attempt(session: Session, row: models.EmailOutbox, now: datetime) -> None:
+    """Record a crashed worker's attempt as unknown once its lease has expired."""
+    if row.status == "sending":
+        previous = session.get(models.EmailAttempt, (row.id, row.attempts))
+        if previous and previous.finished_at is None:
+            previous.finished_at = now
+            previous.outcome = "unknown"
+            previous.message = "Worker lease expired; acceptance uncertain"
+
+
+def _retire_if_exhausted(
+    session: Session, row: models.EmailOutbox, attempt_limit: int, now: datetime
+) -> bool:
+    """Mark the intent dead once it is out of safe retries or attempts. Caller commits."""
+    if retry_is_safe(row, now) and row.attempts < attempt_limit:
+        return False
+    row.status = "dead"
+    row.last_error = (
+        "Idempotency window exhausted; reconcile with provider before recovery"
+        if not retry_is_safe(row, now)
+        else "Maximum delivery attempts exhausted"
+    )
+    row.updated_at = now
+    _receipt_status(session, row, "failed")
+    return True
+
+
+def _reserve_budget(
+    session: Session,
+    row: models.EmailOutbox,
+    settings: Settings,
+    now: datetime,
+    metrics: DeliveryMetrics | None,
+) -> bool:
+    """Take one of today's slots, or commit a deferral to tomorrow and return False.
+
+    The caller holds the budget advisory lock.
+    """
+    reserve = email_policy.reserve_for(
+        row.kind,
+        digest_reserve=settings.email_digest_reserve,
+        alert_reserve=settings.email_alert_reserve,
+    )
+    used = sent_today(session, now)
+    if used >= max(0, settings.email_daily_budget - reserve):
+        row.status = "queued"
+        row.next_attempt_at = utc_midnight(now) + timedelta(days=1)
+        row.updated_at = now
+        # Keep the historical deferral marker used by digest fairness ranking.
+        for receipt in session.scalars(
+            select(models.Notification).where(models.Notification.outbox_id == row.id)
+        ):
+            receipt.status = "deferred"
+            receipt.meta = {
+                **(receipt.meta or {}),
+                "reason": "budget",
+                "deferred_at": now.isoformat(),
+            }
+        session.commit()
+        if metrics is not None:
+            metrics.deferred_budget += 1
+        return False
+    session.execute(
+        insert(models.EmailBudgetDay)
+        .values(day=utc_midnight(now).date(), used=used + 1)
+        .on_conflict_do_update(index_elements=["day"], set_={"used": used + 1})
+    )
+    return True
+
+
+def _commit_lease(
+    session: Session, row: models.EmailOutbox, settings: Settings, now: datetime
+) -> _Lease:
+    """Lease the row and commit it with its budget slot and attempt record."""
+    prior_uncertainty = row.uncertain_since
+    row.uncertain_since = prior_uncertainty or now
+    row.attempts += 1
+    row.status = "sending"
+    row.lease_token = uuid.uuid4().hex
+    row.lease_until = now + timedelta(seconds=settings.email_lease_seconds)
+    row.updated_at = now
+    lease = _Lease(
+        token=row.lease_token,
+        number=row.attempts,
+        payload=row.payload,
+        key=row.dedupe_key,
+        user_id=row.user_id,
+        kind=row.kind,
+        prior_uncertainty=prior_uncertainty,
+    )
+    session.add(models.EmailAttempt(outbox_id=row.id, number=lease.number, started_at=now))
+    session.commit()  # durability boundary: no provider call before this commit
+    return lease
+
+
+def _relock_leased(
+    session: Session, row_id: int, address: str, lease: _Lease
+) -> models.EmailOutbox | None:
+    """Lock the recipient and row again, or end the transaction and return None.
+
+    None means the user, the lease or the right to email this address was lost
+    after the lease committed.
+    """
+    _address_lock(session, address)
+    # Deletion waits for this lock through the HTTP call and acceptance commit.
+    if lease.user_id is not None:
+        user = session.scalar(
+            select(models.User)
+            .where(models.User.id == lease.user_id)
+            .with_for_update(read=True, key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        if user is None or (user.deleted_at is not None and lease.kind != "account_deleted"):
+            session.rollback()
+            return None
+    row = session.scalar(
+        select(models.EmailOutbox)
+        .where(models.EmailOutbox.id == row_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None or row.lease_token != lease.token or row.status != "sending":
+        session.commit()
+        return None
+    if session.get(models.EmailSuppression, address):
+        row.status = "suppressed"
+        _receipt_status(session, row, "suppressed")
+        session.commit()
+        return None
+    return row
+
+
+def _call_provider(
+    sender: Sender, lease: _Lease, metrics: DeliveryMetrics | None
+) -> ProviderResult:
+    """Submit the leased payload once. Any exception means acceptance is uncertain."""
+    payload = lease.payload
+    submission = Submission(lease.key, payload)
+    context_token = current_submission.set(submission)
+    if metrics is not None:
+        metrics.attempted += 1
+    try:
+        ok = sender(
+            payload["to"][0],
+            payload["subject"],
+            payload.get("html", ""),
+            payload["text"],
+            **({"headers": payload["headers"]} if payload.get("headers") else {}),
+        )
+        # A boolean-only injected sender is supported for existing worker tests.
+        return submission.result or ProviderResult(
+            code=200 if ok else 503, provider_id=f"fake-{lease.key}" if ok else None
+        )
+    except Exception:
+        # Never log exception text: provider errors can embed bodies/addresses/keys.
+        return ProviderResult()
+    finally:
+        current_submission.reset(context_token)
+
+
+def _record_result(
+    session: Session,
+    row: models.EmailOutbox,
+    lease: _Lease,
+    result: ProviderResult,
+    *,
+    attempt_limit: int,
+    now: datetime,
+    metrics: DeliveryMetrics | None,
+) -> None:
+    """Close the attempt and lease, then accept, requeue or fail. Caller commits."""
+    attempt = session.get(models.EmailAttempt, (row.id, lease.number))
+    attempt.finished_at = now
+    attempt.vendor_code = row.last_code = result.code
+    row.last_error = None if result.provider_id else result.message
+    row.updated_at = now
+    row.lease_token = None
+    row.lease_until = None
+    if result.provider_id:
+        if metrics is not None:
+            metrics.sent += 1
+        attempt.outcome = "sent"
+        _accepted(session, row, result.provider_id, now)
+        return
+    transient = (
+        result.code is None
+        or result.code < 400
+        or result.code in {408, 429}
+        or result.code >= 500
+        or (result.code == 409 and result.message.startswith("concurrent_idempotent_requests:"))
+    )
+    row.retryable = transient
+    if metrics is not None:
+        if transient:
+            metrics.failed_transient += 1
+        else:
+            metrics.failed_permanent += 1
+    # A definitive rejection cannot have accepted THIS request. Preserve
+    # uncertainty from any earlier request whose response was lost.
+    if result.code is not None and 400 <= result.code < 500 and result.code != 408:
+        row.uncertain_since = lease.prior_uncertainty
+    attempt.message = result.message
+    attempt.outcome = "transient" if transient else "permanent"
+    row.status = (
+        "failed" if not transient else "dead" if lease.number >= attempt_limit else "queued"
+    )
+    row.next_attempt_at = now + backoff(lease.number, result.retry_after, now)
+    _receipt_status(session, row, "failed")
+
+
 def attempt_delivery(
     session: Session,
     row_id: int,
@@ -450,77 +730,22 @@ def attempt_delivery(
         session.commit()
         return False
     now = delivery_now or utcnow()
-    if row.provider_id is not None:
-        # A recovered webhook/response is definitive even if an operator raced
-        # with it while requeueing. Never submit an accepted message again.
-        row.status = (
-            "failed"
-            if row.delivery_status in {"bounced", "complained", "failed", "suppressed"}
-            else "sent"
-        )
-        accepted = row.status == "sent"
+    settled = _settle_without_sending(session, row, address, now, metrics)
+    if settled is not None:
         session.commit()
-        return accepted
-    if row.status in {"sent", "dead", "failed", "suppressed"}:
-        accepted = row.status == "sent"
-        session.commit()
-        return accepted
-    if email_policy.is_expired(row, now):
-        _expire_row(session, row, now, metrics)
-        session.commit()
-        return False
-    if row.status == "sending" and row.lease_until and row.lease_until > now:
-        session.commit()
-        return False
-    if row.next_attempt_at > now:
-        session.commit()
-        return False
-    if _notices_cancelled(session, row, now):
-        row.status = "suppressed"
-        row.updated_at = now
-        row.last_error = "Cancelled because a notice was withdrawn or unwatched"
-        _receipt_status(session, row, "suppressed")
-        session.commit()
-        return False
-    if session.get(models.EmailSuppression, address):
-        row.status = "suppressed"
-        row.updated_at = now
-        _receipt_status(session, row, "suppressed")
-        session.commit()
-        return False
+        return settled
     if row.user_id is not None and row.kind != "account_deleted":
         user = session.get(models.User, row.user_id)
-        preference = row.effects.get("preference_key")
-        opted_out = (
-            user is not None
-            and preference
-            and isinstance(user.notification_prefs, dict)
-            and user.notification_prefs.get(preference) is False
-        )
         search_id = row.effects.get("saved_search_id")
         search = session.get(models.SavedSearch, search_id) if search_id else None
-        search_removed = search_id and (search is None or not search.alerts_enabled)
-        if user is None or user.deleted_at is not None or opted_out or search_removed:
+        if _recipient_withdrew(row, user, search):
             row.status = "suppressed"
             _receipt_status(session, row, "suppressed")
             session.commit()
             return False
-    if row.status == "sending":
-        previous = session.get(models.EmailAttempt, (row.id, row.attempts))
-        if previous and previous.finished_at is None:
-            previous.finished_at = now
-            previous.outcome = "unknown"
-            previous.message = "Worker lease expired; acceptance uncertain"
+    _close_lost_attempt(session, row, now)
     attempt_limit = settings.email_max_attempts + row.effects.get("recovery_attempts", 0)
-    if not retry_is_safe(row, now) or row.attempts >= attempt_limit:
-        row.status = "dead"
-        row.last_error = (
-            "Idempotency window exhausted; reconcile with provider before recovery"
-            if not retry_is_safe(row, now)
-            else "Maximum delivery attempts exhausted"
-        )
-        row.updated_at = now
-        _receipt_status(session, row, "failed")
+    if _retire_if_exhausted(session, row, attempt_limit, now):
         session.commit()
         return False
     # Serialize the cap across every worker AND API process. Recompute under
@@ -531,129 +756,17 @@ def attempt_delivery(
         _expire_row(session, row, now, metrics)
         session.commit()
         return False
-    reserve = email_policy.reserve_for(
-        row.kind,
-        digest_reserve=settings.email_digest_reserve,
-        alert_reserve=settings.email_alert_reserve,
-    )
-    used = sent_today(session, now)
-    if used >= max(0, settings.email_daily_budget - reserve):
-        row.status = "queued"
-        row.next_attempt_at = utc_midnight(now) + timedelta(days=1)
-        row.updated_at = now
-        # Keep the historical deferral marker used by digest fairness ranking.
-        for receipt in session.scalars(
-            select(models.Notification).where(models.Notification.outbox_id == row.id)
-        ):
-            receipt.status = "deferred"
-            receipt.meta = {
-                **(receipt.meta or {}),
-                "reason": "budget",
-                "deferred_at": now.isoformat(),
-            }
-        session.commit()
-        if metrics is not None:
-            metrics.deferred_budget += 1
+    if not _reserve_budget(session, row, settings, now, metrics):
         return False
-    session.execute(
-        insert(models.EmailBudgetDay)
-        .values(day=utc_midnight(now).date(), used=used + 1)
-        .on_conflict_do_update(index_elements=["day"], set_={"used": used + 1})
-    )
-    prior_uncertainty = row.uncertain_since
-    row.uncertain_since = prior_uncertainty or now
-    row.attempts += 1
-    row.status = "sending"
-    row.lease_token = uuid.uuid4().hex
-    row.lease_until = now + timedelta(seconds=settings.email_lease_seconds)
-    row.updated_at = now
-    token, number, payload, key = row.lease_token, row.attempts, row.payload, row.dedupe_key
-    user_id, kind = row.user_id, row.kind
-    session.add(models.EmailAttempt(outbox_id=row.id, number=number, started_at=now))
-    session.commit()  # durability boundary: no provider call before this commit
+    lease = _commit_lease(session, row, settings, now)
 
-    _address_lock(session, address)
-    # Deletion waits for this lock through the HTTP call and acceptance commit.
-    if user_id is not None:
-        user = session.scalar(
-            select(models.User)
-            .where(models.User.id == user_id)
-            .with_for_update(read=True, key_share=True)
-            .execution_options(populate_existing=True)
-        )
-        if user is None or (user.deleted_at is not None and kind != "account_deleted"):
-            session.rollback()
-            return False
-    row = session.scalar(
-        select(models.EmailOutbox)
-        .where(models.EmailOutbox.id == row_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
+    row = _relock_leased(session, row_id, address, lease)
+    if row is None:
+        return False
+    result = _call_provider(sender or send_email, lease, metrics)
+    _record_result(
+        session, row, lease, result, attempt_limit=attempt_limit, now=now, metrics=metrics
     )
-    if row is None or row.lease_token != token or row.status != "sending":
-        session.commit()
-        return False
-    if session.get(models.EmailSuppression, address):
-        row.status = "suppressed"
-        _receipt_status(session, row, "suppressed")
-        session.commit()
-        return False
-    submission = Submission(key, payload)
-    context_token = current_submission.set(submission)
-    if metrics is not None:
-        metrics.attempted += 1
-    try:
-        ok = (sender or send_email)(
-            payload["to"][0],
-            payload["subject"],
-            payload.get("html", ""),
-            payload["text"],
-            **({"headers": payload["headers"]} if payload.get("headers") else {}),
-        )
-        # A boolean-only injected sender is supported for existing worker tests.
-        result = submission.result or ProviderResult(
-            code=200 if ok else 503, provider_id=f"fake-{key}" if ok else None
-        )
-    except Exception:
-        # Never log exception text: provider errors can embed bodies/addresses/keys.
-        result = ProviderResult()
-    finally:
-        current_submission.reset(context_token)
-    attempt = session.get(models.EmailAttempt, (row.id, number))
-    attempt.finished_at = now
-    attempt.vendor_code = row.last_code = result.code
-    row.last_error = None if result.provider_id else result.message
-    row.updated_at = now
-    row.lease_token = None
-    row.lease_until = None
-    if result.provider_id:
-        if metrics is not None:
-            metrics.sent += 1
-        attempt.outcome = "sent"
-        _accepted(session, row, result.provider_id, now)
-    else:
-        transient = (
-            result.code is None
-            or result.code < 400
-            or result.code in {408, 429}
-            or result.code >= 500
-            or (result.code == 409 and result.message.startswith("concurrent_idempotent_requests:"))
-        )
-        row.retryable = transient
-        if metrics is not None:
-            if transient:
-                metrics.failed_transient += 1
-            else:
-                metrics.failed_permanent += 1
-        # A definitive rejection cannot have accepted THIS request. Preserve
-        # uncertainty from any earlier request whose response was lost.
-        if result.code is not None and 400 <= result.code < 500 and result.code != 408:
-            row.uncertain_since = prior_uncertainty
-        attempt.message = result.message
-        attempt.outcome = "transient" if transient else "permanent"
-        row.status = "failed" if not transient else "dead" if number >= attempt_limit else "queued"
-        row.next_attempt_at = now + backoff(number, result.retry_after, now)
-        _receipt_status(session, row, "failed")
     session.commit()
     return result.provider_id is not None
 
