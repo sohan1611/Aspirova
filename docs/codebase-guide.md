@@ -200,6 +200,13 @@ an optional second tier (L2). Page HTML is cached by Next.js ISR in R2. When the
 listing, `pipeline/revalidate.py` posts its slug to `frontend/app/api/revalidate/route.ts`, which
 invalidates only that page and the list pages that show it.
 
+In `api/feed.py`, `get_feed` is the outline of the main listing query. `_feed_filters` builds the WHERE
+clauses, `_source_rank` ranks each listing within its source so one source cannot fill a page, and
+`_feed_ordering` builds the ORDER BY for the chosen sort, always ending in `id` so pages never overlap.
+The home page takes a different path: when it asks for logos (`prefer_logos`) on the first page of the
+student sort and `_has_filters` finds nothing narrowed, `landing_feed_rows` in `api/landing.py` picks
+the rows, keeping only companies with a logo and mixing well-known ones with the rest.
+
 ### 4.3 A signed-in action
 
 The browser signs in with Supabase (`frontend/lib/supabase/`, `lib/useSession.ts`) and sends
@@ -227,6 +234,16 @@ Resend webhooks ─► api/delivery.py (signature check) ─► core/email_event
 
 Sent-notification rows are the dedup key, so a re-run never mails the same thing twice. Every bulk
 email carries one-click unsubscribe headers (`core/unsubscribe.py`).
+
+In `core/email_outbox.py`, `send` commits the outbox row and `drain` picks up queued ones later; both
+call `attempt_delivery`, the outline of one attempt. `_settle_without_sending` ends it early if the email
+is already accepted, finished, expired, leased, not due, cancelled or suppressed, and
+`_recipient_withdrew` if the account or saved search is gone or the reader opted out. `_close_lost_attempt`
+marks a crashed worker's attempt as unknown, and `_retire_if_exhausted` stops after too many attempts or
+once a retry could send twice. Under a global advisory lock, `_reserve_budget` takes one of the day's
+slots or defers to tomorrow. `_commit_lease` then commits the lease, slot and attempt: nothing is sent
+before that commit. `_relock_leased` locks the row again and checks that nothing changed, `_call_provider`
+submits the email once, and `_record_result` marks it sent, queued for retry, failed or dead.
 
 The sender modules import `send_email`, `wants` and `already_sent_today` from
 `pipeline/notifications.py`. Tests replace those names on the module that sends, so a test of company
