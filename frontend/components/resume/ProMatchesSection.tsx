@@ -2,8 +2,9 @@
 
 import { ArrowRight, FileSearch, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
-import type { FormEvent, RefObject } from "react";
+import { useRef } from "react";
 import SaveButton from "@/components/SaveButton";
+import { useResumeMatches } from "@/components/resume/useResumeMatches";
 import { summarizeLocation } from "@/lib/location";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,22 +12,16 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/co
 import type { MatchItem } from "@/lib/types";
 
 export function ProMatchesSection({
-  resumeReady,
-  findingMatches,
-  matchesUpsell,
-  submissionError,
-  matches,
-  formRef,
-  onSubmit,
+  resumeText,
+  accessToken,
 }: {
-  resumeReady: boolean;
-  findingMatches: boolean;
-  matchesUpsell: boolean;
-  submissionError: boolean;
-  matches: MatchItem[] | null;
-  formRef: RefObject<HTMLFormElement | null>;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  resumeText: string;
+  accessToken: string;
 }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const { matches, matchesUpsell, submissionError, findingMatches, handleFindMatches } =
+    useResumeMatches(resumeText, accessToken);
+
   return (
     <section aria-labelledby="pro-matches-heading" className="grid gap-6">
       <div className="mx-auto flex w-full max-w-3xl flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
@@ -58,11 +53,11 @@ export function ProMatchesSection({
           </CardDescription>
         </CardHeader>
         <CardContent className="px-5 sm:px-8">
-          <form ref={formRef} onSubmit={onSubmit} aria-busy={findingMatches}>
+          <form ref={formRef} onSubmit={handleFindMatches} aria-busy={findingMatches}>
             <Button
               type="submit"
               size="lg"
-              disabled={findingMatches || !resumeReady}
+              disabled={findingMatches || !resumeText.trim()}
               className="w-full sm:w-auto"
             >
               {findingMatches ? (
