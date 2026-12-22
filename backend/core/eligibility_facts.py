@@ -453,6 +453,45 @@ def _experience_welcome(text: str) -> bool:
     return False
 
 
+def _title_stages(title: str, stated: set[str]) -> set[str]:
+    """Stages the title gives: those its clauses stated, adjusted by new-grad, PhD and intern words."""
+    stages = set(stated)
+    if _TITLE_NEW_GRAD.search(title) and not _TITLE_INTERN.search(title):
+        stages.add("recent_graduate")
+    if _TITLE_PHD.search(title) and _TITLE_INTERN.search(title):
+        stages.add("doctoral")
+    if _TITLE_INTERN.search(title):
+        stages.discard("recent_graduate")
+    return stages
+
+
+def _tag_stages(tag_list: list[str], experience_welcome: bool) -> tuple[list[str], int, int] | None:
+    """Stages the source tags give, with the span of the first such tag in the joined tags."""
+    tag_set = {t.strip().casefold() for t in tag_list}
+    if "experienced professionals" in tag_set or experience_welcome:
+        return None
+    stages = {_TAG_STAGES[t] for t in tag_set if t in _TAG_STAGES}
+    position = 0
+    for tag in tag_list:
+        if _TAG_STAGES.get(tag.strip().casefold()) in stages:
+            return sorted(stages), position, position + len(tag)
+        position += len(tag) + 1
+    return None
+
+
+def _drop_fresher_claim(found: dict[str, dict[str, list]]) -> None:
+    """ "Freshers and candidates with experience" removes only the fresher claim."""
+    for source, rows in list(found["stages"].items()):
+        kept = [(sorted(set(v) - {"recent_graduate"}), s, e) for v, s, e in rows]
+        kept = [row for row in kept if row[0]]
+        if kept:
+            found["stages"][source] = kept
+        else:
+            del found["stages"][source]
+    if not found["stages"]:
+        del found["stages"]
+
+
 def extract_eligibility_facts(
     title: str | None,
     description_raw: str | None,
@@ -476,7 +515,7 @@ def extract_eligibility_facts(
         start, end = _snippet(sources[source], start, end)
         found.setdefault(key, {}).setdefault(source, []).append((values, start, end))
 
-    title_stages: list[tuple[set[str], int, int]] = []
+    title_stages: set[str] = set()
     for source in ("description", "title"):
         text = sources[source]
         preference_sections = _preference_sections(text) if source == "description" else []
@@ -506,7 +545,7 @@ def extract_eligibility_facts(
                 if stages and source == "description":
                     add("stages", sorted(stages), source, offset, end)
                 elif stages:
-                    title_stages.append((stages, offset, end))
+                    title_stages |= stages
 
             if _FINAL_YEAR.search(clause) and not re.search(
                 r"\b(?:graduates?|experience|or\s+recent)\b", clause, re.I
@@ -546,41 +585,19 @@ def extract_eligibility_facts(
     # The title is a fallback for stages only: a description that states the
     # stage is more specific than a title tag such as "(New Grad)".
     if "stages" not in found:
-        title_text = sources["title"]
-        stages = set().union(*(s for s, _, _ in title_stages)) if title_stages else set()
-        if _TITLE_NEW_GRAD.search(title_text) and not _TITLE_INTERN.search(title_text):
-            stages.add("recent_graduate")
-        if _TITLE_PHD.search(title_text) and _TITLE_INTERN.search(title_text):
-            stages.add("doctoral")
-        if _TITLE_INTERN.search(title_text):
-            stages.discard("recent_graduate")
+        stages = _title_stages(sources["title"], title_stages)
         if stages:
-            add("stages", sorted(stages), "title", 0, len(title_text))
+            add("stages", sorted(stages), "title", 0, len(sources["title"]))
 
     # Source tags are the weakest stage evidence: used only when the text says
     # nothing, and never when experienced applicants are also invited.
-    if "stages" not in found and tag_list:
-        tag_set = {t.strip().casefold() for t in tag_list}
-        stages = {_TAG_STAGES[t] for t in tag_set if t in _TAG_STAGES}
-        if "experienced professionals" in tag_set or experience_welcome:
-            stages = set()
-        position = 0
-        for tag in tag_list:
-            if stages and _TAG_STAGES.get(tag.strip().casefold()) in stages:
-                add("stages", sorted(stages), "tags", position, position + len(tag))
-                break
-            position += len(tag) + 1
-    elif experience_welcome and "stages" in found:
-        # "Freshers and candidates with experience" removes only the fresher claim.
-        for source, rows in list(found["stages"].items()):
-            kept = [(sorted(set(v) - {"recent_graduate"}), s, e) for v, s, e in rows]
-            kept = [row for row in kept if row[0]]
-            if kept:
-                found["stages"][source] = kept
-            else:
-                del found["stages"][source]
-        if not found["stages"]:
-            del found["stages"]
+    if "stages" not in found:
+        fallback = _tag_stages(tag_list, experience_welcome)
+        if fallback:
+            stages, start, end = fallback
+            add("stages", stages, "tags", start, end)
+    elif experience_welcome:
+        _drop_fresher_claim(found)
 
     position = 0
     for tag in tag_list:
@@ -978,6 +995,116 @@ def _compact_regions(regions: list[str]) -> list[str]:
     ]
 
 
+def _add_remote_fact(result: dict, key: str, value, raw: str, source: str) -> None:
+    """Record a fact with its quote. Later clauses widen a value; the first quote stays."""
+    evidence = raw.strip()[:160]
+    if not evidence:
+        return
+    if key not in result:
+        result[key] = {"value": value, "evidence": evidence, "source": source}
+    elif isinstance(value, list):
+        result[key]["value"] = sorted(set(result[key]["value"]) | set(value))
+    elif key == "timezones":
+        old = result[key]["value"]
+        result[key]["value"] = {
+            "min": min(old["min"], value["min"]),
+            "max": max(old["max"], value["max"]),
+        }
+    elif key == "visa_sponsorship":
+        # A direct restriction wins a contradictory offer, with its own quote.
+        if value is False and result[key]["value"] is True:
+            result[key] = {"value": False, "evidence": evidence, "source": source}
+
+
+def _remote_clauses(text: str):
+    """Yield (raw, clause) for each clause that is a requirement, not a preference or negation."""
+    preferences = _preference_sections(text)
+    for offset, raw in _clauses(text):
+        clause = _PAREN_PREFERENCE.sub(lambda m: " " * len(m.group()), raw)
+        if any(lo <= offset < hi for lo, hi in preferences) or _PREFERENCE.search(clause):
+            continue
+        if re.search(r"\b(?:may|might|could|possibly)\b", clause, re.I):
+            continue
+        # Set explicit negative restrictions aside, then apply the ordinary
+        # negation guard to whatever remains ("not required", etc.).
+        guard = _VISA_NO.sub(" ", clause)
+        guard = re.sub(r"\bnot\s+remote\b", " ", guard, flags=re.I)
+        if _NEGATION.search(guard) or re.search(r"\b(?:no|never|without|unable)\b", guard, re.I):
+            continue
+        yield raw, clause
+
+
+def _states_remote(clause: str) -> bool:
+    """A "Remote (US)" style label, or "work from anywhere" said of the role itself."""
+    return not re.search(
+        rf"\b(?:not\s+remote|{_INCIDENTAL_MODE_CONTEXT})\b", clause, re.I
+    ) and bool(
+        _REMOTE_REGION_LABEL.search(clause)
+        or re.search(
+            r"^\W*(?:you\s+(?:can|will)\s+)?work\s+(?:from\s+anywhere|anywhere\s+in\s+the\s+world)\b",
+            clause,
+            re.I,
+        )
+    )
+
+
+def _clause_regions(clause: str, *, boilerplate: bool) -> list[str]:
+    """Countries and regions the clause restricts the role to."""
+    regions = set()
+    for match in [] if boilerplate else _REMOTE_PREFIX.finditer(clause):
+        regions.update(_geography(clause[match.end() :]))
+    for match in _GEO_ITEM.finditer(clause):
+        after = clause[match.end() :]
+        if re.match(r"\s+residents?\s+only\b|\s+locals?\s+only\b", after, re.I):
+            regions.update(_geography(match.group()))
+        if re.search(r"\bsituated\s+anywhere\s+in\s+the\s+country\b", clause, re.I):
+            regions.update(_geography(match.group(), countries_only=True))
+    culture = re.search(r"\b(?:culture|remote-first|values|perks?|benefits?)\b", clause, re.I)
+    if (
+        not culture and re.search(r"\b(?:anywhere in the world|work from anywhere)\b", clause, re.I)
+    ) or (
+        re.fullmatch(r"\W*worldwide\W*", clause, re.I)
+        or re.search(
+            r"\b(?:remote|candidates|applicants)\s*(?:[-–:(]|from)?\s*worldwide\b",
+            clause,
+            re.I,
+        )
+    ):
+        regions.add("WORLDWIDE")
+    if re.search(r"\bnot\s+remote\b", clause, re.I):
+        return []
+    return sorted(regions)
+
+
+def _clause_visa_sponsorship(clause: str) -> bool | None:
+    """False for a refusal, True for an offer, None when not stated. A refusal wins."""
+    if _VISA_NO.search(clause):
+        return False
+    return True if _VISA_YES.search(clause) else None
+
+
+def _clause_work_authorizations(
+    clause: str, location: str, *, boilerplate: bool
+) -> list[list[str]]:
+    """One country list per authorization phrase; an empty list means no country was named."""
+    if _EXPORT_US.search(clause):
+        return [["US"]]
+    if boilerplate:
+        return []
+    found = []
+    for match in _AUTHORIZATION.finditer(clause):
+        tail = re.sub(r"^\s+(?:in|for)\s+", "", clause[match.end() :], flags=re.I)
+        countries = _geography(tail, countries_only=True)
+        if not countries:
+            for country_match in _GEO_ITEM.finditer(clause[: match.start()]):
+                if not clause[country_match.end() : match.start()].strip():
+                    countries = _geography(country_match.group(), countries_only=True)
+        if not countries and re.match(r"^(?:that|this)\s+(?:location|country)\b", tail, re.I):
+            countries = _referenced_location_country(location)
+        found.append(countries)
+    return found
+
+
 def _remote_facts(
     sources: dict, meta: dict | None, location: str | None, is_remote: bool | None
 ) -> dict:
@@ -986,57 +1113,13 @@ def _remote_facts(
     mode_evidence: dict[str, dict] = {}
     remote_statement = False
 
-    def add(key: str, value, raw: str, source: str) -> None:
-        evidence = raw.strip()[:160]
-        if not evidence:
-            return
-        if key not in result:
-            result[key] = {"value": value, "evidence": evidence, "source": source}
-        elif isinstance(value, list):
-            result[key]["value"] = sorted(set(result[key]["value"]) | set(value))
-        elif key == "timezones":
-            old = result[key]["value"]
-            result[key]["value"] = {
-                "min": min(old["min"], value["min"]),
-                "max": max(old["max"], value["max"]),
-            }
-        elif key == "visa_sponsorship":
-            # A direct restriction wins a contradictory offer, with its own quote.
-            if value is False and result[key]["value"] is True:
-                result[key] = {"value": False, "evidence": evidence, "source": source}
-
     for source in ("description", "title", "tags"):
-        text = sources[source]
-        preferences = _preference_sections(text)
-        for offset, raw in _clauses(text):
-            clause = _PAREN_PREFERENCE.sub(lambda m: " " * len(m.group()), raw)
-            if any(lo <= offset < hi for lo, hi in preferences) or _PREFERENCE.search(clause):
-                continue
-            if re.search(r"\b(?:may|might|could|possibly)\b", clause, re.I):
-                continue
-            # Recognise explicit negative restrictions, then apply the ordinary
-            # negation guard to whatever remains ("not required", etc.).
-            no_visa = bool(_VISA_NO.search(clause))
-            guard = _VISA_NO.sub(" ", clause)
-            guard = re.sub(r"\bnot\s+remote\b", " ", guard, flags=re.I)
-            if _NEGATION.search(guard) or re.search(
-                r"\b(?:no|never|without|unable)\b", guard, re.I
-            ):
-                continue
+        for raw, clause in _remote_clauses(sources[source]):
             for mode in _work_modes(clause, source):
                 mode_evidence.setdefault(
                     mode, {"value": mode, "evidence": raw.strip()[:160], "source": source}
                 )
-            if not re.search(
-                rf"\b(?:not\s+remote|{_INCIDENTAL_MODE_CONTEXT})\b", clause, re.I
-            ) and (
-                _REMOTE_REGION_LABEL.search(clause)
-                or re.search(
-                    r"^\W*(?:you\s+(?:can|will)\s+)?work\s+(?:from\s+anywhere|anywhere\s+in\s+the\s+world)\b",
-                    clause,
-                    re.I,
-                )
-            ):
+            if _states_remote(clause):
                 remote_statement = True
 
             # Conditional or contingent legal boilerplate ("For positions located in the
@@ -1044,55 +1127,19 @@ def _remote_facts(
             # ability to secure the legal right to work") states no region or existing
             # authorization for this role.
             boilerplate = bool(_LEGAL_BOILERPLATE.search(clause))
-            regions = set()
-            for match in ([] if boilerplate else _REMOTE_PREFIX.finditer(clause)):
-                regions.update(_geography(clause[match.end() :]))
-            for match in _GEO_ITEM.finditer(clause):
-                after = clause[match.end() :]
-                if re.match(r"\s+residents?\s+only\b|\s+locals?\s+only\b", after, re.I):
-                    regions.update(_geography(match.group()))
-                if re.search(r"\bsituated\s+anywhere\s+in\s+the\s+country\b", clause, re.I):
-                    regions.update(_geography(match.group(), countries_only=True))
-            culture = re.search(
-                r"\b(?:culture|remote-first|values|perks?|benefits?)\b", clause, re.I
-            )
-            if (
-                not culture
-                and re.search(r"\b(?:anywhere in the world|work from anywhere)\b", clause, re.I)
-            ) or (
-                re.fullmatch(r"\W*worldwide\W*", clause, re.I)
-                or re.search(
-                    r"\b(?:remote|candidates|applicants)\s*(?:[-–:(]|from)?\s*worldwide\b",
-                    clause,
-                    re.I,
-                )
+            regions = _clause_regions(clause, boilerplate=boilerplate)
+            if regions:
+                _add_remote_fact(result, "remote_regions", regions, raw, source)
+            visa = _clause_visa_sponsorship(clause)
+            if visa is not None:
+                _add_remote_fact(result, "visa_sponsorship", visa, raw, source)
+            for countries in _clause_work_authorizations(
+                clause, sources["location"], boilerplate=boilerplate
             ):
-                regions.add("WORLDWIDE")
-            if regions and not re.search(r"\bnot\s+remote\b", clause, re.I):
-                add("remote_regions", sorted(regions), raw, source)
-
-            if no_visa:
-                add("visa_sponsorship", False, raw, source)
-            elif _VISA_YES.search(clause):
-                add("visa_sponsorship", True, raw, source)
-            if _EXPORT_US.search(clause):
-                add("work_authorization", ["US"], raw, source)
-            elif not boilerplate:
-                for match in _AUTHORIZATION.finditer(clause):
-                    tail = re.sub(r"^\s+(?:in|for)\s+", "", clause[match.end() :], flags=re.I)
-                    countries = _geography(tail, countries_only=True)
-                    if not countries:
-                        for country_match in _GEO_ITEM.finditer(clause[: match.start()]):
-                            if not clause[country_match.end() : match.start()].strip():
-                                countries = _geography(country_match.group(), countries_only=True)
-                    if not countries and re.match(
-                        r"^(?:that|this)\s+(?:location|country)\b", tail, re.I
-                    ):
-                        countries = _referenced_location_country(sources["location"])
-                    add("work_authorization", countries, raw, source)
+                _add_remote_fact(result, "work_authorization", countries, raw, source)
             timezone = _timezone_rule(clause)
             if timezone:
-                add("timezones", timezone, raw, source)
+                _add_remote_fact(result, "timezones", timezone, raw, source)
 
     sponsorship = meta.get("sponsorship") if isinstance(meta, dict) else None
     if isinstance(sponsorship, str) and sponsorship in {
@@ -1100,9 +1147,11 @@ def _remote_facts(
         "Does Not Offer Sponsorship",
         "U.S. Citizenship is Required",
     }:
-        add("visa_sponsorship", sponsorship == "Offers Sponsorship", sponsorship, "tags")
+        _add_remote_fact(
+            result, "visa_sponsorship", sponsorship == "Offers Sponsorship", sponsorship, "tags"
+        )
         if sponsorship == "U.S. Citizenship is Required":
-            add("work_authorization", ["US"], sponsorship, "tags")
+            _add_remote_fact(result, "work_authorization", ["US"], sponsorship, "tags")
     for mode in _work_modes(sources["location"], "location"):
         mode_evidence.setdefault(
             mode,
@@ -1127,7 +1176,7 @@ def _remote_facts(
             first_clause = next(
                 (raw for _, raw in _clauses(sources["location"])), sources["location"]
             )
-            add("remote_regions", location_regions, first_clause, "location")
+            _add_remote_fact(result, "remote_regions", location_regions, first_clause, "location")
         if "remote_regions" in result:
             result["remote_regions"]["value"] = _compact_regions(result["remote_regions"]["value"])
     else:
