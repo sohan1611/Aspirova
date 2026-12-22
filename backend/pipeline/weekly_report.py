@@ -262,12 +262,14 @@ def send_weekly_reports(
     metrics: email_outbox.DeliveryMetrics | None = None,
 ) -> dict[str, int]:
     """Build and send at most one report per eligible user per ISO week."""
+    metrics = metrics if metrics is not None else email_outbox.DeliveryMetrics()
     delivery_now = now
     current = as_utc(now or datetime.now(timezone.utc))
     budget = EmailBudget.for_step(session, current)
     result = {
         "sent": 0,
         "failed": 0,
+        "deferred": 0,
         "skipped_ineligible": 0,
         "skipped_already_sent": 0,
     }
@@ -295,8 +297,7 @@ def send_weekly_reports(
     intro_cache: dict[str, str | None] = {}
 
     for user in recipients:
-        if metrics is not None:
-            metrics.recipients_processed += 1
+        metrics.recipients_processed += 1
         try:
             user = lock_recipient(session, user.id)
             if user is None:
@@ -319,6 +320,7 @@ def send_weekly_reports(
             )
             iso_year, iso_week, _ = current.isocalendar()
             week = f"{iso_year}-W{iso_week:02d}"
+            deferred_before = metrics.deferred_budget
             sent = email_outbox.send(
                 session,
                 send_email,
@@ -346,11 +348,15 @@ def send_weekly_reports(
             )
             if sent:
                 budget.record_sent()
-            result["sent" if sent else "failed"] += 1
+                result["sent"] += 1
+            elif metrics.deferred_budget > deferred_before:
+                budget.deferred += 1
+                result["deferred"] += 1
+            else:
+                result["failed"] += 1
         except Exception:
             session.rollback()
-            if metrics is not None:
-                metrics.selector_errors += 1
+            metrics.selector_errors += 1
             result["failed"] += 1
             continue
         finally:

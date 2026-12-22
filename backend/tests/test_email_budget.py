@@ -14,7 +14,7 @@ from api.main import app
 from core import email_outbox, models
 from core.alert_identity import already_notified, announcement_meta
 from core.config import get_settings
-from core.email_budget import EmailBudget, sent_today
+from core.email_budget import EmailBudget, sent_today, utc_midnight
 from pipeline import notifications as worker
 from pipeline import closing_soon_alerts, company_alerts, saved_search_alerts, weekly_report
 from scripts import notification_worker
@@ -421,6 +421,42 @@ def test_company_alert_deferred_durably_and_retried(db_session, setup, monkeypat
     assert db_session.scalar(select(models.Notification.opportunity_id)) == opportunity.id
 
 
+@pytest.mark.parametrize("with_metrics", [False, True])
+@pytest.mark.parametrize("instant_only", [False, True])
+def test_company_alert_over_budget_counts_as_deferred_not_failed(
+    db_session, setup, monkeypatch, caplog, instant_only, with_metrics
+):
+    user = reader(db_session, setup)
+    db_session.add(models.DreamCompany(user_id=user.id, company_id=setup[2].id))
+    listing(db_session, setup)
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
+    metrics = email_outbox.DeliveryMetrics() if with_metrics else None
+    with caplog.at_level("INFO", logger="core.email_budget"):
+        result = company_alerts.send_company_alerts(
+            db_session, now=NOW, instant_only=instant_only, metrics=metrics
+        )
+    assert (result["deferred"], result["failed"], result["sent"]) == (1, 0, 0)
+    assert not setup[1]
+    row = db_session.scalars(
+        select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id)
+    ).one()
+    assert row.status == "queued" and row.attempts == 0
+    assert row.next_attempt_at == utc_midnight(NOW) + timedelta(days=1)
+    assert "deferred=1" in caplog.text
+    if metrics is not None:
+        assert metrics.deferred_budget == metrics.recipients_processed == 1
+        assert metrics.selector_errors == 0
+
+
+def test_company_alert_provider_rejection_still_counts_as_failed(db_session, setup, monkeypatch):
+    user = reader(db_session, setup)
+    db_session.add(models.DreamCompany(user_id=user.id, company_id=setup[2].id))
+    listing(db_session, setup)
+    monkeypatch.setattr(company_alerts, "send_email", lambda *args, **kwargs: False)
+    result = company_alerts.send_company_alerts(db_session, now=NOW)
+    assert (result["deferred"], result["failed"], result["sent"]) == (0, 1, 0)
+
+
 @pytest.mark.parametrize("kind", ["instant_alert", "saved_search_alert"])
 def test_expired_alert_can_select_the_same_still_eligible_listing(
     db_session, setup, monkeypatch, kind
@@ -471,6 +507,35 @@ def test_weekly_deferral_is_a_durable_intent_not_a_delivery(db_session, setup, m
     monkeypatch.setattr(weekly_report, "_cohort_intro", lambda *args, **kwargs: None)
     email_outbox.drain(db_session, now=NOW + timedelta(days=1), sender=weekly_report.send_email)
     assert db_session.scalar(select(models.Notification.status)) == "sent"
+
+
+@pytest.mark.parametrize("with_metrics", [False, True])
+def test_weekly_report_over_budget_counts_as_deferred_not_failed(
+    db_session, setup, monkeypatch, caplog, with_metrics
+):
+    user = reader(db_session, setup)
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
+    metrics = email_outbox.DeliveryMetrics() if with_metrics else None
+    with caplog.at_level("INFO", logger="core.email_budget"):
+        result = weekly_report.send_weekly_reports(db_session, now=NOW, metrics=metrics)
+    assert (result["deferred"], result["failed"], result["sent"]) == (1, 0, 0)
+    assert not setup[1]
+    row = db_session.scalars(
+        select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id)
+    ).one()
+    assert row.status == "queued" and row.attempts == 0
+    assert row.next_attempt_at == utc_midnight(NOW) + timedelta(days=1)
+    assert "deferred=1" in caplog.text
+    if metrics is not None:
+        assert metrics.deferred_budget == metrics.recipients_processed == 1
+        assert metrics.selector_errors == 0
+
+
+def test_weekly_report_provider_rejection_still_counts_as_failed(db_session, setup, monkeypatch):
+    reader(db_session, setup)
+    monkeypatch.setattr(weekly_report, "send_email", lambda *args, **kwargs: False)
+    result = weekly_report.send_weekly_reports(db_session, now=NOW)
+    assert (result["deferred"], result["failed"], result["sent"]) == (0, 1, 0)
 
 
 def test_saved_notice_defers_email_but_keeps_in_app_and_pending(db_session, setup, monkeypatch):

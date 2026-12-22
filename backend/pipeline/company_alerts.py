@@ -51,6 +51,7 @@ def send_company_alerts(
     instant_only: bool = False,
     metrics: email_outbox.DeliveryMetrics | None = None,
 ) -> dict:
+    metrics = metrics if metrics is not None else email_outbox.DeliveryMetrics()
     delivery_now = now
     now = now or datetime.now(timezone.utc)
     now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
@@ -58,6 +59,7 @@ def send_company_alerts(
     result = {
         "sent": 0,
         "failed": 0,
+        "deferred": 0,
         "skipped_not_eligible": 0,
         "skipped_capped": 0,
         "skipped_already_alerted": 0,
@@ -72,8 +74,7 @@ def send_company_alerts(
         )
     ).all()
     for user in users:
-        if metrics is not None:
-            metrics.recipients_processed += 1
+        metrics.recipients_processed += 1
         user_id = user.id
         try:
             user = lock_recipient(session, user_id)
@@ -164,6 +165,7 @@ def send_company_alerts(
                 now=now,
             )
             meta = announcement_meta(selected, "instant_alert")
+            deferred_before = metrics.deferred_budget
             sent = email_outbox.send(
                 session,
                 send_email,
@@ -184,11 +186,15 @@ def send_company_alerts(
             )
             if sent:
                 budget.record_sent()
-            result["sent" if sent else "failed"] += 1
+                result["sent"] += 1
+            elif metrics.deferred_budget > deferred_before:
+                budget.deferred += 1
+                result["deferred"] += 1
+            else:
+                result["failed"] += 1
         except Exception:
             session.rollback()
-            if metrics is not None:
-                metrics.selector_errors += 1
+            metrics.selector_errors += 1
             result["failed"] += 1
         finally:
             session.commit()
