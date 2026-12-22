@@ -724,3 +724,29 @@ def test_refresh_imports_first_and_survives_one_bad_site(db_session):
     assert summary["checked"] == len(CALENDAR_META)
     assert summary["errors"] == 1
     assert len(CALENDAR_META) == len(ROWS)
+
+
+@pytest.mark.parametrize("slug", ["upsc-nda-i", "upsc-cds-i"])
+def test_an_extended_upsc_deadline_reopens_the_edition_closed_on_the_old_date(db_session, slug):
+    class Unavailable:
+        def fetch(self, url):
+            return CalendarPageResult("inconclusive", error_class="http_error")
+
+    import_calendar(db_session)
+    programme = db_session.scalar(select(Programme).where(Programme.slug == slug))
+    edition = next(item for item in programme.editions if item.year == 2027)
+    # The production row on 23 December 2026: closed on the annual calendar's date.
+    edition.status = "closed"
+    edition.closes_at = at_day(datetime(2026, 12, 22).date(), end=True)
+    edition.verified_at = datetime(2026, 12, 21, 16, 23, tzinfo=IST)
+    db_session.flush()
+
+    refresh_calendar(db_session, Unavailable(), now=datetime(2026, 12, 23, 20, tzinfo=IST))
+    db_session.refresh(edition)
+    assert (edition.status, edition.closes_at) == (
+        "open",
+        at_day(datetime(2026, 12, 24).date(), end=True),
+    )
+    refresh_calendar(db_session, Unavailable(), now=datetime(2026, 12, 25, 9, tzinfo=IST))
+    db_session.refresh(edition)
+    assert edition.status == "closed"
