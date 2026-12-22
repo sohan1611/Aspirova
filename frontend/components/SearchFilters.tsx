@@ -70,6 +70,51 @@ function locationLabel(raw: string): string {
   return `${short ?? ""}${hiddenCount > 0 ? ` +${hiddenCount} more` : ""}`;
 }
 
+function optionLabel(
+  options: readonly { value: string | null; label: string }[],
+  value: string,
+): string {
+  return options.find((option) => option.value === value)?.label ?? value;
+}
+
+/** The chip text for a filter that holds one value. Companies and locations hold several. */
+function filterLabel(
+  key: Exclude<(typeof FILTER_KEYS)[number], "company" | "location">,
+  value: string,
+): Pick<ActiveFilterDescriptor, "humanLabel" | "label"> {
+  if (key === "top") {
+    const topLabel = optionLabel(TOP_OPTIONS, value);
+    return {
+      humanLabel: `Top ${topLabel}`,
+      label: (
+        <>
+          Top <span className="tnum">{topLabel}</span>
+        </>
+      ),
+    };
+  }
+
+  let humanLabel = value;
+  if ((ROLE_FILTER_KEYS as readonly string[]).includes(key)) {
+    humanLabel = roleFilterLabel(key as typeof ROLE_FILTER_KEYS[number], value);
+  } else if (key === "visa") {
+    humanLabel = "I need visa sponsorship";
+  } else if (key === "q") {
+    humanLabel = `Search: "${value}"`;
+  } else if (key === "category") {
+    humanLabel = optionLabel(CATEGORY_OPTIONS, value);
+  } else if (key === "source") {
+    humanLabel = optionLabel(SOURCE_OPTIONS, value);
+  } else if (key === "experience") {
+    humanLabel = optionLabel(EXPERIENCE_OPTIONS, value);
+  } else if (key === "remote") {
+    humanLabel = optionLabel(REMOTE_OPTIONS, value);
+  } else if (key === "sort") {
+    humanLabel = value === "deadline" ? "Closing soon" : "Highest paid";
+  }
+  return { humanLabel, label: humanLabel };
+}
+
 export default function SearchFilters() {
   const searchParams = useSearchParams();
   const { navigate, isFeedPending: isPending } = useFeedNavigation();
@@ -126,48 +171,7 @@ export default function SearchFilters() {
       if (value === null) return [];
       if (key === "sort" && value !== "pay" && value !== "deadline") return [];
 
-      let humanLabel = value;
-      let label: React.ReactNode = value;
-
-      if ((ROLE_FILTER_KEYS as readonly string[]).includes(key)) {
-        humanLabel = roleFilterLabel(key as typeof ROLE_FILTER_KEYS[number], value);
-        label = humanLabel;
-      } else if (key === "visa") {
-        humanLabel = "I need visa sponsorship";
-        label = humanLabel;
-      } else if (key === "q") {
-        humanLabel = `Search: "${value}"`;
-        label = humanLabel;
-      } else if (key === "category") {
-        humanLabel =
-          CATEGORY_OPTIONS.find((option) => option.value === value)?.label ?? value;
-        label = humanLabel;
-      } else if (key === "source") {
-        humanLabel =
-          SOURCE_OPTIONS.find((option) => option.value === value)?.label ?? value;
-        label = humanLabel;
-      } else if (key === "experience") {
-        humanLabel =
-          EXPERIENCE_OPTIONS.find((option) => option.value === value)?.label ?? value;
-        label = humanLabel;
-      } else if (key === "remote") {
-        humanLabel =
-          REMOTE_OPTIONS.find((option) => option.value === value)?.label ?? value;
-        label = humanLabel;
-      } else if (key === "top") {
-        const topLabel =
-          TOP_OPTIONS.find((option) => option.value === value)?.label ?? value;
-        humanLabel = `Top ${topLabel}`;
-        label = (
-          <>
-            Top <span className="tnum">{topLabel}</span>
-          </>
-        );
-      } else if (key === "sort") {
-        humanLabel = value === "deadline" ? "Closing soon" : "Highest paid";
-        label = humanLabel;
-      }
-
+      const { humanLabel, label } = filterLabel(key, value);
       return [{ id: key, label, humanLabel, onRemove: () => updateParam(key, null) }];
     },
   );
