@@ -195,8 +195,8 @@ Browser → Cloudflare Worker (Next.js page in frontend/app/…)
           → Postgres (indexed queries only; nothing heavy on this path)
 ```
 
-`ReadCache` (`core/cache.py`) serves repeat public GETs from an in-process cache (L1), with Upstash as
-an optional second tier (L2). Page HTML is cached by Next.js ISR in R2. When the crawl changes a
+`ReadCacheMiddleware` (`api/middleware.py`) serves repeat public GETs from the cache in `core/cache.py`:
+in-process (L1), with Upstash as an optional second tier (L2). Page HTML is cached by Next.js ISR in R2. When the crawl changes a
 listing, `pipeline/revalidate.py` posts its slug to `frontend/app/api/revalidate/route.ts`, which
 invalidates only that page and the list pages that show it.
 
@@ -306,9 +306,17 @@ loaders, evaluation scripts (`*_eval.py`, `search_benchmark.py`) and founder ope
   backend schema change has exactly one place to land. Server-side list fetches go through
   `listingFetch.ts`, which validates the payload and tags it for revalidation. Query-string parsing for
   each listing page lives beside it (`feedQuery.ts`, `opportunityListingQuery.ts`, `programmesQuery.ts`).
-- **Components** (`frontend/components/`). Feature components are flat in this folder; `ui/` holds
-  generated shadcn primitives (do not hand-edit them beyond styling); `account/` and `calendar/` group
-  the two largest features.
+- **Components** (`frontend/components/`). Feature components are flat in this folder, except for the
+  groups `account/`, `calendar/`, `onboarding/` and `resume/`. `ui/` holds generated shadcn primitives
+  (do not hand-edit them beyond styling). The logic of the larger features is in hooks:
+  - `account/useAccountDeletion.ts`: deleting an account, including resuming after a fresh sign-in.
+  - `resume/useResumeAccount.ts`: skills, exposure and the saved resume's details.
+  - `resume/useResumeFile.ts`: the resume text and the PDF.
+  - `resume/useResumeMatches.ts`: the match finder, behind `AI_FEATURES_ENABLED` (`lib/aiFeatures.ts`),
+    which is off.
+
+  Such a hook sits in the feature's folder beside the components that use it, and those components only
+  render.
 - **Shared data with the backend.** `lib/taxonomy.json` is copied byte for byte into the backend, and CI
   fails if the two differ (`scripts/taxonomy-parity.mjs`, `core/taxonomy.py`).
 - **Prerendered pages must build with the backend down.** Every server fetch has a fallback
