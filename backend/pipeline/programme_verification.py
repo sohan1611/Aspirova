@@ -15,8 +15,6 @@ from time import monotonic
 from time import sleep
 from typing import Literal, NamedTuple
 from urllib.parse import urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
-from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
@@ -24,9 +22,16 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from core import models
-from core.hiring_calendar import CALENDAR_DAY_RE, IST, ParsedDate, parse_calendar_date
+from core.hiring_calendar import (
+    CALENDAR_DAY_RE,
+    IST,
+    ParsedDate,
+    calendar_zone,
+    parse_calendar_date,
+)
 from core.timeutil import as_utc
 from crawlers.common import USER_AGENT
+from crawlers.robots import RobotsCache
 from pipeline.liveness import (
     DEFAULT_CONCURRENCY,
     HTTP_TIMEOUT_SECONDS,
@@ -99,7 +104,7 @@ class CalendarPageFetcher:
         self.sleeper = sleeper
         self.clock = clock
         self.last_request: dict[str, float] = {}
-        self.robots: dict[str, RobotFileParser | None] = {}
+        self.robots = RobotsCache(self._get)
 
     def _get(self, url: str, *, delay: float = 1) -> httpx.Response:
         host = urlsplit(url).hostname
@@ -114,50 +119,29 @@ class CalendarPageFetcher:
             follow_redirects=False,
         )
 
-    def _policy(self, url: str) -> RobotFileParser | None:
-        parts = urlsplit(url)
-        origin = f"{parts.scheme}://{parts.netloc}"
-        if origin not in self.robots:
-            response = self._get(origin + "/robots.txt")
-            policy = RobotFileParser()
-            if response.status_code == 404:
-                policy.parse([])
-            elif response.is_success:
-                policy.parse(response.text.splitlines())
-            else:
-                self.robots[origin] = None
-                return None
-            self.robots[origin] = policy
-        return self.robots[origin]
-
     def fetch(self, url: str) -> CalendarPageResult:
         try:
             for _ in range(6):
                 if urlsplit(url).scheme not in {"https", "http"}:
                     return CalendarPageResult("inconclusive", error_class="bad_scheme")
-                try:
-                    policy = self._policy(url)
-                except httpx.HTTPError:
-                    return CalendarPageResult("inconclusive", error_class="robots_unavailable")
-                if policy is None:
-                    return CalendarPageResult("inconclusive", error_class="robots_unavailable")
-                if not policy.can_fetch(USER_AGENT, url):
+                decision = self.robots.decision(url)
+                if decision == "unreachable":
+                    return CalendarPageResult("inconclusive", error_class="robots_unreachable")
+                if decision == "disallowed":
                     return CalendarPageResult("robots_disallowed", error_class="robots_disallowed")
-                delay = max(1, policy.crawl_delay(USER_AGENT) or policy.crawl_delay("*") or 1)
-                rate = policy.request_rate(USER_AGENT) or policy.request_rate("*")
-                if rate and rate.requests:
-                    delay = max(delay, rate.seconds / rate.requests)
-                response = self._get(url, delay=delay)
+                response = self._get(url, delay=self.robots.delay(url))
                 if response.is_redirect:
                     url = urljoin(url, response.headers.get("location", ""))
                     continue
                 status = response.status_code
                 if status in {404, 410}:
                     return CalendarPageResult("closed", error_class="not_found")
-                if status in {403, 429}:
-                    return CalendarPageResult("inconclusive", error_class=f"http_{status}")
+                if status == 403:
+                    return CalendarPageResult("inconclusive", error_class="access_blocked")
+                if status == 429:
+                    return CalendarPageResult("inconclusive", error_class="rate_limited")
                 if response.is_server_error:
-                    return CalendarPageResult("inconclusive", error_class="http_5xx")
+                    return CalendarPageResult("inconclusive", error_class="server_error")
                 if response.is_client_error:
                     return CalendarPageResult("inconclusive", error_class="http_other_4xx")
                 if not response.is_success:
@@ -211,9 +195,7 @@ def extract_official_calendar_boundaries(
             value = parsed.start if field == "opens_at" else parsed.end
             if value is None or parsed.precision not in {"day", "minute"}:
                 continue
-            local_day = value.astimezone(
-                ZoneInfo(parsed.timezone) if parsed.timezone else IST
-            ).date()
+            local_day = value.astimezone(calendar_zone(parsed.timezone)).date()
             if cycle_start.astimezone(IST).date() <= local_day <= date(cycle_year, 12, 31):
                 key = (value.astimezone(UTC), parsed.precision, parsed.timezone)
                 candidates[field].setdefault(key, parsed)

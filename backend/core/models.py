@@ -347,6 +347,7 @@ class ProgrammeEdition(Base):
     closes_precision: Mapped[str | None] = mapped_column(Text)
     closes_timezone: Mapped[str | None] = mapped_column(Text)
     closes_source_text: Mapped[str | None] = mapped_column(Text)
+    calendar_evidence: Mapped[dict | None] = mapped_column(JSONB)
     source_url: Mapped[str | None] = mapped_column(Text)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)

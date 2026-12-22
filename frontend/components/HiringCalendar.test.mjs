@@ -43,13 +43,14 @@ test("cached calendar date text survives an IST midnight and different browser t
   };
   const initialData = {
     from: initialQuery.from, to: initialQuery.to, items: [item], rolling: [], months: [],
+    last_source_check_on: "2026-12-07",
     loadedAt: initialNow - 7 * 3_600_000, expiresAt: initialNow - 3_600_000,
   };
   const element = React.createElement(HiringCalendar, { initialQuery, initialData, initialNow });
   process.env.TZ = "UTC";
   const serverHtml = renderToString(element);
   assert.match(serverHtml, / · (?:<!-- -->)?today/);
-  assert.match(serverHtml, /7 hours ago/);
+  assert.doesNotMatch(serverHtml, /couldn.t be refreshed|refresh is overdue/);
   assert.doesNotMatch(serverHtml, /your time:/);
 
   systemNow = Date.parse("2026-12-08T07:30:00+05:30");

@@ -36,7 +36,8 @@ export interface CalendarItem {
     status_label: string;
     opens_at: string | null;
     closes_at: string | null;
-    opens_precision: "day" | "month" | null;
+    opens_precision: DeadlinePrecision | null;
+    opens_timezone?: string | null;
     closes_precision: DeadlinePrecision | null;
     closes_timezone?: string | null;
     opens_until: string | null;
@@ -52,19 +53,27 @@ export interface CalendarItem {
     career_linkage: string | null;
     duration_start: string | null;
     verification_note: string | null;
+    reviewed_date_text?: string | null;
     confidence: string | null;
     opening_text: string | null;
     deadline_text: string | null;
+    source_url?: string | null;
     how_to_apply?: string | null;
     event_window?: string | null;
   };
   verified_at: string | null;
+  last_positive_confirmation?: string | null;
+  confirmation_method?: { method: "page_check" | "manual_review"; source_url: string; date: string } | null;
+  confirmation_status?: "confirmed_current" | "historical_trend" | "official_rule" | "unconfirmed";
+  public_status?: CalendarItem["confirmation_status"] | "source_unreachable" | "source_closed";
+  source_issue_since?: string | null;
   is_open_now: boolean;
 }
 
 export interface CalendarResponse {
   loadedAt?: number;
   expiresAt?: number;
+  last_source_check_on?: string | null;
   from: string;
   to: string;
   items: CalendarItem[];
@@ -264,6 +273,10 @@ export function calendarDays(month: string): (string | null)[] {
   return cells;
 }
 
+export function calendarRefreshOverdue(lastCheck: string | null | undefined, today: string): boolean {
+  return !!lastCheck && Date.parse(today) - Date.parse(lastCheck) > 2 * 86_400_000;
+}
+
 export function itemDate(value: string): string {
   return todayIST(new Date(value));
 }
@@ -274,7 +287,7 @@ export function closingDay(edition: CalendarItem["edition"]): string | null {
 
 export function openingInMonth(item: CalendarItem, month: string): boolean {
   if (!item.edition.opens_at) return false;
-  const first = itemDate(item.edition.opens_at).slice(0, 7);
+  const first = deadlineDate(item.edition.opens_at, item.edition.opens_timezone ?? undefined).slice(0, 7);
   const last = item.edition.opens_precision === "month" && item.edition.opens_until
     ? itemDate(item.edition.opens_until).slice(0, 7) : first;
   return first <= month && month <= last;
@@ -284,12 +297,31 @@ export function dateLabel(value: string, precision: "day" | "month" = "day"): st
   return (precision === "day" ? DAY_FORMAT : MONTH_FORMAT).format(new Date(value));
 }
 
-export function calendarVerificationText(verifiedAt: string | null, now: number): string {
-  const verified = verifiedAt ? Date.parse(verifiedAt) : NaN;
-  if (!verifiedAt || !Number.isFinite(verified)) return "Not yet confirmed on the official site";
-  const checked = dateLabel(verifiedAt);
-  return now - verified > 14 * 86_400_000
-    ? `Official page not confirmed since ${checked}` : `Official page checked ${checked}`;
+export function calendarEvidenceText(item: CalendarItem): string {
+  const day = item.source_issue_since ? shortDate(item.source_issue_since) : null;
+  const confirmation = item.confirmation_method;
+  const hasDates = [item.edition.opens_precision, item.edition.closes_precision].some(precision => precision === "day" || precision === "minute");
+  const subject = hasDates ? "Dates were" : "This edition was";
+  const estimate = item.edition.opens_at || item.edition.closes_at
+    ? "Window estimated from past years." : "No dates for the next cycle are published yet.";
+  const checked = confirmation
+    ? `${subject} checked ${confirmation.method === "manual_review" ? "by hand" : "on the official page"} on ${shortDate(confirmation.date)}.`
+    : item.confirmation_status === "historical_trend" ? estimate : "";
+  if (item.public_status === "source_closed") {
+    return `The official source link no longer works.${checked ? ` ${checked}` : ""}`;
+  }
+  if (item.public_status === "source_unreachable") {
+    return `${day ? `We have not been able to open the official page since ${day}` : "We could not open the official page"}.${checked ? ` ${checked}` : ""}`;
+  }
+  if (item.public_status === "confirmed_current") {
+    const dates = item.edition.basis === "tentative" ? " Published application dates are still pending." : "";
+    return `The official notice confirms this edition.${dates}${checked ? ` ${checked}` : ""}`;
+  }
+  if (item.public_status === "official_rule") return "The organiser publishes a recurring schedule.";
+  if (item.public_status === "historical_trend" || (!item.public_status && item.edition.basis === "tentative")) {
+    return estimate;
+  }
+  return "Application dates await confirmation.";
 }
 
 export function programmeSummaryName(programme: Pick<CalendarItem["programme"], "name" | "organiser">): string {
@@ -319,13 +351,17 @@ export function windowText(item: Pick<CalendarItem, "edition"> & { metadata?: Pi
     }
     return text;
   }
-  const opening = boundary(edition.opens_at, null, edition.opens_precision);
+  const openDay = edition.opens_at ? deadlineDate(edition.opens_at, edition.opens_timezone ?? undefined) : null;
+  const opening = openDay && edition.opens_at && edition.opens_precision && edition.opens_precision !== "unknown"
+    ? edition.opens_precision === "month" ? dateLabel(edition.opens_at, "month")
+      : `${shortDate(openDay)} ${openDay.slice(0, 4)}${edition.opens_precision === "minute" ? ` at ${deadlineTimeLabel(edition.opens_at, edition.opens_timezone ?? undefined)}` : ""}`
+    : null;
   const openingEnd = edition.opens_until && edition.opens_at &&
     itemDate(edition.opens_until).slice(0, 7) !== itemDate(edition.opens_at).slice(0, 7)
     ? ` – ${dateLabel(edition.opens_until, "month")}` : "";
   const day = closingDay(edition);
   const tentative = edition.closes_precision === "month" || edition.closes_precision === "unknown";
-  const deadline = day && edition.closes_at && edition.closes_precision
+  const deadline = day && edition.closes_at && edition.closes_precision && edition.closes_precision !== "unknown"
     ? tentative
       ? boundary(edition.closes_at, edition.closes_from, "month")
       : `${dateLabel(`${day}T12:00:00Z`)}${edition.closes_precision === "minute" ? ` at ${deadlineTimeLabel(edition.closes_at, edition.closes_timezone ?? undefined)}` : ""}`
@@ -356,9 +392,9 @@ export function registrationEvents(item: CalendarItem): RegistrationEvent[] {
     { kind: "closes" as const, value: edition.closes_at, other: edition.closes_from, precision: edition.closes_precision },
   ];
   return boundaries.flatMap(({ kind, value, other, precision: storedPrecision }) => {
-    if (!value || !storedPrecision || (kind === "closes" && item.metadata.deadline_rolling)) return [];
-    const zone = kind === "closes" ? edition.closes_timezone ?? undefined : undefined;
-    const precision = storedPrecision === "unknown" ? "month" : storedPrecision;
+    if (!value || !storedPrecision || storedPrecision === "unknown" || (kind === "closes" && item.metadata.deadline_rolling)) return [];
+    const zone = (kind === "closes" ? edition.closes_timezone : edition.opens_timezone) ?? undefined;
+    const precision = storedPrecision;
     const day = deadlineDate(value, zone);
     const otherDay = precision === "month" && other ? deadlineDate(other, zone) : day;
     const from = kind === "closes" ? otherDay : day;
@@ -448,7 +484,7 @@ export function daysUntilDeadline(item: CalendarItem, today: string, now?: Date)
   const day = officialDeadline(item) && closingDay(item.edition);
   if (!day) return null;
   const zone = item.edition.closes_timezone;
-  const officialToday = zone && now && today === todayIST(now) ? deadlineDate(now, zone) : today;
+  const officialToday = now ? deadlineDate(now, zone ?? undefined) : today;
   return (Date.parse(day) - Date.parse(officialToday)) / 86_400_000;
 }
 
@@ -494,7 +530,7 @@ export function officialDeadline(item: CalendarItem): string | null {
 
 export function calendarDeadlineEvent(item: CalendarItem, url: string): DeadlineEvent | null {
   const { edition } = item;
-  if (item.metadata.deadline_rolling) return null;
+  if (item.metadata.deadline_rolling || edition.closes_precision === "unknown") return null;
   const official = officialDeadline(item);
   const deadline = official ?? edition.closes_from ?? edition.closes_at;
   if (!deadline) return null;
@@ -504,7 +540,7 @@ export function calendarDeadlineEvent(item: CalendarItem, url: string): Deadline
     deadline,
     url,
     estimated: false,
-    precision: official ? edition.closes_precision ?? "day" : edition.closes_precision === "unknown" ? "unknown" : "month",
+    precision: official ? edition.closes_precision ?? "day" : "month",
     timezone: edition.closes_timezone,
   };
 }

@@ -2,7 +2,6 @@
 
 from datetime import datetime
 import logging
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -14,10 +13,10 @@ from core.hiring_calendar import (
     CALENDAR_META,
     DEADLINE_FIELDS,
     IST,
-    IST_NAME,
     METADATA,
     ROWS,
     at_day,
+    calendar_zone,
     category_for,
     month_date,
     source_window,
@@ -43,6 +42,8 @@ def _restore_expected_windows(
         )
     )
     for edition in editions:
+        if (edition.calendar_evidence or {}).get("manual_review", {}).get("corrected_dates"):
+            continue
         for field in ("opens_at", "closes_at"):
             boundary = window[field]
             if boundary is None:
@@ -60,7 +61,7 @@ def _restore_expected_windows(
                 setattr(edition, field, window[field])
         elif edition.closes_at is not None:
             edition.closes_precision = "month"
-            edition.closes_timezone = IST_NAME
+            edition.closes_timezone = None
         edition.source_url = edition.source_url or meta["source_url"]
         edition.notes = f"{edition.notes or ''}\n{window['notes']}".strip()
 
@@ -74,6 +75,8 @@ def _restore_opening_windows(session: Session, programme_id: int, meta: dict, wi
         )
     )
     for edition in editions:
+        if (edition.calendar_evidence or {}).get("manual_review", {}).get("corrected_dates"):
+            continue
         notes = edition.notes or ""
         if "calendar_exact_closes_at" in notes:
             continue
@@ -110,7 +113,7 @@ def _restore_opening_windows(session: Session, programme_id: int, meta: dict, wi
         else:
             edition.closes_at = month_date(opening.year, opening.month, end=True)
         edition.closes_precision = "month"
-        edition.closes_timezone = IST_NAME
+        edition.closes_timezone = None
         edition.closes_source_text = window["closes_source_text"]
         if "calendar_deadline_rolling" not in notes:
             edition.notes = f"{notes}\ncalendar_deadline_rolling".strip()
@@ -163,6 +166,11 @@ def _import_row(session: Session, slug: str, meta: dict) -> None:
     # projected editions, while preserving verification timestamps and status.
     _restore_opening_windows(session, programme.id, meta, window)
     _restore_expected_windows(session, programme.id, meta, window)
+    # A current reviewed window takes precedence over the original authored source.
+    if edition is not None and (edition.calendar_evidence or {}).get("manual_review", {}).get(
+        "corrected_dates"
+    ):
+        return
     # A daily import must preserve crawler discoveries and later human checks.
     if edition is not None and edition.status != "expected" and window["status"] == "expected":
         return
@@ -183,7 +191,7 @@ def _import_row(session: Session, slug: str, meta: dict) -> None:
                 and window["closes_precision"] in {"minute", "day"}
                 and edition.closes_at
                 == at_day(
-                    authored_closing.astimezone(ZoneInfo(window["closes_timezone"])).date(),
+                    authored_closing.astimezone(calendar_zone(window["closes_timezone"])).date(),
                     end=True,
                 )
             )

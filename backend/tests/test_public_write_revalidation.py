@@ -101,7 +101,9 @@ def test_catalogue_owners_notify_after_commit(monkeypatch, module, paths, landin
     monkeypatch.setattr(module, "Session", lambda _: nullcontext(session))
     monkeypatch.setattr(module, "notify_changed", events.notify)
     if module is refresh_calendar:
-        monkeypatch.setattr(module, "refresh_calendar", lambda *a: {})
+        monkeypatch.setattr(
+            module, "refresh_calendar", lambda *a: {"errors": 0, "verification": {}}
+        )
         monkeypatch.setattr(module.httpx, "Client", lambda: nullcontext(Mock()))
         monkeypatch.setattr(
             module,

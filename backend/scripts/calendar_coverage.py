@@ -7,7 +7,6 @@ from core.calendar_public import build_calendar, default_calendar_window
 from core.hiring_calendar import (
     CALENDAR_META,
     DATA_DIR,
-    IST_NAME,
     ROWS,
     ROLLING_KINDS,
     at_day,
@@ -49,7 +48,7 @@ def authored_programmes(*, today: date) -> list:
                 break
             year, status = year + 1, "expected"
             opening, closing = projected_boundaries(opening, closing, zone)
-            precision, zone = ("month", IST_NAME) if closing else (None, None)
+            precision, zone = ("month" if closing else None), None
         row = ROWS[meta["row_id"]]
         result.append(
             Programme(

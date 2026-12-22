@@ -6,15 +6,18 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from core.calendar_reviews import CalendarConfirmation
 from core.programme_labels import PROGRAMME_CATEGORY_LABELS
 from core.hiring_calendar import (
     IST,
+    IST_NAME,
     DeadlinePrecision,
     ROWS,
     SLUG_BY_ROW_ID,
     at_day,
     calendar_closing_boundary,
     calendar_metadata,
+    calendar_opening_boundary,
     hard_closing,
     has_rolling_deadline,
     legacy_boundary_precision,
@@ -53,8 +56,10 @@ class CalendarEdition(BaseModel):
     status_label: str
     opens_at: datetime | None
     closes_at: datetime | None
-    opens_precision: Literal["day", "month"] | None
-    closes_precision: DeadlinePrecision | None
+    opens_precision: DeadlinePrecision = "unknown"
+    closes_precision: DeadlinePrecision = "unknown"
+    # Null means the source states no zone.
+    opens_timezone: str | None = None
     closes_timezone: str | None = None
     opens_until: datetime | None = None
     closes_from: datetime | None = None
@@ -77,6 +82,7 @@ class CalendarMetadata(BaseModel):
     duration_start: str | None = None
     verification_note: str | None = None
     confidence: str | None = None
+    reviewed_date_text: str | None = None
     opening_text: str | None = None
     deadline_text: str | None = None
 
@@ -87,6 +93,20 @@ class CalendarItem(BaseModel):
     edition: CalendarEdition
     metadata: CalendarMetadata
     verified_at: datetime | None
+    last_positive_confirmation: date | None = None
+    confirmation_method: CalendarConfirmation | None = None
+    confirmation_status: Literal[
+        "confirmed_current", "historical_trend", "official_rule", "unconfirmed"
+    ] = "unconfirmed"
+    public_status: Literal[
+        "confirmed_current",
+        "historical_trend",
+        "official_rule",
+        "unconfirmed",
+        "source_unreachable",
+        "source_closed",
+    ] = "unconfirmed"
+    source_issue_since: date | None = None
     is_open_now: bool
 
 
@@ -101,6 +121,7 @@ class CalendarResponse(BaseModel):
     items: list[CalendarItem]
     rolling: list[CalendarItem]
     months: list[CalendarMonth]
+    last_source_check_on: date | None = None
 
 
 def _month_bound(meta: dict, edition: ProgrammeEdition, field: str) -> datetime | None:
@@ -137,11 +158,12 @@ def _item(
     now: datetime,
     occurrence: int = 0,
     rolling: bool = False,
+    source_evidence: dict | None = None,
 ) -> CalendarItem:
     rule = meta.get("recurrence")
     official_rule = bool(rule and recurrence_is_official(meta))
     # Standing rules generate occurrences independently of the stored aggregate.
-    stored_precision = edition.closes_precision if not rule else None
+    stored_precision = edition.closes_precision if not rule else rule["precision"]
     deadline_rolling = has_rolling_deadline(meta, edition.notes)
     status = edition.status
     if rule:
@@ -150,7 +172,8 @@ def _item(
     status = official_status(
         status,
         opening,
-        None if deadline_rolling else hard_closing(closing, stored_precision),
+        # A standing rule's stated months are its real window, not an estimate.
+        None if deadline_rolling else hard_closing(closing, None if rule else stored_precision),
         now,
     )
     source = source_window(SLUG_BY_ROW_ID[meta["row_id"]]) if meta else {}
@@ -167,7 +190,49 @@ def _item(
         )
     if (closing is not None or stored_precision == "unknown") and stored_precision is not None:
         precision["closes_at"] = stored_precision
-    is_open = status == "open" and not rolling
+    evidence = edition.calendar_evidence or {}
+    opening_zone = evidence.get("opens_timezone")
+    if opening is not None and not rule:
+        precision["opens_at"] = evidence.get("opens_precision") or precision["opens_at"]
+        if edition.year == meta.get("cycle_year") and opening == source.get("opens_at"):
+            opening_zone = opening_zone or source.get("opens_timezone")
+            precision["opens_at"] = source.get("opens_precision") or precision["opens_at"]
+    closing_zone = edition.closes_timezone if closing and not rule else None
+    if closing_zone == IST_NAME and edition.closes_source_text:
+        parsed = parse_calendar_date(edition.closes_source_text)
+        if parsed.precision == "day" and parsed.timezone is None:
+            closing_zone = None
+    calendar_status = evidence.get("confirmation_status")
+    confirmation = evidence.get("confirmation_method")
+    if official_rule and not confirmation:
+        calendar_status = "official_rule"
+    if not calendar_status:
+        if status == "expected":
+            calendar_status = "historical_trend" if opening or closing else "unconfirmed"
+        elif (
+            not official_rule
+            and edition.year == meta.get("cycle_year")
+            and source.get("status") in {"open", "announced", "closed"}
+            and meta.get("source_checked_on")
+            and meta.get("source_url")
+        ):
+            calendar_status = "confirmed_current"
+            confirmation = {
+                "method": "manual_review",
+                "source_url": meta["source_url"],
+                "date": meta["source_checked_on"],
+            }
+        else:
+            calendar_status = "official_rule" if official_rule else "unconfirmed"
+    review = evidence.get("manual_review") or {}
+    observed = source_evidence or evidence
+    source_status = observed.get("source_status")
+    public_status = (
+        source_status
+        if source_status in {"source_closed", "source_unreachable"}
+        else calendar_status
+    )
+    is_open = status == "open" and not rolling and source_status != "source_closed"
     label = "Rolling" if rolling and status != "closed" else STATUS_LABELS[status]
     return CalendarItem(
         id=f"{programme.slug}:{edition.year}:{occurrence}",
@@ -188,9 +253,10 @@ def _item(
             status_label=label,
             opens_at=opening,
             closes_at=closing,
-            opens_precision=precision["opens_at"],
-            closes_precision=precision["closes_at"],
-            closes_timezone=edition.closes_timezone if closing and not rule else None,
+            opens_precision=precision["opens_at"] or "unknown",
+            closes_precision=precision["closes_at"] or "unknown",
+            opens_timezone=opening_zone,
+            closes_timezone=closing_zone,
             opens_until=(
                 _month_bound(meta, edition, "opens_at")
                 if precision["opens_at"] == "month" and not rule
@@ -205,14 +271,30 @@ def _item(
         ),
         metadata=CalendarMetadata(
             source_cycle_year=meta.get("cycle_year"),
+            source_url=confirmation["source_url"] if confirmation else meta.get("source_url"),
+            source_checked_on=observed.get("source_checked_on") or meta.get("source_checked_on"),
+            verification_note=review.get("note") or meta.get("verification_note"),
+            reviewed_date_text=review.get("date_text"),
             **{
                 key: value
                 for key, value in meta.items()
-                if key in CalendarMetadata.model_fields and key != "deadline_rolling"
+                if key in CalendarMetadata.model_fields
+                and key
+                not in {
+                    "deadline_rolling",
+                    "source_url",
+                    "source_checked_on",
+                    "verification_note",
+                }
             },
             deadline_rolling=deadline_rolling,
         ),
         verified_at=edition.verified_at,
+        last_positive_confirmation=confirmation["date"] if confirmation else None,
+        confirmation_method=confirmation,
+        confirmation_status=calendar_status,
+        public_status=public_status,
+        source_issue_since=observed.get("source_issue_since"),
         is_open_now=is_open,
     )
 
@@ -228,8 +310,13 @@ def build_calendar(
     now: datetime,
 ) -> CalendarResponse:
     items, rolling = [], []
+    last_source_check_on = None
     start_at, end_at = at_day(start), at_day(end, end=True)
     for programme in programmes:
+        for edition in programme.editions:
+            checked = (edition.calendar_evidence or {}).get("source_checked_on")
+            if checked and (last_source_check_on is None or checked > last_source_check_on):
+                last_source_check_on = checked
         if categories and programme.category not in categories:
             continue
         if q and not match_programme(
@@ -238,6 +325,9 @@ def build_calendar(
             continue
         meta = calendar_metadata(programme.slug, programme.name, programme.organiser)
         editions = [edition for edition in programme.editions if edition.status in STATUS_LABELS]
+        source_evidence = next(
+            (e.calendar_evidence for e in editions if e.year == meta.get("cycle_year")), None
+        )
         if meta.get("recurrence") and editions:
             by_year = {edition.year: edition for edition in editions}
             latest = max(editions, key=lambda edition: edition.year)
@@ -263,11 +353,21 @@ def build_calendar(
             default=latest_year,
         )
         for edition in editions:
-            if source_rolling and edition.opens_at is None and edition.closes_at is None:
-                if edition.year != rolling_year:
+            reviewed = (edition.calendar_evidence or {}).get("manual_review") or {}
+            if (source_rolling or reviewed.get("corrected_dates")) and (
+                edition.opens_at is None and edition.closes_at is None
+            ):
+                if edition.year != rolling_year and not reviewed.get("corrected_dates"):
                     continue
                 item = _item(
-                    programme, edition, meta, opening=None, closing=None, now=now, rolling=True
+                    programme,
+                    edition,
+                    meta,
+                    opening=None,
+                    closing=None,
+                    now=now,
+                    rolling=True,
+                    source_evidence=source_evidence,
                 )
                 if (
                     not statuses
@@ -296,8 +396,10 @@ def build_calendar(
                 range_closing = calendar_closing_boundary(
                     closing, edition.closes_timezone if not meta.get("recurrence") else None
                 )
-                right = end_at if unpublished else range_closing or opening
-                if (opening or range_closing) > end_at or right < start_at:
+                opening_zone = (edition.calendar_evidence or {}).get("opens_timezone")
+                range_opening = calendar_opening_boundary(opening, opening_zone)
+                right = end_at if unpublished else range_closing or range_opening
+                if (range_opening or range_closing) > end_at or right < start_at:
                     continue
                 item = _item(
                     programme,
@@ -307,6 +409,7 @@ def build_calendar(
                     closing=closing,
                     now=now,
                     occurrence=index,
+                    source_evidence=source_evidence,
                 )
                 if not statuses or item.edition.status in statuses:
                     items.append(item)
@@ -325,7 +428,7 @@ def build_calendar(
         left, right = at_day(max(start, month)), at_day(min(end, last), end=True)
         count = sum(
             (
-                item.edition.opens_at
+                calendar_opening_boundary(item.edition.opens_at, item.edition.opens_timezone)
                 or calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
             )
             <= right
@@ -333,7 +436,7 @@ def build_calendar(
                 end_at
                 if item.edition.closes_at is None and item.edition.status == "open"
                 else calendar_closing_boundary(item.edition.closes_at, item.edition.closes_timezone)
-                or item.edition.opens_at
+                or calendar_opening_boundary(item.edition.opens_at, item.edition.opens_timezone)
             )
             >= left
             for item in items
@@ -343,7 +446,12 @@ def build_calendar(
             break
         month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
     return CalendarResponse(
-        from_date=start, to_date=end, items=items, rolling=rolling, months=months
+        from_date=start,
+        to_date=end,
+        items=items,
+        rolling=rolling,
+        months=months,
+        last_source_check_on=last_source_check_on,
     )
 
 

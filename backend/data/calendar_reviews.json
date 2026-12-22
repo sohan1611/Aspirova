@@ -1,0 +1,549 @@
+[
+  {
+    "slug": "young-india-fellowship-round-1-final",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.ashoka.edu.in/yif-faqs/",
+    "note": "Round 1 final deadline for the 2027 intake.",
+    "date_text": "10th January, 2027",
+    "corrected_dates": {
+      "closes": "10 Jan 2027"
+    }
+  },
+  {
+    "slug": "mit-msrp",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://oge.mit.edu/msrp/application/",
+    "note": "MIT publishes the opening day and a zoned cutoff.",
+    "date_text": "September 29, 2026 / Tuesday, January 19, 2027 at 11:59 PM ET",
+    "corrected_dates": {
+      "opens": "29 Sep 2026",
+      "closes": "19 Jan 2027 at 11:59 PM ET"
+    }
+  },
+  {
+    "slug": "cern-summer-student",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://careers.cern/jobs/cern-summer-student-programme-2026-member-and-non-member-state/",
+    "note": "The title and SUMM-2027 reference confirm the 2027 edition at the existing URL. The posting gives no opening day.",
+    "date_text": "Before 21/01/2027 at 23:59 (Geneva Time)",
+    "corrected_dates": {
+      "opens": null,
+      "closes": "21 Jan 2027 at 23:59 Geneva Time"
+    }
+  },
+  {
+    "slug": "upsc-nda-i",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/active-examinations/national-defence-academy-and-naval-academy-examination-i-2027/",
+    "note": "UPSC's updated exam page supersedes the original 22 December cutoff. The listed time has no stated zone.",
+    "date_text": "2 Dec 2026 / 24 Dec 2026, 06:00 PM",
+    "corrected_dates": {
+      "opens": "2 Dec 2026",
+      "closes": "24 Dec 2026"
+    }
+  },
+  {
+    "slug": "upsc-cds-i",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/active-examinations/combined-defence-services-examination-i-2027/",
+    "note": "UPSC's updated exam page supersedes the original 22 December cutoff. The listed time has no stated zone.",
+    "date_text": "2 Dec 2026 / 24 Dec 2026, 06:00 PM",
+    "corrected_dates": {
+      "opens": "2 Dec 2026",
+      "closes": "24 Dec 2026"
+    }
+  },
+  {
+    "slug": "upsc-cse",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/uploads/2026/06/Calendar-Year-2027-Engl-200526.pdf",
+    "note": "Commission's 2027 schedule. Notification and deadline may change.",
+    "date_text": "13.01.2027 / 02.02.2027",
+    "corrected_dates": {
+      "opens": "13 Jan 2027",
+      "closes": "2 Feb 2027"
+    }
+  },
+  {
+    "slug": "charpak-summer-training",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_unreachable",
+    "official_url": "https://www.inde.campusfrance.org/france-excellence-charpak-summer-training-scholarship",
+    "note": "Campus France's indexed page describes the award. The official page could not be opened to verify a 2027 application date.",
+    "date_text": null
+  },
+  {
+    "slug": "gandhi-fellowship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://gandhifellowship.org/fellowship/",
+    "note": "The official page identifies June 2027 graduates. An application cutoff was not published on the public programme page.",
+    "date_text": null
+  },
+  {
+    "slug": "jn-tata-endowment",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://jntataendowment.org/",
+    "note": "The published window covers Fall 2026–Spring 2027. The next application window remains unconfirmed.",
+    "date_text": "5th January till 29th March, 2026"
+  },
+  {
+    "slug": "iitk-surge",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://iitk.ac.in/ooa/surge/",
+    "note": "IIT Kanpur labels the next-cycle opening and closing dates as awaiting announcement.",
+    "date_text": "To be announced"
+  },
+  {
+    "slug": "iitr-spark",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://spark.iitr.ac.in/?trk=public_post_reshare-text",
+    "note": "IIT Roorkee confirms the edition. The page gives no fixed registration dates.",
+    "date_text": "SPARK 2027 will launch early next year."
+  },
+  {
+    "slug": "lfx-mentorship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://mentorship.linuxfoundation.org/docs/getting-started/faq",
+    "note": "The FAQ lists typical term dates. Application windows are published per mentorship.",
+    "date_text": "March 1 to May 31 / June 1 to August 31 / September 1 to November 30"
+  },
+  {
+    "slug": "loreal-brandstorm",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://brandstorm.loreal.com/en",
+    "note": "The rules confirm the 2026/2027 competition. The India challenge page requires login for its local cutoff.",
+    "date_text": "The exact deadlines depend on WHERE YOU LIVE."
+  },
+  {
+    "slug": "mlh-fellowship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://fellowship.mlh.com/programs/software-engineering",
+    "note": "MLH lists Spring 2027 cohort dates. Applications close a few weeks before the cohort, with no fixed day stated.",
+    "date_text": "Jan 25 – Apr 16, 2027"
+  },
+  {
+    "slug": "niti-aayog-internship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.niti.gov.in/work-niti/opportunities",
+    "note": "Standing official rule. The stated hours have no explicit timezone.",
+    "date_text": "1st (00:00 hrs) to 10th (23:59 hrs) day of every month"
+  },
+  {
+    "slug": "rbi-research-internship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.rbi.org.in/scripts/Bs_viewcontent.aspx?Id=3496",
+    "note": "Standing windows for January and July intakes, subject to RBI requirements. No particular day or cutoff time is stated.",
+    "date_text": "July-November / January - May"
+  },
+  {
+    "slug": "infosys-hackwithinfy",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.infosys.com/careers/hackwithinfy.html",
+    "note": "The published page covers HackWithInfy 2026 and its qualifiers. It gives no 2027 registration dates.",
+    "date_text": "January 2026 - March 2026 / March 2026 / April 2026"
+  },
+  {
+    "slug": "agniveervayu",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_unreachable",
+    "official_url": "https://iafrecruitment.edcil.co.in/agniveervayu/pdffiles/Advt%20Agniveervayu%2001%20of%2027.pdf",
+    "note": "I could not verify a dated intake 01/2028 notice on the recruitment domains.",
+    "date_text": null
+  },
+  {
+    "slug": "iith-sure",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.iith.ac.in/news/2026/02/27/Summer-Undergraduate-Research-Exposure/",
+    "note": "IIT Hyderabad's 2026 extended deadline. The 2027 application window remains unconfirmed.",
+    "date_text": "14 March 2026"
+  },
+  {
+    "slug": "microsoft-imagine-cup",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://imaginecup.microsoft.com/zh-tw/support/faq",
+    "note": "Microsoft's competition page gives the opening day and its FAQ gives the zoned cutoff.",
+    "date_text": "November 2, 2026 / 11:59 p.m. CST on February 28, 2027",
+    "corrected_dates": {
+      "opens": "2 Nov 2026",
+      "closes": "28 Feb 2027 at 11:59 PM CST"
+    }
+  },
+  {
+    "slug": "young-india-fellowship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.ashoka.edu.in/yif-faqs/",
+    "note": "Ashoka names this the priority deadline, within Round 1.",
+    "date_text": "29th November, 2026",
+    "corrected_dates": {
+      "closes": "29 Nov 2026"
+    }
+  },
+  {
+    "slug": "young-india-fellowship-round-2",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.ashoka.edu.in/yif-faqs/",
+    "note": "Final deadline for the 2027 intake.",
+    "date_text": "21st March, 2027",
+    "corrected_dates": {
+      "closes": "21 Mar 2027"
+    }
+  },
+  {
+    "slug": "inspire-scholarship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://online-inspire.gov.in/",
+    "note": "The original application notice gives the opening date. The portal extended the SHE-2025 call beyond the original 7 December cutoff.",
+    "date_text": "7th November 2026 / 14th December 2026 (23:59 hrs. IST)",
+    "corrected_dates": {
+      "opens": "7 Nov 2026",
+      "closes": "14 Dec 2026 at 23:59 IST"
+    }
+  },
+  {
+    "slug": "afcat-i",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://careerairforce.gov.in/sites/default/files/2026-11/Notification-for-AFCAT-2027.pdf",
+    "note": "Official AFCAT 01/2027 notification. The application line gives hours with no timezone.",
+    "date_text": "12 NOV 26 (1100 Hr) to 11 DEC 26 (2330 Hr)",
+    "corrected_dates": {
+      "opens": "12 Nov 2026",
+      "closes": "11 Dec 2026"
+    }
+  },
+  {
+    "slug": "army-tes-i",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_unreachable",
+    "official_url": "https://employmentnews.gov.in/Issue-No-31.pdf",
+    "note": "The Employment News issue could not be opened. I could not verify the current application window.",
+    "date_text": null
+  },
+  {
+    "slug": "army-agniveer",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.telangana.gov.in/wp-content/uploads/2026/02/Recruitment-Notification-for-AGNIVEER-2027.pdf",
+    "note": "Recruiting year 2027, Secunderabad notice. The 2028 application window remains unconfirmed.",
+    "date_text": "13 FEBRUARY 2026 TO 01 APRIL 2026"
+  },
+  {
+    "slug": "upsc-capf",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/uploads/2026/06/Calendar-Year-2027-Engl-200526.pdf",
+    "note": "Commission's 2027 schedule. Notification and deadline may change.",
+    "date_text": "17.02.2027 / 09.03.2027",
+    "corrected_dates": {
+      "opens": "17 Feb 2027",
+      "closes": "9 Mar 2027"
+    }
+  },
+  {
+    "slug": "upsc-ese",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/active-examinations/engineering-services-preliminary-examination-2027/",
+    "note": "UPSC's notice lists an already elapsed cutoff. The listed time has no stated zone.",
+    "date_text": "16 Sep 2026 / 6 Oct 2026, 06:00 PM",
+    "corrected_dates": {
+      "opens": "16 Sep 2026",
+      "closes": "6 Oct 2026"
+    }
+  },
+  {
+    "slug": "flipkart-runway",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.flipkartcareers.com/students",
+    "note": "Flipkart mentions Runway on its campus page. No current application dates were verified on an organiser domain.",
+    "date_text": null
+  },
+  {
+    "slug": "navy-agniveer",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.joinindiannavy.gov.in/files/Advt_Agniveer_SSR_English.pdf",
+    "note": "The official INET notice is for an earlier round. No 2027 application window was verified.",
+    "date_text": "29 Mar – 10 Apr 25"
+  },
+  {
+    "slug": "ssc-cgl",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf",
+    "note": "SSC's individual 2026 notice supersedes the prior tentative calendar for that edition. No 2027 notice verified.",
+    "date_text": "21.05.2026 to 22.06.2026 / 22.06.2026 (23:00 hours)"
+  },
+  {
+    "slug": "ssc-je",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://ssc.gov.in/api/attachment/uploads/masterData/ExamCalendar/Tentative_Calendar2026_27_08012026.pdf",
+    "note": "SSC's tentative calendar dates pertain to the 2026 exam. No 2027 notice verified.",
+    "date_text": "March 2026 / April 2026"
+  },
+  {
+    "slug": "nhrc-internships",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://nhrc.nic.in/assets/uploads/summer_winter/1776080420_39da71cfc896a687f6f4.pdf#page=2",
+    "note": "Official Summer 2026 application cutoff. No 2027 summer call was verified.",
+    "date_text": "27th April, 2026 (18:00 hours)"
+  },
+  {
+    "slug": "nic-digital-india-summer",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_unreachable",
+    "official_url": "https://dii.nic.in/",
+    "note": "I could not open the Digital India Internship portal or verify a 2027 summer notice on NIC or MeitY pages.",
+    "date_text": null
+  },
+  {
+    "slug": "ssc-chsl",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://ssc.gov.in/api/attachment/uploads/masterData/ExamCalendar/Tentative_Calendar2026_27_08012026.pdf",
+    "note": "SSC's tentative calendar dates pertain to the 2026 exam. No 2027 notice verified.",
+    "date_text": "April 2026 / May 2026"
+  },
+  {
+    "slug": "mlh-fellowship-summer",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://fellowship.mlh.com/programs/software-engineering",
+    "note": "MLH describes rolling applications per batch. The page lists Spring 2027 and gives no Summer 2027 deadline.",
+    "date_text": null
+  },
+  {
+    "slug": "mext-research-scholarship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.in.emb-japan.go.jp/education/Research_Student.html",
+    "note": "The Embassy of Japan in India gives the preliminary deadline for the 2027 intake. No 2028 notice verified.",
+    "date_text": "15 May 2026 at 11:59 p.m."
+  },
+  {
+    "slug": "upsc-cds-ii",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/uploads/2026/06/Calendar-Year-2027-Engl-200526.pdf",
+    "note": "Commission's 2027 schedule. Notification and deadline may change.",
+    "date_text": "12.05.2027 / 01.06.2027",
+    "corrected_dates": {
+      "opens": "12 May 2027",
+      "closes": "1 Jun 2027"
+    }
+  },
+  {
+    "slug": "upsc-nda-ii",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.upsc.gov.in/uploads/2026/06/Calendar-Year-2027-Engl-200526.pdf",
+    "note": "Commission's 2027 schedule. Notification and deadline may change.",
+    "date_text": "12.05.2027 / 01.06.2027",
+    "corrected_dates": {
+      "opens": "12 May 2027",
+      "closes": "1 Jun 2027"
+    }
+  },
+  {
+    "slug": "afcat-ii",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://careerairforce.gov.in/sites/default/files/inline-files/AFCAT-Cycle-02-2026-Notification.pdf",
+    "note": "Official 02/2026 dates. No AFCAT 02/2027 notice was verified.",
+    "date_text": "20 MAY 26 (1100 Hr) to 19 JUN 26 (2330 Hr)"
+  },
+  {
+    "slug": "army-tes-ii",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://employmentnews.gov.in/10-99.pdf",
+    "note": "The Employment News PDF describes an older Technical Entry Scheme entry. No 2028 cutoff verified.",
+    "date_text": null
+  },
+  {
+    "slug": "sbi-po",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://sbi.co.in/documents/77530/52947104/PO%2B25-26_04%2B-%2BHindi.pdf/fca712fa-9613-4da0-765f-97ef7f552cba?t=1752651096600#page=2",
+    "note": "Official prior SBI recruitment advertisement. No 2027 application notice verified.",
+    "date_text": "24.06.2025 से 14.07.2025 तक"
+  },
+  {
+    "slug": "walmart-sparkathon",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://public.walmart.com/content/converge/en_in/sparkathon/terms-conditions.html",
+    "note": "The terms describe the 2025 edition. The official event landing page is available as an information link. No current registration was verified.",
+    "date_text": "June 5, 2025 / July 14, 2025 (end of business day)",
+    "replacement_source_url": "https://public.walmart.com/content/converge/en_in/sparkathon.html"
+  },
+  {
+    "slug": "hul-lime",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://careers.unilever.com/en/early-careers-india-2026",
+    "note": "Unilever mentions L.I.M.E. Season 18 on its 2026 programme page. Dates for Foundation School do not establish L.I.M.E. registration dates.",
+    "date_text": null
+  },
+  {
+    "slug": "mlh-fellowship-fall",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://fellowship.mlh.com/programs/software-engineering",
+    "note": "MLH describes rolling applications per batch. The page lists Spring 2027 and gives no Fall 2027 deadline.",
+    "date_text": null
+  },
+  {
+    "slug": "smart-india-hackathon",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2313055&lang=2&reg=48",
+    "note": "The government release describes 2026 campus nominations. No 2027 application window verified.",
+    "date_text": null
+  },
+  {
+    "slug": "microsoft-swe-india",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://careers.microsoft.com/v2/global/en/students",
+    "note": "Microsoft's early-careers page describes university internships. India SWE applications are role-specific, with no common 2027 cutoff stated.",
+    "date_text": null
+  },
+  {
+    "slug": "microsoft-explore-india",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://careers.microsoft.com/v2/global/en/exploremicrosoft?s=1",
+    "note": "Microsoft confirms the India programme. It lists a programme duration and gives no 2028 application dates.",
+    "date_text": null
+  },
+  {
+    "slug": "salesforce-futureforce-india",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.salesforce.com/company/careers/university/?bc=OTH&price=free",
+    "note": "Salesforce confirms the university programme. No India-wide 2028 application window verified.",
+    "date_text": null
+  },
+  {
+    "slug": "nhrc-winter-internship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://nhrc.nic.in/assets/uploads/summer_winter/1761130984_c2d50603bbcbff9ac67f.pdf",
+    "note": "Prior official cohort dates only. The 2027 winter application window remains unconfirmed.",
+    "date_text": "15th December, 2025 to 9th January, 2026"
+  },
+  {
+    "slug": "nic-digital-india-winter",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_unreachable",
+    "official_url": "https://dii.nic.in/",
+    "note": "I could not open the official portal or independently verify the authored November cutoff.",
+    "date_text": null
+  },
+  {
+    "slug": "pm-internship-scheme",
+    "reviewed_on": "2026-12-23",
+    "outcome": "source_closed",
+    "official_url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2350654&lang=1&reg=22",
+    "note": "The official report confirms Pilot Round 3 is underway. It gives no candidate application dates. The candidate portal did not open, so the replacement is the Ministry's information notice.",
+    "date_text": null,
+    "replacement_source_url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2350654&lang=1&reg=22"
+  },
+  {
+    "slug": "drdo-paid-internships",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://drdo.gov.in/drdo/sites/default/files/vacancy/advtINMAS27032026.pdf#page=1",
+    "note": "This INMAS deadline was lab-specific. No programme-wide current cutoff is published.",
+    "date_text": "30-04-2026"
+  },
+  {
+    "slug": "ibm-research-india-internship",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://research.ibm.com/labs/india",
+    "note": "IBM Research confirms the India lab. No lab-wide 2027 internship opening or cutoff was verified.",
+    "date_text": null
+  },
+  {
+    "slug": "iisc-algorithms-theory",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.csa.iisc.ac.in/cfe-walmart/joinus.html",
+    "note": "The centre describes how to approach research internships. No uniform cycle or cutoff is published.",
+    "date_text": null
+  },
+  {
+    "slug": "infosys-instep",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.infosys.com/instep/internship.html",
+    "note": "Infosys states that InStep runs throughout the year. The page gives no common application deadline.",
+    "date_text": "year-round program"
+  },
+  {
+    "slug": "samsung-prism",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://news.samsung.com/in/samsung-prism-new-industry-academia-program-in-india-to-collaborate-with-engineering-students-on-ai-iot-5g-launched",
+    "note": "Samsung's announcement explains partner-college participation. No central application cutoff was verified.",
+    "date_text": null
+  },
+  {
+    "slug": "google-student-researcher",
+    "reviewed_on": "2026-12-23",
+    "outcome": "confirmed_current",
+    "official_url": "https://www.google.com/about/careers/applications/jobs/results/125423735539671750-student-researcher-2027",
+    "note": "Google's India posting for 2027 gives this deadline, which has passed.",
+    "date_text": "December 4, 2026"
+  },
+  {
+    "slug": "google-swe-india",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.google.com/about/careers/applications/jobs/results/?location=India",
+    "note": "Google posts each India internship separately with its own deadline. No shared 2027 cutoff was found.",
+    "date_text": null
+  },
+  {
+    "slug": "google-girl-hackathon",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.google.com/about/careers/applications/",
+    "note": "No 2027 announcement was found on a Google page.",
+    "date_text": null
+  },
+  {
+    "slug": "tifr-vsrp",
+    "reviewed_on": "2026-12-23",
+    "outcome": "historical_trend",
+    "official_url": "https://www.tifr.res.in/academics/summer_program.php",
+    "note": "No 2027 notice was found for the central Mumbai programme. NCRA and the School of Mathematics run their own programmes.",
+    "date_text": null
+  }
+]

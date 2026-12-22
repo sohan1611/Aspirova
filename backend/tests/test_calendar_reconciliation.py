@@ -403,7 +403,7 @@ def test_refresh_commits_before_gate_and_fails_nonzero(seeded, monkeypatch, capl
                 tags=[],
             )
         )
-        return {"imported": 1, "skipped": 0}
+        return {"imported": 1, "skipped": 0, "errors": 0, "verification": {}}
 
     def reconcile_after_commit(session, *, today):
         with Session(bind=connection, join_transaction_mode="create_savepoint") as observer:

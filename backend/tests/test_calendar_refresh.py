@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from core.calendar_reconciliation import CalendarReconciliation
+from core.calendar_reviews import CalendarReview
 from core.hiring_calendar import (
     CALENDAR_META,
     DATA_DIR,
@@ -525,9 +526,9 @@ def test_redirect_rechecks_robots_on_destination():
 @pytest.mark.parametrize(
     ("status", "outcome", "error_class"),
     [
-        (403, "inconclusive", "http_403"),
-        (429, "inconclusive", "http_429"),
-        (503, "inconclusive", "http_5xx"),
+        (403, "inconclusive", "access_blocked"),
+        (429, "inconclusive", "rate_limited"),
+        (503, "inconclusive", "server_error"),
         (451, "inconclusive", "http_other_4xx"),
         (404, "closed", "not_found"),
         (410, "closed", "not_found"),
@@ -568,7 +569,7 @@ def test_fetch_classifies_unavailable_robots_without_requesting_page():
         assert fetcher.fetch("https://example.org/apply") == (
             "inconclusive",
             None,
-            "robots_unavailable",
+            "robots_unreachable",
         )
 
 
@@ -597,7 +598,7 @@ def test_triage_summary_groups_checks_and_appends_step_summary(tmp_path, monkeyp
         "errors": 4,
         "verification": {
             ("alive", None): ["live"],
-            ("inconclusive", "http_403"): ["zeta", "alpha"],
+            ("inconclusive", "access_blocked"): ["zeta", "alpha"],
             ("robots_disallowed", "robots_disallowed"): ["blocked"],
             ("closed", "not_found"): ["dead"],
         },
@@ -621,7 +622,7 @@ def test_triage_summary_groups_checks_and_appends_step_summary(tmp_path, monkeyp
         "## verification\n\n- Checked 5 programme pages\n- Alive 1\n- Unconfirmed 3\n- Closed 1"
         in report
     )
-    assert "| inconclusive | http_403 | 2 | alpha, zeta |" in report
+    assert "| inconclusive | access_blocked | 2 | alpha, zeta |" in report
     assert "| closed | not_found | 1 | dead |" in report
     assert path.read_text(encoding="utf-8") == "Previous step\n" + report + "\n"
 
@@ -750,3 +751,35 @@ def test_an_extended_upsc_deadline_reopens_the_edition_closed_on_the_old_date(db
     refresh_calendar(db_session, Unavailable(), now=datetime(2026, 12, 25, 9, tzinfo=IST))
     db_session.refresh(edition)
     assert edition.status == "closed"
+
+
+@pytest.mark.parametrize("corrected", [None, {"closes": "1 Mar 2027"}])
+def test_a_review_without_dates_still_lets_the_official_page_supply_them(db_session, corrected):
+    slug = "iitk-surge"
+    review = CalendarReview.model_validate(
+        {
+            "slug": slug,
+            "reviewed_on": "2026-12-23",
+            "outcome": "confirmed_current",
+            "official_url": "https://iitk.ac.in/ooa/surge/",
+            "note": "Next cycle to be announced.",
+            "date_text": "To be announced",
+            **({"corrected_dates": corrected} if corrected else {}),
+        }
+    )
+    url = ROWS[CALENDAR_META[slug]["row_id"]]["official_portal"]
+
+    class Pages:
+        def fetch(self, requested):
+            if requested != url:
+                return CalendarPageResult("inconclusive", error_class="timeout")
+            return CalendarPageResult(
+                "alive", html="<p>SURGE 2027: applications open 1 February 2027</p>"
+            )
+
+    refresh_calendar(
+        db_session, Pages(), now=datetime(2026, 12, 24, tzinfo=IST), reviews={slug: review}
+    )
+    row = db_session.scalar(select(Programme).where(Programme.slug == slug))
+    edition = next(e for e in row.editions if e.year == CALENDAR_META[slug]["cycle_year"])
+    assert edition.opens_at == (None if corrected else datetime(2027, 2, 1, tzinfo=IST))

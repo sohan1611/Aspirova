@@ -110,11 +110,22 @@ def at_day(value: date, *, end: bool = False, zone: tzinfo = IST) -> datetime:
     return datetime.combine(value, time.max if end else time.min, zone)
 
 
+def calendar_zone(zone: str | None) -> tzinfo:
+    """None means the source states no zone; its days then sit on the calendar's IST axis."""
+    return ZoneInfo(zone) if zone else IST
+
+
 def calendar_closing_boundary(closing: datetime | None, zone: str | None) -> datetime | None:
     """Place the official closing day on the calendar's IST date axis."""
     if closing is None or zone is None:
         return closing
-    return at_day(closing.astimezone(ZoneInfo(zone)).date(), end=True)
+    return at_day(closing.astimezone(calendar_zone(zone)).date(), end=True)
+
+
+def calendar_opening_boundary(opening: datetime | None, zone: str | None) -> datetime | None:
+    if opening is None or zone is None:
+        return opening
+    return at_day(opening.astimezone(calendar_zone(zone)).date())
 
 
 def month_date(year: int, month: int, *, end: bool = False) -> datetime:
@@ -178,11 +189,10 @@ def parse_calendar_date(text: str, *, year: int = 2027) -> ParsedDate:
                     month_date(value.year, value.month),
                     month_date(value.year, value.month, end=True),
                     "month",
-                    timezone=IST_NAME,
                     source_text=text,
                 )
             label = day_match["clock_zone"] or day_match["day_zone"]
-            zone_name = DEADLINE_ZONES.get(label.upper(), label) if label else IST_NAME
+            zone_name = DEADLINE_ZONES.get(label.upper(), label) if label else None
             if day_match["clock"]:
                 if not label:
                     raise ValueError("Deadline time has no timezone")
@@ -211,7 +221,6 @@ def parse_calendar_date(text: str, *, year: int = 2027) -> ParsedDate:
                 month_date(start_year, first),
                 month_date(end_year, last, end=True),
                 "month",
-                timezone=IST_NAME,
                 source_text=text,
             )
     except (OverflowError, ValueError, ZoneInfoNotFoundError):
@@ -248,9 +257,9 @@ def source_window(slug: str) -> dict:
     if status == "expected":
         opens_at = month_date(opens_at.year, opens_at.month) if opens_at else None
         if closes_at:
-            local_closing = closes_at.astimezone(ZoneInfo(closes_timezone or IST_NAME))
+            local_closing = closes_at.astimezone(calendar_zone(closes_timezone))
             closes_at = month_date(local_closing.year, local_closing.month, end=True)
-            closes_timezone = IST_NAME
+            closes_timezone = None
     if "opens_at" in override:
         opens_at = override["opens_at"]
     exact_cutoff = closes_precision == "minute" and status != "expected"
@@ -260,7 +269,7 @@ def source_window(slug: str) -> dict:
     if deadline_rolling:
         local_opening = (opening.end or opens_at).astimezone(IST)
         closes_at = month_date(local_opening.year, local_opening.month, end=True)
-        closes_timezone = IST_NAME
+        closes_timezone = None
         notes.append("calendar_deadline_rolling")
     recurrence = meta.get("recurrence")
     if recurrence:
@@ -268,8 +277,10 @@ def source_window(slug: str) -> dict:
         opens_at = min(item[0] for item in occurrences)
         closes_at = max(item[1] for item in occurrences)
         status = "announced" if recurrence_is_official(meta) else "expected"
-        opens_precision = closes_precision = "day" if status == "announced" else "month"
-        closes_timezone = IST_NAME
+        opens_precision = closes_precision = (
+            recurrence["precision"] if status == "announced" else "month"
+        )
+        closes_timezone = None
     elif exact_cutoff:
         notes.append("calendar_exact_closes_at")
     rolling = opens_at is None and closes_at is None
@@ -279,16 +290,13 @@ def source_window(slug: str) -> dict:
         "status": status,
         "opens_at": opens_at,
         "closes_at": closes_at,
-        "opens_precision": (
-            "month"
-            if status == "expected" and opens_at
-            else "day" if opens_precision == "minute" else opens_precision
-        ),
+        "opens_precision": ("month" if status == "expected" and opens_at else opens_precision),
         "closes_precision": (
             "month"
             if closes_at and (status == "expected" or deadline_rolling)
             else closes_precision or "unknown"
         ),
+        "opens_timezone": (opening.timezone if not recurrence and status != "expected" else None),
         "closes_timezone": closes_timezone,
         "closes_source_text": closing.source_text,
         "rolling": rolling,
@@ -315,7 +323,9 @@ def legacy_boundary_precision(
         return None
     if status == "expected":
         return "month"
-    if official_rule or f"calendar_exact_{field}" in (notes or ""):
+    if official_rule and rule:
+        return rule["precision"]
+    if f"calendar_exact_{field}" in (notes or ""):
         return "day"
     precision = rule["precision"] if rule else source.get(field.replace("_at", "_precision"))
     return "month" if precision == "month" else "day"
@@ -383,7 +393,7 @@ def projected_boundaries(
     opening: datetime | None, closing: datetime | None, closes_timezone: str | None = None
 ) -> tuple[datetime | None, datetime | None]:
     opening = shift_year(opening.astimezone(IST)) if opening else None
-    closing_zone = ZoneInfo(closes_timezone) if closes_timezone else IST
+    closing_zone = calendar_zone(closes_timezone)
     closing = shift_year(closing.astimezone(closing_zone)) if closing else None
     return (
         month_date(opening.year, opening.month) if opening else None,

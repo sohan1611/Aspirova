@@ -15,17 +15,25 @@ from sqlalchemy.orm import Session, selectinload
 
 from core.db import make_engine
 from core.calendar_public import build_calendar
+from core.calendar_reviews import (
+    CalendarReview,
+    load_calendar_reviews,
+    record_source_observation,
+    set_confirmation,
+)
 from core.calendar_reconciliation import CalendarReconciliation, reconcile_calendar
 from core.hiring_calendar import (
     DEADLINE_FIELDS,
     IST,
-    IST_NAME,
+    SLUG_BY_ROW_ID,
+    at_day,
     calendar_closing_boundary,
     calendar_metadata,
     hard_closing,
     has_rolling_deadline,
     month_date,
     official_status,
+    parse_calendar_date,
     projected_boundaries,
     projection_needed,
 )
@@ -134,6 +142,7 @@ def apply_page(
     now: datetime,
     cycle_start: datetime,
     deadline_rolling: bool = False,
+    source_url: str | None = None,
 ) -> bool:
     tracked = ("status", "opens_at", *DEADLINE_FIELDS)
     before = tuple(getattr(edition, field) for field in tracked)
@@ -159,6 +168,19 @@ def apply_page(
                 edition.closes_precision = new_closing.precision if new_closing else None
                 edition.closes_timezone = new_closing.timezone if new_closing else None
                 edition.closes_source_text = new_closing.source_text if new_closing else None
+            if source_url:
+                evidence = set_confirmation(
+                    edition.calendar_evidence or {},
+                    method="page_check",
+                    source_url=source_url,
+                    day=now.astimezone(IST).date(),
+                )
+                if new_opening:
+                    evidence.update(
+                        opens_precision=new_opening.precision, opens_timezone=new_opening.timezone
+                    )
+                edition.calendar_evidence = evidence
+                edition.verified_at = now
             notes = edition.notes or ""
             for field in found:
                 marker = f"calendar_exact_{field}"
@@ -169,12 +191,58 @@ def apply_page(
                 opening = edition.opens_at.astimezone(IST)
                 edition.closes_at = month_date(opening.year, opening.month, end=True)
                 edition.closes_precision = "month"
-                edition.closes_timezone = IST_NAME
+                edition.closes_timezone = None
     actual_closing = hard_closing(edition.closes_at, edition.closes_precision)
     if deadline_rolling and "calendar_exact_closes_at" not in (edition.notes or ""):
         actual_closing = None
     edition.status = official_status(edition.status, edition.opens_at, actual_closing, now)
     return before != tuple(getattr(edition, field) for field in tracked)
+
+
+def apply_review(edition: ProgrammeEdition, review: CalendarReview, *, now: datetime) -> bool:
+    """Apply a review once to its authored edition, preserving later observations."""
+    evidence = edition.calendar_evidence or {}
+    authored = review.model_dump(mode="json", exclude_unset=True)
+    if evidence.get("manual_review") == authored:
+        return False
+    evidence = {**evidence, "manual_review": authored}
+    if review.outcome == "confirmed_current":
+        evidence = set_confirmation(
+            evidence,
+            method="manual_review",
+            source_url=str(review.official_url),
+            day=review.reviewed_on,
+        )
+        edition.source_url = str(review.official_url)
+        edition.verified_at = max(
+            edition.verified_at or at_day(review.reviewed_on), at_day(review.reviewed_on)
+        )
+        if edition.status == "expected" and review.corrected_dates is not None:
+            edition.status = "announced"
+            # A historical boundary does not become official with the other one.
+            edition.opens_at = edition.closes_at = None
+            edition.closes_precision = edition.closes_timezone = edition.closes_source_text = None
+        dates = review.corrected_dates
+        if dates is not None and "opens" in dates.model_fields_set:
+            opening = parse_calendar_date(dates.opens or "")
+            edition.opens_at = opening.start
+            evidence.update(opens_precision=opening.precision, opens_timezone=opening.timezone)
+        if dates is not None and "closes" in dates.model_fields_set:
+            closing = parse_calendar_date(dates.closes or "")
+            edition.closes_at = closing.end
+            edition.closes_precision = closing.precision or "unknown"
+            edition.closes_timezone = closing.timezone
+            edition.closes_source_text = dates.closes
+            if edition.status == "closed" and closing.end is not None and closing.end > now:
+                edition.status = "announced"
+            if closing.end and "calendar_exact_closes_at" not in (edition.notes or ""):
+                edition.notes = f"{edition.notes or ''}\ncalendar_exact_closes_at".strip()
+    elif review.outcome == "programme_discontinued":
+        edition.status = "discontinued"
+    elif review.outcome == "historical_trend" and not evidence.get("confirmation_method"):
+        evidence["confirmation_status"] = "historical_trend"
+    edition.calendar_evidence = evidence
+    return True
 
 
 def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) -> bool:
@@ -204,7 +272,6 @@ def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) 
             opens_at=opening,
             closes_at=closing,
             closes_precision="month" if closing else None,
-            closes_timezone=IST_NAME if closing else None,
             source_url=edition.source_url,
             notes=notes,
         )
@@ -215,9 +282,14 @@ def roll_forward(session: Session, edition: ProgrammeEdition, *, now: datetime) 
 
 
 def refresh_calendar(
-    session: Session, fetcher: CalendarPageFetcher, *, now: datetime | None = None
+    session: Session,
+    fetcher: CalendarPageFetcher,
+    *,
+    now: datetime | None = None,
+    reviews: dict[str, CalendarReview] | None = None,
 ) -> CalendarRefreshSummary:
     now = now or datetime.now(IST)
+    reviews = load_calendar_reviews() if reviews is None else reviews
     imported = import_calendar(session)
     summary: CalendarRefreshSummary = {
         "imported": imported["imported"],
@@ -249,8 +321,18 @@ def refresh_calendar(
                 if not editions:
                     continue
                 latest = max(editions, key=lambda edition: edition.year)
+                authored = next((e for e in editions if e.year == meta["cycle_year"]), latest)
+                review = reviews.get(SLUG_BY_ROW_ID[meta["row_id"]])
+                if review and authored.year == meta["cycle_year"]:
+                    summary["updated"] += int(apply_review(authored, review, now=now))
+                    if review.outcome == "programme_discontinued":
+                        programme.is_active = False
+                        continue
+                    if review.replacement_source_url:
+                        programme.url = str(review.replacement_source_url)
+                source_url = programme.url
                 try:
-                    page = fetcher.fetch(programme.url)
+                    page = fetcher.fetch(source_url)
                 except Exception as exc:
                     logger.warning(
                         "Calendar %s fetch failed (%s)", programme.slug, type(exc).__name__
@@ -266,6 +348,13 @@ def refresh_calendar(
                 )
                 if page.liveness != "alive":
                     summary["errors"] += 1
+                authored.calendar_evidence = record_source_observation(
+                    authored.calendar_evidence or {},
+                    url=source_url,
+                    checked_on=now.astimezone(IST).date(),
+                    liveness=page.liveness,
+                    error_class=page.error_class,
+                )
                 for edition in editions:
                     # Intake applications can fall in the preceding year.
                     # Extraction also requires this edition's year in the block.
@@ -279,14 +368,14 @@ def refresh_calendar(
                             if edition is latest
                             and page.liveness == "alive"
                             and not meta.get("recurrence")
+                            and not (edition is authored and review and review.corrected_dates)
                             else None
                         ),
                         now=now,
                         cycle_start=cycle_start,
                         deadline_rolling=has_rolling_deadline(meta, edition.notes),
+                        source_url=source_url,
                     )
-                    if edition is latest and page.liveness == "alive":
-                        edition.verified_at = now
                     summary["updated"] += int(changed)
                     summary["rolled"] += int(roll_forward(session, edition, now=now))
                 session.flush()
@@ -333,7 +422,16 @@ def main() -> None:
         logger.info(
             "Calendar reconciliation %s", json.dumps(reconciliation.to_dict(), sort_keys=True)
         )
-        failed = bool(reconciliation.pending_import or reconciliation.unexplained)
+        source_failures = sum(
+            len(slugs)
+            for (outcome, _), slugs in summary["verification"].items()
+            if outcome != "alive"
+        )
+        failed = bool(
+            reconciliation.pending_import
+            or reconciliation.unexplained
+            or summary["errors"] > source_failures
+        )
     write_summary(summary, reconciliation)
     if failed:
         raise SystemExit(1)
