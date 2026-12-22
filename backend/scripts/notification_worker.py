@@ -14,10 +14,13 @@ Usage:
 
 import argparse
 import logging
+from dataclasses import asdict
 from time import monotonic
 
 from sqlalchemy.orm import Session
 
+from core.cloudflare_email_events import pull_events
+from core.config import get_settings
 from core.db import make_engine
 from core.email_outbox import DeliveryMetrics, drain
 from pipeline.closing_soon_alerts import send_closing_soon_alerts
@@ -26,6 +29,24 @@ from pipeline.notifications import send_daily_digests
 from pipeline.saved_search_alerts import send_saved_search_alerts
 from pipeline.weekly_report import send_weekly_reports
 from scripts.delivery_health import print_queue_health, print_run
+
+
+def collect_delivery_events(session: Session) -> None:
+    """Apply waiting bounces and complaints first. A queue outage never stops sending."""
+    if not get_settings().cloudflare_email_queue_id.strip():
+        return
+    try:
+        counts = asdict(pull_events(session))
+    except Exception as error:
+        session.rollback()
+        print(f"::warning::Email events not collected type={type(error).__name__}", flush=True)
+        return
+    print("email events: " + " ".join(f"{k}={v}" for k, v in counts.items()), flush=True)
+    if counts["errors"] or counts["malformed"]:
+        print(
+            f"::warning::Email events errors={counts['errors']} malformed={counts['malformed']}",
+            flush=True,
+        )
 
 
 def main() -> None:
@@ -64,6 +85,7 @@ def main() -> None:
     deadline = monotonic() + seconds if args.digest else None
     try:
         with Session(make_engine()) as session:
+            collect_delivery_events(session)
             # Every selector also drains due API/founder mail and expired leases.
             drain(session, metrics=metrics, deadline=deadline)
             if args.digest:

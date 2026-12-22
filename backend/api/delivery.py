@@ -15,6 +15,7 @@ from core import models
 from core.config import get_settings
 from core.email_budget import sent_today
 from core.email_events import apply_event
+from core.email_health import provider_health
 from core.email_outbox import utcnow
 
 router = APIRouter()
@@ -71,6 +72,7 @@ def delivery_health(db: Session = Depends(get_db)) -> dict:
         "counts": counts,
         "errors": errors,
         "delivery": delivery,
+        "providers": provider_health(db, now),
         "suppression_count": db.scalar(select(func.count()).select_from(models.EmailSuppression)),
         "budget_used_today": sent_today(db, now),
         "budget": settings.email_daily_budget,
@@ -150,7 +152,7 @@ status.textContent='Budget today: '+data.budget_used_today+' / '+data.budget+
 '; digest reserve: '+data.digest_reserve+'; suppressed addresses: '+data.suppression_count;
 rows('counts',data.counts.map(r=>[r.kind,r.status,r.count]));
 rows('errors',data.errors.map(r=>[r.kind,r.code,r.count]));
-document.getElementById('delivery').textContent='Provider events: '+JSON.stringify(data.delivery);
+document.getElementById('delivery').textContent=JSON.stringify(data.providers,null,2);
 }catch(error){status.textContent=error.message;rows('counts',[]);rows('errors',[])}});
 </script></html>""",
         headers={

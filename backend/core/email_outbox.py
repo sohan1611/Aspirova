@@ -26,6 +26,7 @@ from core.config import Settings, get_settings
 from core.email_budget import sent_today, utc_midnight
 
 SAFE_RETRY_WINDOW = timedelta(hours=23)  # Resend expires keys at 24 h; allow clock margin.
+CLOUDFLARE_ACCOUNT_RETRY_DELAY = timedelta(minutes=15)
 Sender = Callable[..., bool]
 TERMINAL_FAILURES = ("failed", "dead")
 Outbox = models.EmailOutbox
@@ -44,6 +45,9 @@ class DeliveryMetrics:
     recipients_processed: int = 0
     stopped_early: int = 0
     remaining: int = 0
+    cloudflare_throttled: int = 0
+    cloudflare_auth_failures: int = 0
+    cloudflare_uncertain: int = 0
 
     def systemic_failure(self) -> bool:
         return (
@@ -57,12 +61,18 @@ class ProviderResult:
     message: str = "Provider response unavailable; acceptance uncertain"
     provider_id: str | None = None
     retry_after: str | None = None
+    vendor_code: int | None = None
+    uncertain: bool = True
+    suppressed: bool = False
+    hard_bounced: bool = False
 
 
 @dataclass
 class Submission:
     key: str
     payload: dict
+    provider: str
+    kind: str
     result: ProviderResult | None = None
 
 
@@ -247,6 +257,27 @@ def _receipt_status(session: Session, row: models.EmailOutbox, status: str) -> N
     )
 
 
+def suppress_address(session: Session, address: str, reason: str, now: datetime) -> None:
+    """Suppress future sends under the recipient lock, including any pending intents."""
+    session.execute(
+        insert(models.EmailSuppression)
+        .values(address=address, reason=reason, created_at=now)
+        .on_conflict_do_nothing(index_elements=["address"])
+    )
+    for pending in session.scalars(
+        select(Outbox)
+        .where(
+            Outbox.recipient == address,
+            Outbox.provider_id.is_(None),
+            Outbox.status.in_(["queued", "sending", "failed", "dead"]),
+        )
+        .with_for_update()
+    ):
+        pending.status = "suppressed"
+        pending.updated_at = now
+        _receipt_status(session, pending, "suppressed")
+
+
 def _expire_row(
     session: Session, row: Outbox, now: datetime, metrics: DeliveryMetrics | None
 ) -> None:
@@ -417,7 +448,22 @@ def backoff(number: int, retry_after: str | None, now: datetime) -> timedelta:
 
 
 def retry_is_safe(row: models.EmailOutbox, now: datetime) -> bool:
-    return row.uncertain_since is None or now < row.uncertain_since + SAFE_RETRY_WINDOW
+    if row.kind == "delivery_test":
+        return False
+    return row.uncertain_since is None or (
+        row.effects.get("email_provider") != "cloudflare"
+        and now < row.uncertain_since + SAFE_RETRY_WINDOW
+    )
+
+
+def _provider_for(row: Outbox, settings: Settings) -> str:
+    if row.uncertain_since is not None:
+        # Rows predating provider routing could only have used Resend.
+        return row.effects.get("email_provider", "resend")
+    if row.kind == "delivery_test":
+        return "cloudflare"
+    group = email_policy.provider_group(row.kind)
+    return "cloudflare" if group in settings.email_cloudflare_groups.split(",") else "resend"
 
 
 @dataclass(frozen=True)
@@ -431,6 +477,7 @@ class _Lease:
     user_id: uuid.UUID | None
     kind: str
     prior_uncertainty: datetime | None
+    provider: str
 
 
 def _recipient_withdrew(
@@ -504,17 +551,75 @@ def _retire_if_exhausted(
     session: Session, row: models.EmailOutbox, attempt_limit: int, now: datetime
 ) -> bool:
     """Mark the intent dead once it is out of safe retries or attempts. Caller commits."""
-    if retry_is_safe(row, now) and row.attempts < attempt_limit:
+    # Cloudflare uncertainty is settled separately, before applying the usual attempt cap.
+    resend_expired = (
+        row.uncertain_since is not None
+        and row.effects.get("email_provider") != "cloudflare"
+        and not retry_is_safe(row, now)
+    )
+    if not resend_expired and row.attempts < attempt_limit:
         return False
     row.status = "dead"
     row.last_error = (
         "Idempotency window exhausted; reconcile with provider before recovery"
-        if not retry_is_safe(row, now)
+        if resend_expired
         else "Maximum delivery attempts exhausted"
     )
     row.updated_at = now
     _receipt_status(session, row, "failed")
     return True
+
+
+def _settle_cloudflare_uncertainty(session: Session, row: Outbox, now: datetime) -> bool:
+    """Park an ambiguous send for reconciliation, or allow the one account retry."""
+    retry_at = row.uncertain_since + CLOUDFLARE_ACCOUNT_RETRY_DELAY
+    allow_retry = (
+        email_policy.provider_group(row.kind) == "account"
+        and row.kind != "delivery_test"
+        and not row.effects.get("cloudflare_recovery_used")
+    )
+    if allow_retry and now >= retry_at:
+        return False
+    row.status = "queued" if allow_retry else "failed"
+    row.retryable = allow_retry
+    row.last_error = (
+        "Cloudflare acceptance uncertain. Waiting for an email event before account retry."
+        if allow_retry
+        else "Cloudflare acceptance uncertain. Automatic retries stopped."
+    )
+    if allow_retry:
+        row.next_attempt_at = retry_at
+    row.updated_at = now
+    row.lease_until = None
+    row.lease_token = None
+    _receipt_status(session, row, "failed")
+    return True
+
+
+def _defer_budget(
+    session: Session, row: Outbox, now: datetime, metrics: DeliveryMetrics | None
+) -> None:
+    if row.kind == "delivery_test":
+        row.status = "failed"
+        row.retryable = False
+        row.last_error = "Daily email budget reached"
+        row.updated_at = now
+        return
+    row.status = "queued"
+    row.next_attempt_at = utc_midnight(now) + timedelta(days=1)
+    row.updated_at = now
+    # Keep the historical deferral marker used by digest fairness ranking.
+    for receipt in session.scalars(
+        select(models.Notification).where(models.Notification.outbox_id == row.id)
+    ):
+        receipt.status = "deferred"
+        receipt.meta = {
+            **(receipt.meta or {}),
+            "reason": "budget",
+            "deferred_at": now.isoformat(),
+        }
+    if metrics is not None:
+        metrics.deferred_budget += 1
 
 
 def _reserve_budget(
@@ -535,22 +640,8 @@ def _reserve_budget(
     )
     used = sent_today(session, now)
     if used >= max(0, settings.email_daily_budget - reserve):
-        row.status = "queued"
-        row.next_attempt_at = utc_midnight(now) + timedelta(days=1)
-        row.updated_at = now
-        # Keep the historical deferral marker used by digest fairness ranking.
-        for receipt in session.scalars(
-            select(models.Notification).where(models.Notification.outbox_id == row.id)
-        ):
-            receipt.status = "deferred"
-            receipt.meta = {
-                **(receipt.meta or {}),
-                "reason": "budget",
-                "deferred_at": now.isoformat(),
-            }
+        _defer_budget(session, row, now, metrics)
         session.commit()
-        if metrics is not None:
-            metrics.deferred_budget += 1
         return False
     session.execute(
         insert(models.EmailBudgetDay)
@@ -561,12 +652,22 @@ def _reserve_budget(
 
 
 def _commit_lease(
-    session: Session, row: models.EmailOutbox, settings: Settings, now: datetime
+    session: Session, row: models.EmailOutbox, settings: Settings, now: datetime, provider: str
 ) -> _Lease:
     """Lease the row and commit it with its budget slot and attempt record."""
     prior_uncertainty = row.uncertain_since
     row.uncertain_since = prior_uncertainty or now
     row.attempts += 1
+    row.effects = {
+        **row.effects,
+        "email_provider": provider,
+        "attempt_providers": {
+            **row.effects.get("attempt_providers", {}),
+            str(row.attempts): provider,
+        },
+    }
+    if provider == "cloudflare" and prior_uncertainty is not None:
+        row.effects = {**row.effects, "cloudflare_recovery_used": True}
     row.status = "sending"
     row.lease_token = uuid.uuid4().hex
     row.lease_until = now + timedelta(seconds=settings.email_lease_seconds)
@@ -579,6 +680,7 @@ def _commit_lease(
         user_id=row.user_id,
         kind=row.kind,
         prior_uncertainty=prior_uncertainty,
+        provider=provider,
     )
     session.add(models.EmailAttempt(outbox_id=row.id, number=lease.number, started_at=now))
     session.commit()  # durability boundary: no provider call before this commit
@@ -627,7 +729,7 @@ def _call_provider(
 ) -> ProviderResult:
     """Submit the leased payload once. Any exception means acceptance is uncertain."""
     payload = lease.payload
-    submission = Submission(lease.key, payload)
+    submission = Submission(lease.key, payload, lease.provider, lease.kind)
     context_token = current_submission.set(submission)
     if metrics is not None:
         metrics.attempted += 1
@@ -663,7 +765,7 @@ def _record_result(
     """Close the attempt and lease, then accept, requeue or fail. Caller commits."""
     attempt = session.get(models.EmailAttempt, (row.id, lease.number))
     attempt.finished_at = now
-    attempt.vendor_code = row.last_code = result.code
+    attempt.vendor_code = row.last_code = result.vendor_code or result.code
     row.last_error = None if result.provider_id else result.message
     row.updated_at = now
     row.lease_token = None
@@ -673,6 +775,19 @@ def _record_result(
             metrics.sent += 1
         attempt.outcome = "sent"
         _accepted(session, row, result.provider_id, now)
+        if lease.provider == "cloudflare":
+            row.uncertain_since = None
+        if result.hard_bounced:
+            row.status = "failed"
+            row.delivery_status = "bounced"
+            row.retryable = False
+            row.last_error = "Provider reported a hard bounce"
+            suppress_address(session, row.recipient, "bounced", now)
+        return
+    if lease.provider == "cloudflare":
+        _record_cloudflare_failure(
+            session, row, lease, attempt, result, attempt_limit, now, metrics
+        )
         return
     transient = (
         result.code is None
@@ -695,6 +810,72 @@ def _record_result(
     attempt.outcome = "transient" if transient else "permanent"
     row.status = (
         "failed" if not transient else "dead" if lease.number >= attempt_limit else "queued"
+    )
+    row.next_attempt_at = now + backoff(lease.number, result.retry_after, now)
+    _receipt_status(session, row, "failed")
+
+
+def _record_cloudflare_failure(
+    session: Session,
+    row: Outbox,
+    lease: _Lease,
+    attempt: models.EmailAttempt,
+    result: ProviderResult,
+    attempt_limit: int,
+    now: datetime,
+    metrics: DeliveryMetrics | None,
+) -> None:
+    code = result.code
+    if metrics is not None:
+        metrics.cloudflare_throttled += int(code == 429)
+        metrics.cloudflare_auth_failures += int(code in {401, 403})
+        metrics.cloudflare_uncertain += int(result.uncertain)
+    attempt.message = result.message
+    if not result.uncertain:
+        row.uncertain_since = lease.prior_uncertainty
+    if result.suppressed:
+        attempt.outcome = "permanent"
+        row.status = "suppressed"
+        row.delivery_status = "suppressed"
+        row.retryable = False
+        _receipt_status(session, row, "suppressed")
+        suppress_address(session, row.recipient, "suppressed", now)
+        return
+    if code == 429:
+        # Cloudflare uses 429 for its unpublished daily limit too. Waiting it out
+        # must not use up the message's own attempts.
+        attempt_limit += 1
+        row.effects = {
+            **row.effects,
+            "cloudflare_throttled_attempts": row.effects.get("cloudflare_throttled_attempts", 0)
+            + 1,
+        }
+        if email_policy.provider_group(row.kind) == "digest":
+            attempt.outcome = "transient"
+            _defer_budget(session, row, now, metrics)
+            return
+    transient = (
+        code is None
+        or code < 400
+        or code in {408, 429}
+        or code >= 500
+        or (code == 409 and result.vendor_code == 10206)
+    )
+    attempt.outcome = "unknown" if result.uncertain else "transient" if transient else "permanent"
+    if metrics is not None:
+        metrics.failed_transient += int(transient)
+        metrics.failed_permanent += int(not transient)
+    if row.uncertain_since is not None:
+        _settle_cloudflare_uncertainty(session, row, now)
+        return
+    # A rejected token or unready account says nothing about the message. Park it
+    # where delivery_health requeue can recover it once the setup is fixed.
+    setup_failure = code in {401, 403, 404}
+    row.retryable = (transient or setup_failure) and row.kind != "delivery_test"
+    row.status = (
+        "failed"
+        if not row.retryable
+        else "dead" if setup_failure or lease.number >= attempt_limit else "queued"
     )
     row.next_attempt_at = now + backoff(lease.number, result.retry_after, now)
     _receipt_status(session, row, "failed")
@@ -744,7 +925,20 @@ def attempt_delivery(
             session.commit()
             return False
     _close_lost_attempt(session, row, now)
-    attempt_limit = settings.email_max_attempts + row.effects.get("recovery_attempts", 0)
+    provider = _provider_for(row, settings)
+    if provider == "cloudflare" and row.uncertain_since is not None:
+        if _settle_cloudflare_uncertainty(session, row, now):
+            if metrics is not None:
+                metrics.cloudflare_uncertain += 1
+            session.commit()
+            return False
+    attempt_limit = (
+        1
+        if row.kind == "delivery_test"
+        else settings.email_max_attempts
+        + row.effects.get("recovery_attempts", 0)
+        + row.effects.get("cloudflare_throttled_attempts", 0)
+    )
     if _retire_if_exhausted(session, row, attempt_limit, now):
         session.commit()
         return False
@@ -756,9 +950,18 @@ def attempt_delivery(
         _expire_row(session, row, now, metrics)
         session.commit()
         return False
+    if (
+        provider == "cloudflare"
+        and metrics is not None
+        and metrics.cloudflare_throttled
+        and email_policy.provider_group(row.kind) == "digest"
+    ):
+        _defer_budget(session, row, now, metrics)
+        session.commit()
+        return False
     if not _reserve_budget(session, row, settings, now, metrics):
         return False
-    lease = _commit_lease(session, row, settings, now)
+    lease = _commit_lease(session, row, settings, now, provider)
 
     row = _relock_leased(session, row_id, address, lease)
     if row is None:
@@ -938,5 +1141,9 @@ def requeue_dead(
             row.updated_at = now
             # Recovery grants another bounded set of attempts; attempt numbers
             # remain monotonic so history and daily budget can never be erased.
-            row.effects = {**row.effects, "recovery_attempts": row.attempts}
+            row.effects = {
+                **row.effects,
+                "recovery_attempts": row.attempts
+                - row.effects.get("cloudflare_throttled_attempts", 0),
+            }
     return counts

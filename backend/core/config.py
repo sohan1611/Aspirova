@@ -6,7 +6,7 @@ is hard-coded (Doc 08 sec 2).
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -144,6 +144,13 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     resend_from_email: str = ""
     resend_from_name: str = "Aspirova"
+    cloudflare_email_account_id: str = ""
+    cloudflare_email_api_token: str = ""
+    cloudflare_email_queue_id: str = ""
+    email_from_address: str = ""
+    email_from_name: str = ""
+    email_digest_from_address: str = ""
+    email_cloudflare_groups: str = ""
     # Free-plan application cap; leave headroom for external Auth SMTP.
     email_daily_budget: int = Field(default=85, ge=0)
     email_digest_reserve: int = Field(default=10, ge=0)
@@ -159,6 +166,21 @@ class Settings(BaseSettings):
     # return ok to the visitor - never surface an internal delivery gap on
     # a public marketing page) but logged instead of emailed.
     waitlist_notify_email: str = ""
+
+    @field_validator("email_cloudflare_groups")
+    @classmethod
+    def validate_cloudflare_groups(cls, value: str) -> str:
+        groups = {part.strip() for part in value.split(",") if part.strip()}
+        if groups - {"alerts", "account", "digest"}:
+            raise ValueError("EMAIL_CLOUDFLARE_GROUPS must contain only alerts, account, digest")
+        return ",".join(sorted(groups))
+
+    @field_validator(
+        "email_daily_budget", "email_digest_reserve", "email_alert_reserve", mode="before"
+    )
+    @classmethod
+    def blank_email_budget_default(cls, value, info: ValidationInfo):
+        return cls.model_fields[info.field_name].default if value == "" else value
 
     @property
     def cors_origins_list(self) -> list[str]:

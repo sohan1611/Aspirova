@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.db import make_engine
+from core.email_health import provider_health
 from core.email_outbox import (
     DeliveryMetrics,
     classify,
@@ -24,11 +25,17 @@ from core.email_outbox import (
     expire_queued,
     queue_health,
     requeue_dead,
+    utcnow,
 )
 
 
 def print_run(metrics: DeliveryMetrics) -> None:
     print("email delivery: " + " ".join(f"{k}={v}" for k, v in asdict(metrics).items()), flush=True)
+    if metrics.cloudflare_auth_failures:
+        print(
+            f"::error::Cloudflare email authorization failures={metrics.cloudflare_auth_failures}",
+            flush=True,
+        )
 
 
 def print_queue_health(session: Session) -> None:
@@ -68,7 +75,14 @@ def _run_command(args: argparse.Namespace, metrics: DeliveryMetrics) -> None:
                 .group_by(models.EmailOutbox.status, models.EmailOutbox.kind)
                 .order_by(models.EmailOutbox.kind, models.EmailOutbox.status)
             )
-            print(json.dumps([{"status": s, "kind": k, "count": n} for s, k, n in rows]))
+            print(
+                json.dumps(
+                    {
+                        "counts": [{"status": s, "kind": k, "count": n} for s, k, n in rows],
+                        "providers": provider_health(session, utcnow()),
+                    }
+                )
+            )
         elif args.command == "requeue":
             counts = requeue_dead(session, apply=args.apply)
             session.commit() if args.apply else session.rollback()

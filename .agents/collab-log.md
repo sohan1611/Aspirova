@@ -1209,6 +1209,12 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Claude: an unstated timezone was sent as text the live site cannot parse, now null; restored windows opening on their stated day, which a changed test had hidden; reviewed the four programmes left unnamed; sites closed to crawlers no longer show as unreachable; undated programmes no longer claim an estimated window.
 - Verified: full backend suite, 457 site tests, a refresh against 169 official pages on a local database, the page and exports in a browser.
 
+## 2026-12-23 IST — Launch PDF order D: email through Cloudflare (Codex, then Claude)
+- Task: F01 and F02 from the launch-readiness PDF. A switchable Cloudflare transport, off by default.
+- Codex: one round, stopped by its usage limit. Transport, event intake, health counts and the founder scripts; no tests, workflows or docs.
+- Claude: reviewed it line by line; a token or permission problem now parks mail for recovery instead of losing it; throttling no longer uses up an email's retries; the worker collects events before sending; added workflow settings, the drill, tests and docs.
+- Verified: fake HTTP only, two broken-rule checks caught by the tests. No real email sent.
+
 ## 2026-12-23 18:10 — Work order: feed indexes (Claude → Codex)
 - Task: two concurrent indexes so job lists and similar jobs stop unpacking long stored text, with plan tests.
 - Codex: migration `d4e7c2a9b6f1`, model declarations, three tests, a decision row.
