@@ -1,13 +1,12 @@
 "use client";
 
 import type { User } from "@supabase/supabase-js";
-import { Check, ChevronDown, Compass, Gauge, GraduationCap, Loader2, Lock, Pencil, UserRound } from "lucide-react";
+import { Check, Compass, Gauge, GraduationCap, Loader2, Lock, Pencil, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "@/lib/toast";
+import CollegeField from "@/components/account/CollegeField";
 import { EmptyState, Meter, SectionHeader, SettingsCard, SettingsRow } from "@/components/account/primitives";
-import { CollegePicker } from "@/components/CollegePicker";
-import { CountryPicker } from "@/components/CountryPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -78,7 +77,6 @@ export default function ProfileSection({
   const [college, setCollege] = useState(
     () => readProfileDraft(user.id)?.college ?? account.college ?? "",
   );
-  const [collegeEntryMode, setCollegeEntryMode] = useState<"list" | "manual">("list");
   const [graduationYear, setGraduationYear] = useState(
     () => readProfileDraft(user.id)?.graduationYear ?? account.graduation_year?.toString() ?? "",
   );
@@ -144,7 +142,6 @@ export default function ProfileSection({
     void storeCountryCode(code, accessToken).catch(() => {
       toast.error("Saved on this device, but we couldn't sync your country to your account.");
     });
-    setCollegeEntryMode("list");
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -197,107 +194,15 @@ export default function ProfileSection({
         <SettingsCard icon={GraduationCap} title="Academics" description="Used to surface programmes and roles for your stage.">
           <div className="divide-y divide-border">
             <SettingsRow label="College" htmlFor="account-college" align="start">
-              <div className="grid content-start gap-2.5">
-                {!hydrated ? (
-                  <Button
-                    id="account-college"
-                    type="button"
-                    variant="outline"
-                    disabled
-                    className="w-full justify-between font-normal"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {college.trim() ? college : "Select your college"}
-                    </span>
-                    <ChevronDown
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  </Button>
-                ) : collegeEntryMode === "manual" ? (
-                  <>
-                    <Input
-                      id="account-college"
-                      value={college}
-                      maxLength={120}
-                      onChange={(event) => setCollege(event.target.value)}
-                      placeholder="Your college"
-                    />
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="min-h-11 w-fit px-0 text-muted-foreground sm:h-auto sm:min-h-0"
-                      onClick={() => setCollegeEntryMode("list")}
-                    >
-                      Choose from list
-                    </Button>
-                  </>
-                ) : selectedCountry ? (
-                  <CollegePicker
-                    id="account-college"
-                    countryCode={selectedCountry.code}
-                    value={college}
-                    onSelect={(selectedCollege) => setCollege(selectedCollege)}
-                    onOther={() => setCollegeEntryMode("manual")}
-                  />
-                ) : (
-                  <>
-                    <CountryPicker value={null} onSelect={handleCountrySelect}>
-                      <Button
-                        id="account-college"
-                        type="button"
-                        variant="outline"
-                        className="w-full justify-between font-normal"
-                      >
-                        <span>Choose your country</span>
-                        <ChevronDown
-                          className="shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    </CountryPicker>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="min-h-11 w-fit px-0 text-muted-foreground sm:h-auto sm:min-h-0"
-                      onClick={() => setCollegeEntryMode("manual")}
-                    >
-                      Enter manually
-                    </Button>
-                  </>
-                )}
-                {hydrated && selectedCountry && collegeEntryMode === "list" && (
-                  <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    <span>Showing colleges in {selectedCountry.name}</span>
-                    <span aria-hidden="true">·</span>
-                    <CountryPicker
-                      value={selectedCountry.code}
-                      onSelect={handleCountrySelect}
-                    >
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="xs"
-                        className="min-h-11 px-0 text-xs text-muted-foreground sm:h-auto sm:min-h-0"
-                      >
-                        Change
-                      </Button>
-                    </CountryPicker>
-                    <p className="basis-full">Your country is saved to your account, so it follows you across devices.</p>
-                  </div>
-                )}
-                {collegeCountryNotice && selectedCountry && (
-                  <div role="status" className="text-xs text-muted-foreground">
-                    <p>{college} is still selected. Keep it, or choose a college in {selectedCountry.name}.</p>
-                    <div className="mt-1 flex gap-2">
-                      <Button type="button" variant="link" size="xs" onClick={() => setCollegeCountryNotice(false)}>Keep it</Button>
-                      <Button type="button" variant="link" size="xs" onClick={() => { setCollege(""); setCollegeCountryNotice(false); }}>Choose a new college</Button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <CollegeField
+                college={college}
+                onCollegeChange={setCollege}
+                hydrated={hydrated}
+                country={selectedCountry}
+                onCountrySelect={handleCountrySelect}
+                countryNotice={collegeCountryNotice}
+                onCountryNoticeClose={() => setCollegeCountryNotice(false)}
+              />
             </SettingsRow>
             <SettingsRow label="Graduation year" htmlFor="account-graduation-year">
               <Select
