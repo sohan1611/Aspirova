@@ -509,6 +509,35 @@ def test_weekly_deferral_is_a_durable_intent_not_a_delivery(db_session, setup, m
     assert db_session.scalar(select(models.Notification.status)) == "sent"
 
 
+@pytest.mark.parametrize("with_metrics", [False, True])
+def test_weekly_report_over_budget_counts_as_deferred_not_failed(
+    db_session, setup, monkeypatch, caplog, with_metrics
+):
+    user = reader(db_session, setup)
+    monkeypatch.setattr(get_settings(), "email_daily_budget", 0)
+    metrics = email_outbox.DeliveryMetrics() if with_metrics else None
+    with caplog.at_level("INFO", logger="core.email_budget"):
+        result = weekly_report.send_weekly_reports(db_session, now=NOW, metrics=metrics)
+    assert (result["deferred"], result["failed"], result["sent"]) == (1, 0, 0)
+    assert not setup[1]
+    row = db_session.scalars(
+        select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id)
+    ).one()
+    assert row.status == "queued" and row.attempts == 0
+    assert row.next_attempt_at == utc_midnight(NOW) + timedelta(days=1)
+    assert "deferred=1" in caplog.text
+    if metrics is not None:
+        assert metrics.deferred_budget == metrics.recipients_processed == 1
+        assert metrics.selector_errors == 0
+
+
+def test_weekly_report_provider_rejection_still_counts_as_failed(db_session, setup, monkeypatch):
+    reader(db_session, setup)
+    monkeypatch.setattr(weekly_report, "send_email", lambda *args, **kwargs: False)
+    result = weekly_report.send_weekly_reports(db_session, now=NOW)
+    assert (result["deferred"], result["failed"], result["sent"]) == (0, 1, 0)
+
+
 def test_saved_notice_defers_email_but_keeps_in_app_and_pending(db_session, setup, monkeypatch):
     user = reader(db_session, setup)
     opportunity = listing(db_session, setup, status="withdrawn")
