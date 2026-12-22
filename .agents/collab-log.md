@@ -1203,6 +1203,12 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Review by Claude, fixed directly while Codex was unavailable: the early-experience filter had started admitting manager and counsel titles; India-tagged remote scope went back to the DISC-06 rule; the conflict filter read JSON on every row and now uses a trigger-kept column; one year of required experience no longer marks a role experienced; a hiring team name such as "University Recruiting" no longer counts as the role.
 - Verified: full backend suite, 558 live listings through the rules, 33 seed roles for similar, migration up and down, pages at 375 px.
 
+## 2026-12-23 IST — Launch PDF order B: job freshness (Codex, then Claude)
+- Task: F04 and F05 from the launch-readiness PDF.
+- Codex: two rounds, stopped by its usage limit. Freshness states and labels, Workday pacing and rotation, report lines, first tests.
+- Claude, at the founder's request while Codex was unavailable: found and fixed the source-wide absence hold; made Workday back off per employer first and restored the crawl's own spacing; limited the moved-board rule to links that name another board, since it had stopped relocated companies' old rows from closing; repaired tests that had never been run.
+- Verified: full backend suite, 454 site tests, 40 overdue jobs checked on their employers' boards, one live Workday board, labels on local pages.
+
 ## 2026-12-23 IST — Launch PDF order C: calendar sources, dates and exports (Codex, then Claude)
 - Task: F08 and F09 from the launch-readiness PDF.
 - Codex: evidence model, migration, source reviews, zoned exports, review queue; stopped by its usage limit.

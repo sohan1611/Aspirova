@@ -19,7 +19,7 @@ from pipeline.ingest import RAW_LISTING_EXTERNAL_ID_CHUNK_SIZE, load_source_raw_
 @pytest.fixture(autouse=True)
 def _offline_freshness_batch(monkeypatch):
     monkeypatch.setattr(runner, "_begin_ats_freshness_batch", lambda *_: {})
-    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_: None)
+    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_, **__: None)
     monkeypatch.setattr(runner, "_note_freshness_recoveries", lambda *_: None)
 
 

@@ -32,7 +32,7 @@ def _offline_freshness_journal(monkeypatch, request):
     if "seeded_boards" in request.fixturenames:
         return
     monkeypatch.setattr(runner, "_begin_ats_freshness_batch", lambda *_: {})
-    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_: None)
+    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_, **__: None)
     monkeypatch.setattr(runner, "_begin_freshness_run", lambda *_: None)
     monkeypatch.setattr(runner, "_reopen_seen_inventory_listings", lambda *_: None)
     monkeypatch.setattr(runner, "_note_freshness_recoveries", lambda *_: None)
@@ -835,8 +835,8 @@ def test_tiny_budget_drains_workers_and_leaves_unstarted_boards_untouched(
         return result
 
     def monotonic():
-        assert threading.current_thread() is threading.main_thread()
-        if clock.value >= 100:
+        # Prefetch workers read the clock too; only the gate may release a board.
+        if threading.current_thread() is threading.main_thread() and clock.value >= 100:
             release_second.set()  # gate sees expiry while the other board is still in flight
         return clock.value
 
@@ -863,8 +863,11 @@ def test_tiny_budget_drains_workers_and_leaves_unstarted_boards_untouched(
     ]
     assert sum(line.startswith("  - ATS:") for line in output) == 1
     snapshot = _snapshot(seed)
-    assert {run[0] for run in snapshot["crawl_runs"]} == started
-    assert len(snapshot["crawl_runs"]) == 2
+    assert {run[0] for run in snapshot["crawl_runs"] if run[1] == "success"} == started
+    # Every board the budget cut off is recorded, so it keeps its listings.
+    omitted = {company.slug for company in seed.companies} - started
+    assert {run[0] for run in snapshot["crawl_runs"] if run[1] == "partial"} == omitted
+    assert len(snapshot["crawl_runs"]) == len(seed.companies)
     for company in seed.companies:
         has_started = company.slug in started
         assert (

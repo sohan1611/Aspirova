@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 from datetime import UTC, datetime, timedelta
+from random import uniform
 from time import monotonic, sleep
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from crawlers.common import (
     content_hash,
     extract_text,
     request_with_retries,
+    retry_after_seconds,
 )
 from crawlers.student_relevance import classify_student_role, is_student_relevant_role
 from core.location_country import derive_country
@@ -33,6 +35,9 @@ MAX_PAGES_PER_TERM = 3
 REQUEST_BUDGET = 45
 FETCH_MAX_SECONDS = 25.0
 REQUEST_DELAY_SECONDS = 0.5
+WORKDAY_MIN_INTERVAL_SECONDS = 1.0
+WORKDAY_BACKOFF_SECONDS = 30.0
+WORKDAY_MAX_CENTRE_BACKOFF_SECONDS = 120.0
 _HOST_LOCKS: dict[str, Any] = {}
 _HOST_LOCKS_GUARD = threading.Lock()
 logger = logging.getLogger(__name__)
@@ -42,6 +47,81 @@ HealthStatus = Literal["ok", "degraded", "broken"]
 def tenant_lock(base_url: str) -> Any:
     with _HOST_LOCKS_GUARD:
         return _HOST_LOCKS.setdefault(base_url, threading.Lock())
+
+
+class WorkdayPacing:
+    """Request spacing and cooldowns shared by one Workday worker process.
+
+    The liveness worker uses both. The board crawl keeps its own spacing per
+    employer and uses only the cooldowns, so slow boards cannot starve others.
+    """
+
+    def __init__(self, *, tenant_backoff: float = WORKDAY_BACKOFF_SECONDS) -> None:
+        self._tenant_backoff = tenant_backoff
+        self._starts = threading.Lock()
+        self._next_start = 0.0
+        self._next_host: dict[str, float] = {}
+        self.tenant_until: dict[str, float] = {}
+        self.centre_until: dict[str, float] = {}
+        self._centre_failures: dict[str, int] = {}
+
+    def blocked(self, host: str, centre: str, now: float) -> bool:
+        return now < max(self.tenant_until.get(host, 0), self.centre_until.get(centre, 0))
+
+    def pace(self, host: str, deadline: float, *, clock=monotonic, sleeper=sleep) -> bool:
+        remaining = max(0.0, deadline - clock())
+        if not self._starts.acquire(timeout=min(threading.TIMEOUT_MAX, remaining)):
+            return False
+        try:
+            now = clock()
+            start = max(now, self._next_start, self._next_host.get(host, 0))
+            if start >= deadline:
+                return False
+            if start > now:
+                sleeper(start - now)
+            start = max(start, clock())
+            if start >= deadline:
+                return False
+            self._next_start = start + WORKDAY_MIN_INTERVAL_SECONDS
+            self._next_host[host] = start + WORKDAY_MIN_INTERVAL_SECONDS + uniform(0.05, 0.25)
+            return True
+        finally:
+            self._starts.release()
+
+    def record(self, host: str, centre: str, response: httpx.Response | None, now: float) -> None:
+        with self._starts:
+            if response is not None and response.is_success:
+                self._centre_failures.pop(centre, None)
+                return
+            if response is not None and response.status_code not in {429, 503}:
+                return
+            streak = self._centre_failures.get(centre, 0) + 1
+            self._centre_failures[centre] = streak
+            backoff = min(
+                WORKDAY_MAX_CENTRE_BACKOFF_SECONDS,
+                WORKDAY_BACKOFF_SECONDS * 2 ** max(0, min(streak, 4) - 2),
+            )
+            if response is None:
+                # A lost connection may be a blip, so the employer is not paused.
+                if streak >= 3:
+                    self.centre_until[centre] = now + backoff
+                return
+            # A short Retry-After is a precise answer, so it is used as given.
+            # Otherwise the employer waits at least the local backoff.
+            after = retry_after_seconds(response)
+            pause = max(self._tenant_backoff, backoff if streak >= 2 else 0)
+            short = after is not None and after < WORKDAY_BACKOFF_SECONDS
+            self.tenant_until[host] = now + (after if short else max(pause, after or 0))
+            # One refusal belongs to one employer. A second in a row, with no
+            # success between them, says the data centre is refusing this machine.
+            if streak >= 2:
+                self.centre_until[centre] = now + backoff
+
+
+# A board gets one crawl a day, and single refusals do happen on boards that
+# answer a second later, so the crawl may ask the same employer once more. If
+# that is refused too, the data centre pauses for every board.
+_DISCOVERY_CIRCUIT = WorkdayPacing(tenant_backoff=1.0)
 
 
 def cxs_endpoints(apply_url: str) -> tuple[str, str] | None:
@@ -143,7 +223,9 @@ class WorkdayAdapter:
         self.board_token = board_token
         self.company_name = company_name
         self.tenant, cluster, self.site = parse_board_token(board_token)
-        self.base_url = f"https://{self.tenant}.{cluster}.myworkdayjobs.com"
+        self.cluster = cluster
+        self.host = f"{self.tenant}.{cluster}.myworkdayjobs.com"
+        self.base_url = f"https://{self.host}"
         self.api_url = f"{self.base_url}/wday/cxs/{self.tenant}/{self.site}"
         self._client = httpx.Client(
             timeout=build_http_timeout(timeout), headers={"User-Agent": USER_AGENT}
@@ -198,6 +280,10 @@ class WorkdayAdapter:
             if not self._budget_available():
                 raise _RequestLimit
             sleep(REQUEST_DELAY_SECONDS)
+            if _DISCOVERY_CIRCUIT.blocked(self.host, self.cluster, monotonic()):
+                self._limits.add("circuit")
+                self._fail("circuit")
+                raise _RequestLimit
             self._requests += 1
             timeout = self._timeout
             if self._deadline is not None:
@@ -214,13 +300,25 @@ class WorkdayAdapter:
                 self._fail("request_error")
                 raise
             self._last_request_status = response.status_code
+            _DISCOVERY_CIRCUIT.record(self.host, self.cluster, response, monotonic())
             return response
 
-        # Serialize sites on the same tenant, including Retry-After backoff.
+        def retry_sleep(delay: float) -> None:
+            if _DISCOVERY_CIRCUIT.blocked(self.host, self.cluster, monotonic() + delay):
+                self._limits.add("circuit")
+                raise _RequestLimit
+            if self._deadline is not None and monotonic() + delay >= self._deadline:
+                self._limits.add("time_budget")
+                raise _RequestLimit
+            sleep(delay)
+
+        # Serialize sites on the same tenant. Yield on a longer cooldown.
         try:
             with self._host_lock:
                 result = request_with_retries(
-                    once, max_retries=min(2, REQUEST_BUDGET - self._requests - 1), sleeper=sleep
+                    once,
+                    max_retries=min(2, REQUEST_BUDGET - self._requests - 1),
+                    sleeper=retry_sleep,
                 )
         except _RequestLimit:
             if self._last_request_status is not None and self._last_request_status != 200:

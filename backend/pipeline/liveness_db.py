@@ -38,6 +38,7 @@ from core.destination_facts import (
 from core.freshness import (
     RESCUE_RECHECK_HOURS,
     RESCUE_WINDOW_DAYS,
+    age_stale_expression,
     cadence_value,
     verified_expression,
 )
@@ -45,6 +46,7 @@ from core.listing_safety import without_manual_override, without_safety_flag
 from pipeline.retirement import ROLLING_WINDOW_SOURCES, meta_without_closed_reason
 
 RATE_LIMIT_DEFERRED_AT = "liveness_rate_limit_deferred_at"
+WORKDAY_BOARD_CONTACTED_AT = "liveness_workday_board_contacted_at"
 # The Tier 1 crawl workflow schedules liveness once a day.
 FRESHNESS_RUN_INTERVAL = timedelta(days=1)
 PARTIAL_SOURCES = ROLLING_WINDOW_SOURCES | {"workday", "amazon", "hackerearth"}
@@ -121,6 +123,7 @@ def select_freshness_candidates(
     rescue: bool = False,
     now: datetime,
     oldest_unselected: dict[str | None, datetime] | None = None,
+    unselected_counts: dict[str | None, int] | None = None,
 ) -> list[LivenessCandidate]:
     """The scheduled service also checks dated listings and partial feeds.
 
@@ -135,7 +138,7 @@ def select_freshness_candidates(
     check_interval = func.make_interval(
         0, 0, 0, 0, RESCUE_RECHECK_HOURS if rescue else cadence_value("check_hours")
     )
-    retry_due = or_(checked.is_(None), checked < now - check_interval)
+    retry_due = or_(checked.is_(None), checked <= now - check_interval)
     recorded_deferral = (
         deferred.is_not(None)
         & or_(checked.is_(None), deferred > checked)
@@ -173,7 +176,11 @@ def select_freshness_candidates(
             )
         )
     else:
-        stale_at = verified + func.make_interval(0, 0, 0, 0, cadence_value("stale_hours"))
+        verification_hours = case(
+            (models.Opportunity.primary_source == "workday", cadence_value("target_hours")),
+            else_=cadence_value("stale_hours"),
+        )
+        stale_at = verified + func.make_interval(0, 0, 0, 0, verification_hours)
         due_at = func.coalesce(
             func.greatest(
                 verified + check_interval,
@@ -187,8 +194,11 @@ def select_freshness_candidates(
             models.Opportunity.meta["closed_reason"].astext == "rolling_window_ttl",
         ) & or_(
             verified.is_(None),
-            (verified < now - check_interval) & (stale_at <= now + FRESHNESS_RUN_INTERVAL),
+            (verified <= now - check_interval) & (stale_at <= now + FRESHNESS_RUN_INTERVAL),
         )
+        eligible &= models.Opportunity.primary_source.is_distinct_from(
+            "workday"
+        ) | ~age_stale_expression(now)
         urgent = (
             (models.Opportunity.deadline_confidence == "explicit")
             & (models.Opportunity.deadline > now)
@@ -196,7 +206,10 @@ def select_freshness_candidates(
         )
         priority = (
             urgent.is_(True).desc(),
-            recorded_deferral.desc(),
+            # Historical centre-wide skips were never listing requests.
+            (recorded_deferral & models.Opportunity.primary_source.is_distinct_from("workday"))
+            .is_(True)
+            .desc(),
             verified.asc().nulls_first(),
             cadence_value("priority"),
             checked.asc().nulls_first(),
@@ -226,17 +239,41 @@ def select_freshness_candidates(
         # Reserve queue slots too, so a full Workday backlog cannot hide all
         # non-Workday work from the alternating dispatcher.
         is_workday = (models.Opportunity.primary_source == "workday").is_(True)
+        # Each Workday host gets its oldest eligible posting in the queue
+        # before a large board fills the remainder with follow-up candidates.
+        host = func.split_part(models.Opportunity.apply_url, "/", 3)
+        tenant_rank = func.row_number().over(
+            partition_by=case((is_workday, host), else_=None), order_by=order
+        )
         ranked = candidates.add_columns(
             is_workday.label("is_workday"),
+            tenant_rank.label("tenant_rank"),
+            func.max(
+                cast(
+                    models.Opportunity.meta[WORKDAY_BOARD_CONTACTED_AT].astext,
+                    DateTime(timezone=True),
+                )
+            )
+            .over(partition_by=case((is_workday, host), else_=None))
+            .label("host_contacted"),
             func.row_number().over(order_by=order).label("risk_rank"),
             func.row_number().over(partition_by=is_workday, order_by=order).label("source_rank"),
         ).cte("ranked_liveness")
         preferred = ~ranked.c.is_workday & (ranked.c.source_rank <= max(1, limit * 2 // 5))
+        first_workday = ranked.c.is_workday & (ranked.c.tenant_rank == 1)
         chosen = (
-            select(ranked).order_by(preferred.desc(), ranked.c.risk_rank).limit(limit).subquery()
+            select(ranked)
+            .order_by(
+                preferred.desc(),
+                first_workday.desc(),
+                ranked.c.host_contacted.asc().nulls_first(),
+                ranked.c.risk_rank,
+            )
+            .limit(limit)
+            .subquery()
         )
         selection = select(*(chosen.c[col.key] for col in candidates.selected_columns)).order_by(
-            chosen.c.risk_rank
+            chosen.c.host_contacted.asc().nulls_first(), chosen.c.risk_rank
         )
     else:
         selection = candidates.order_by(*order).limit(limit)
@@ -245,13 +282,14 @@ def select_freshness_candidates(
         omitted = candidates.where(
             models.Opportunity.id.not_in([row.id for row in rows])
         ).subquery()
-        oldest_unselected.update(
-            session.execute(
-                select(omitted.c.source, func.min(omitted.c.due_at)).group_by(omitted.c.source)
+        for source, oldest, count in session.execute(
+            select(omitted.c.source, func.min(omitted.c.due_at), func.count()).group_by(
+                omitted.c.source
             )
-            .tuples()
-            .all()
-        )
+        ):
+            oldest_unselected[source] = oldest
+            if unselected_counts is not None:
+                unselected_counts[source] = count
     return rows
 
 
@@ -431,6 +469,36 @@ def remember_rate_limit(
             ).op("||")(
                 func.jsonb_build_object(
                     RATE_LIMIT_DEFERRED_AT, detected_at.astimezone(timezone.utc).isoformat()
+                )
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+def remember_workday_contact(
+    session: Session, candidates: list[LivenessCandidate], detected_at: datetime
+) -> None:
+    """Rotate contacted boards without stamping listing verification or retry time."""
+    opportunity = models.Opportunity
+    previous = cast(opportunity.meta[WORKDAY_BOARD_CONTACTED_AT].astext, DateTime(timezone=True))
+    session.execute(
+        update(opportunity)
+        .where(
+            tuple_(opportunity.id, opportunity.apply_url).in_(
+                [(row.id, row.apply_url) for row in candidates]
+            ),
+            opportunity.status == "active",
+            without_safety_flag(),
+            without_manual_override(),
+            or_(previous.is_(None), previous < detected_at),
+        )
+        .values(
+            meta=func.coalesce(
+                func.nullif(opportunity.meta, text("'null'::jsonb")), text("'{}'::jsonb")
+            ).op("||")(
+                func.jsonb_build_object(
+                    WORKDAY_BOARD_CONTACTED_AT, detected_at.astimezone(timezone.utc).isoformat()
                 )
             )
         )

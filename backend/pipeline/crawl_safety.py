@@ -11,6 +11,9 @@ from core import models
 
 BASELINE_RUNS = 7
 MIN_BASELINE_FRACTION = 0.5
+# Below this share of finished boards, a source-wide problem is the likelier
+# explanation, so the whole source keeps its listings until the next crawl.
+MIN_COMPLETE_BOARDS = 0.5
 BOARD_INVENTORY_SOURCES = frozenset(
     {
         "greenhouse",
@@ -49,6 +52,23 @@ def permits_absence(latest: dict, history: list[dict]) -> bool:
     return not baseline or found >= median(baseline) * MIN_BASELINE_FRACTION
 
 
+def batch_blocks_source(batch: dict) -> bool:
+    """Whether a crawl batch is too weak for any of its boards to prove absence.
+
+    A batch that never finished blocks the source. One that finished with some
+    unreadable boards does not: each board is judged on its own run, so a dead
+    board holds only its own listings. Without recorded counts (runs from before
+    they existed) a partial batch keeps blocking the source.
+    """
+    if batch["finished_at"] is None or batch["status"] not in {"success", "partial"}:
+        return True
+    if batch["status"] == "success":
+        return False
+    log = batch["log"] or {}
+    boards, complete = log.get("boards"), log.get("boards_complete")
+    return not boards or complete is None or complete < boards * MIN_COMPLETE_BOARDS
+
+
 def blocked_absence_scopes(
     session: Session, *, inventory_sources: frozenset[str]
 ) -> tuple[set[int], list[tuple[int, str]]]:
@@ -75,7 +95,7 @@ def blocked_absence_scopes(
             batches.setdefault(row["source_id"], row)
         else:
             scopes[(row["source_id"], log.get("board_token"))].append(dict(row))
-    sources = {key for key, row in batches.items() if row["status"] != "success"}
+    sources = {key for key, row in batches.items() if batch_blocks_source(row)}
     boards = []
     for (source_id, token), runs in scopes.items():
         if not permits_absence(runs[0], runs[1:]):

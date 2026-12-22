@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
-from sqlalchemy import Select, func, inspect, select, update
+from sqlalchemy import Select, func, insert, inspect, select, update
 from sqlalchemy.orm import Session
 
 from core import models
@@ -1500,20 +1500,47 @@ def _finish_ats_freshness_batch(
     batch_run_ids: dict[int, int],
     ats_jobs: list[_AtsJob],
     ats_coverage: dict[int, dict[str, Any]],
+    *,
+    budget_truncated: bool = False,
 ) -> None:
     if batch_run_ids:
         with Session(engine) as guard_session:
+            # A board this crawl never recorded must not lean on an older
+            # success: its own partial run holds its listings.
+            stopped_at = datetime.now(timezone.utc)
+            omitted = [
+                {
+                    "source_id": job.source_id,
+                    "started_at": stopped_at,
+                    "finished_at": stopped_at,
+                    "status": "partial",
+                    "log": {
+                        "company_slug": job.company_slug,
+                        "board_token": job.board_token,
+                        "board_state": "budget_truncated" if budget_truncated else "not_recorded",
+                    },
+                }
+                for index, job in enumerate(ats_jobs)
+                if index not in ats_coverage
+            ]
+            if omitted:
+                guard_session.execute(insert(models.CrawlRun), omitted)
             for source_id, marker_id in batch_run_ids.items():
                 positions = [p for p, job in enumerate(ats_jobs) if job.source_id == source_id]
-                complete = all(
+                complete = sum(
                     ats_coverage.get(p, {}).get("status") == "complete" for p in positions
                 )
                 guard_session.execute(
                     update(models.CrawlRun)
                     .where(models.CrawlRun.id == marker_id)
                     .values(
-                        status="success" if complete else "partial",
+                        status="success" if complete == len(positions) else "partial",
                         finished_at=datetime.now(timezone.utc),
+                        log={
+                            "freshness_batch": True,
+                            "boards": len(positions),
+                            "boards_complete": complete,
+                        },
                     )
                 )
             guard_session.commit()
@@ -1660,7 +1687,10 @@ def _run_ats_phase(
 
     batch_run_ids = _begin_ats_freshness_batch(engine, tier, ats_jobs)
 
-    prefetched_boards = _prefetch_ats_boards(ats_jobs, should_stop=should_stop)
+    def stop_prefetch() -> bool:
+        return should_stop() or time.monotonic() >= ats_deadline_monotonic
+
+    prefetched_boards = _prefetch_ats_boards(ats_jobs, should_stop=stop_prefetch)
 
     groups = _ats_ingest_groups(ats_jobs, prefetched_boards)
     _emit(f"ATS INGEST: {len(ats_jobs)} boards, {len(set(groups))} groups, {workers} workers")
@@ -1770,7 +1800,9 @@ def _run_ats_phase(
     for position, coverage in sorted(ats_coverage.items()):
         coverage_by_source.setdefault(ats_jobs[position].adapter_key, []).append(coverage)
 
-    _finish_ats_freshness_batch(engine, batch_run_ids, ats_jobs, ats_coverage)
+    _finish_ats_freshness_batch(
+        engine, batch_run_ids, ats_jobs, ats_coverage, budget_truncated=ats_truncation is not None
+    )
 
 
 def _aggregator_source_budget(

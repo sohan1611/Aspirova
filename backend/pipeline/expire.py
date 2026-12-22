@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.orm import Session
 
 from core import models
-from pipeline.retirement import aggregator_primary_provenance
+from pipeline.retirement import aggregator_primary_provenance, names_another_board
 from pipeline.crawl_safety import blocked_absence_scopes
 from core.listing_safety import without_manual_override, without_safety_flag
 from core.freshness import verified_expression
@@ -74,6 +74,7 @@ def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | 
             models.Source.id.not_in(blocked_sources),
             ~tuple_(models.Source.id, models.SourceState.page_key).in_(blocked_boards),
             models.Source.adapter_key == models.Company.ats_type,
+            ~names_another_board(),
             models.SourceState.source_id == models.Source.id,
             models.SourceState.page_key == models.Company.ats_board_id,
             models.SourceState.last_crawled_at.is_not(None),

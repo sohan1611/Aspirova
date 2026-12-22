@@ -27,6 +27,7 @@ def captures():
 
 
 def _adapter(monkeypatch, handler):
+    monkeypatch.setattr(workday, "_DISCOVERY_CIRCUIT", workday.WorkdayPacing(tenant_backoff=1.0))
     adapter = workday.WorkdayAdapter("nvidia|wd5|NVIDIAExternalCareerSite", "NVIDIA")
     adapter._client.close()
     adapter._client = httpx.Client(
@@ -299,7 +300,7 @@ def test_robots_disallowed_site_makes_no_search_request(monkeypatch):
     assert adapter.health() == "degraded"
 
 
-def test_budget_counts_retries_and_paces_requests(monkeypatch, captures):
+def test_repeated_rate_limits_stop_the_board_but_keep_its_search_evidence(monkeypatch, captures):
     search, detail = captures
     posting = search["jobPostings"][0]
     requests = []
@@ -322,12 +323,22 @@ def test_budget_counts_retries_and_paces_requests(monkeypatch, captures):
             return httpx.Response(200, json={"total": 20, "jobPostings": jobs})
         return httpx.Response(429, headers={"Retry-After": "2"})
 
+    clock = [0.0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
     adapter = _adapter(monkeypatch, respond)
-    monkeypatch.setattr(workday, "sleep", waits.append)
-    adapter.fetch()
-    assert len(requests) == workday.REQUEST_BUDGET
-    assert adapter.coverage()["details"]["requests_made"] == 45
+    monkeypatch.setattr(workday, "sleep", sleep)
+    monkeypatch.setattr(workday, "monotonic", lambda: clock[0])
+    listings = adapter.fetch()
+    # Robots, five searches, one refused detail and its retry after the stated wait.
+    assert len(requests) == adapter.coverage()["details"]["requests_made"] == 8
     assert waits.count(0.5) == len(requests) and 2.0 in waits
+    assert len(listings) == 100
+    assert all(raw.raw_payload["detail_fallback"] for raw in listings)
+    assert "circuit" in adapter.coverage()["details"]["limits"]
     assert adapter.health() == "degraded" and adapter.coverage()["status"] == "partial"
 
 
@@ -528,3 +539,77 @@ def test_search_timeout_is_an_error_board(monkeypatch):
     assert adapter.fetch() == []
     assert adapter.health() == "degraded"
     assert adapter.last_board_state == "error" and adapter.last_http_status is None
+
+
+def test_one_refusal_pauses_one_employer_and_two_pause_the_data_centre():
+    circuit = workday.WorkdayPacing()
+    refused = httpx.Response(429)
+    circuit.record("a.wd5", "wd5", refused, 100)
+    assert circuit.blocked("a.wd5", "wd5", 129) and not circuit.blocked("a.wd5", "wd5", 130)
+    assert not circuit.blocked("b.wd5", "wd5", 101)
+    # A success between refusals means the data centre is still answering.
+    circuit.record("b.wd5", "wd5", httpx.Response(200), 101)
+    circuit.record("c.wd5", "wd5", refused, 102)
+    assert not circuit.blocked("d.wd5", "wd5", 103)
+    waits = []
+    for now in (200, 300, 400, 600):
+        circuit.record("e.wd5", "wd5", refused, now)
+        waits.append(circuit.centre_until["wd5"] - now)
+    assert waits == [30, 60, 120, 120]
+    assert not circuit.blocked("x.wd1", "wd1", 601)
+
+
+def test_retry_after_is_honoured_and_a_lost_connection_is_not_a_refusal():
+    circuit = workday.WorkdayPacing()
+    circuit.record("a.wd1", "wd1", httpx.Response(429, headers={"Retry-After": "3600"}), 0)
+    assert circuit.blocked("a.wd1", "wd1", 3599) and not circuit.blocked("b.wd1", "wd1", 1)
+    circuit.record("s.wd3", "wd3", httpx.Response(503, headers={"Retry-After": "2"}), 0)
+    assert not circuit.blocked("s.wd3", "wd3", 2)
+    for _ in range(2):
+        circuit.record("t.wd12", "wd12", None, 0)
+    assert not circuit.blocked("t.wd12", "wd12", 0)
+    circuit.record("t.wd12", "wd12", None, 0)
+    assert circuit.blocked("u.wd12", "wd12", 29)
+
+
+def test_a_refusing_data_centre_costs_a_handful_of_requests_not_three_per_board(monkeypatch):
+    """The December crawls sent three refused requests to each of 335 boards."""
+    clock = [0.0]
+    requests = []
+    monkeypatch.setattr(workday, "_DISCOVERY_CIRCUIT", workday.WorkdayPacing(tenant_backoff=1.0))
+    monkeypatch.setattr(workday, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(workday, "monotonic", lambda: clock[0])
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(429)
+
+    for index in range(335):
+        adapter = workday.WorkdayAdapter(f"tenant{index}|wd1|Careers", "Example")
+        adapter._client.close()
+        adapter._client = httpx.Client(transport=httpx.MockTransport(respond))
+        assert adapter.fetch() == []
+        assert adapter.last_board_state == "error" and adapter.coverage()["status"] == "partial"
+    assert len(requests) <= 6
+
+
+def test_a_single_refusal_does_not_cost_a_board_its_daily_crawl(monkeypatch, captures):
+    search, detail = captures
+    refused = []
+
+    def respond(request):
+        if not refused:
+            refused.append(request)
+            return httpx.Response(429)
+        if request.url.path == "/robots.txt":
+            return _robots()
+        if request.method == "POST":
+            return httpx.Response(200, json=search)
+        return httpx.Response(200, json=detail)
+
+    clock = [0.0]
+    adapter = _adapter(monkeypatch, respond)
+    monkeypatch.setattr(workday, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(workday, "monotonic", lambda: clock[0])
+    assert adapter.fetch()
+    assert "circuit" not in adapter.coverage()["details"]["limits"]

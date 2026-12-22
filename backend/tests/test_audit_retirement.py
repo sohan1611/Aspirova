@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import literal, select
 from sqlalchemy.orm import Session
 
 from core import models
@@ -13,6 +14,7 @@ from crawlers import runner
 from crawlers.ashby import AshbyAdapter
 from pipeline.expire import expire_missing_opportunities
 from pipeline.retirement import (
+    ats_board_token,
     ROLLING_WINDOW_SOURCES,
     ROLLING_WINDOW_TTL_DAYS,
     find_dead_boards,
@@ -293,3 +295,107 @@ def test_unchanged_new_board_does_not_refresh_migrated_or_aggregator_rows(db_ses
     expire_missing_opportunities(db_session)
     db_session.expire_all()
     assert old.closed_at is not None
+
+
+def _board_run(session, source, token, status, found, *, days=0):
+    at = datetime.now(timezone.utc) - timedelta(days=days)
+    session.add(
+        models.CrawlRun(
+            source_id=source.id,
+            started_at=at,
+            finished_at=at,
+            status=status,
+            listings_found=found,
+            errors=0,
+            log=(
+                {"board_token": token, "coverage": {"status": "complete"}}
+                if status == "success"
+                else {"board_token": token, "board_state": "not_found", "http_status": 404}
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize("complete,closes", [(9, True), (4, False)])
+def test_one_dead_board_does_not_hold_the_listings_of_the_boards_that_were_read(
+    db_session, board, complete, closes
+):
+    """In December one 404 board kept about 8,000 vanished jobs open across a source."""
+    source, company, token = board
+    now = datetime.now(timezone.utc)
+    others = []
+    for name in ("dead", "short"):
+        other = models.Company(
+            slug=f"{name}-{token}",
+            name=name,
+            ats_type="greenhouse",
+            ats_board_id=f"{name}-{token}",
+        )
+        db_session.add(other)
+        db_session.flush()
+        others.append(other)
+    dead, short = others
+    vanished = _opportunity(db_session, company, "greenhouse")
+    still_listed = _opportunity(db_session, company, "greenhouse", days=0)
+    unreadable = _opportunity(db_session, dead, "greenhouse")
+    suspicious = _opportunity(db_session, short, "greenhouse")
+    for row in (company, dead, short):
+        db_session.add(
+            models.SourceState(source_id=source.id, page_key=row.ats_board_id, last_crawled_at=now)
+        )
+    db_session.add(
+        models.CrawlRun(
+            source_id=source.id,
+            started_at=now,
+            finished_at=now,
+            status="partial",
+            log={"freshness_batch": True, "boards": 10, "boards_complete": complete},
+        )
+    )
+    for days in range(5):
+        _board_run(db_session, source, token, "success", 100, days=days)
+        _board_run(
+            db_session,
+            source,
+            dead.ats_board_id,
+            "success" if days else "partial",
+            100 if days else 0,
+            days=days,
+        )
+        _board_run(
+            db_session, source, short.ats_board_id, "success", 100 if days else 10, days=days
+        )
+    db_session.flush()
+
+    expire_missing_opportunities(db_session)
+
+    db_session.expire_all()
+    assert (vanished.closed_at is not None) == closes
+    if closes:
+        assert vanished.meta["closed_reason"] == "absence"
+    assert still_listed.closed_at is None
+    assert unreadable.closed_at is None
+    assert suspicious.closed_at is None
+
+
+@pytest.mark.parametrize(
+    "source,url,token",
+    [
+        ("greenhouse", "https://boards.greenhouse.io/Acme/jobs/1", "acme"),
+        ("greenhouse", "https://job-boards.eu.greenhouse.io/acme/jobs/1", "acme"),
+        ("greenhouse", "https://boards.greenhouse.io/embed/job_app?token=1", None),
+        ("greenhouse", "https://careers.example.org/jobs/?gh_jid=1", None),
+        ("lever", "https://jobs.eu.lever.co/acme/1", "acme"),
+        ("ashby", "https://jobs.ashbyhq.com/Acme%20Labs/1", "acme labs"),
+        ("smartrecruiters", "https://jobs.smartrecruiters.com/Acme/1-intern", "acme"),
+        ("workable", "https://apply.workable.com/acme/j/ABC/", "acme"),
+        ("workable", "https://apply.workable.com/j/ABC/apply", None),
+        ("recruitee", "https://acme.recruitee.com/o/intern", "acme"),
+        ("keka", "https://acme.keka.com/careers/jobdetails/1", "acme"),
+        ("ashby", "https://boards.greenhouse.io/acme/jobs/1", None),
+        ("workday", "https://acme.wd1.myworkdayjobs.com/Careers/job/1", None),
+    ],
+)
+def test_board_named_by_a_listing_link(db_session, source, url, token):
+    expression = ats_board_token(literal(url), literal(source))
+    assert db_session.scalar(select(expression)) == token

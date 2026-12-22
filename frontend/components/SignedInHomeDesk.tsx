@@ -4,12 +4,13 @@ import { Component, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import DeadlineTime from "@/components/calendar/DeadlineTime";
 import { deadlineDate } from "@/lib/calendar";
+import { formatDateUtc } from "@/lib/date";
 import ActionSource from "@/components/ActionSource";
 import HomeDeskFrame, { blocks, linkClass } from "@/components/HomeDeskFrame";
+import FreshnessLabel from "@/components/FreshnessLabel";
 import ListingFreshness from "@/components/ListingFreshness";
 import { actionDateLabel, stageLabel } from "@/lib/actionCenter";
 import { getHomeDesk } from "@/lib/api";
-import { formatDateUtc } from "@/lib/date";
 import type { DeskBlock, DeskDeadline, DeskKey, HomeDesk } from "@/lib/home";
 import type { OpportunityListItem, SavedOpportunityItem } from "@/lib/types";
 
@@ -28,11 +29,11 @@ class BlockBoundary extends Component<{ children: ReactNode; fallback: ReactNode
 }
 
 function RoleRow({ item }: { item: OpportunityListItem }) {
-  const date = item.posted_at || item.last_seen_at;
   return <>
     <Link href={`/opportunity/${item.slug}`} className={`${linkClass} break-words`}>{item.title}</Link>
     <p className="text-xs text-muted-foreground">{item.company?.name}</p>
-    <ListingFreshness postedAt={item.posted_at} postedAtKind={item.posted_at_kind} lastSeenAt={item.last_seen_at} absoluteText={formatDateUtc(date)} />
+    <ListingFreshness postedAt={item.posted_at} postedAtKind={item.posted_at_kind} firstSeenAt={item.first_seen_at} />
+    <FreshnessLabel item={item} />
   </>;
 }
 

@@ -18,11 +18,12 @@ from core.freshness import (
     cadence,
     is_stale,
     last_verified,
+    public_freshness,
     stale_expression,
     verified_expression,
 )
 from crawlers import runner
-from pipeline.crawl_safety import permits_absence
+from pipeline.crawl_safety import batch_blocks_source, permits_absence
 from pipeline.destination_check import inspect_destination
 from pipeline.expire import expire_missing_opportunities
 from pipeline.liveness import check_listing_liveness
@@ -154,6 +155,31 @@ def test_circuit_breaker_failed_incomplete_empty_or_short_run(status, coverage, 
         status="success", listings_found=1000, errors=0, log={"coverage": {"status": "complete"}}
     )
     assert permits_absence(run, history)
+
+
+@pytest.mark.parametrize(
+    "status,finished,boards,complete,blocks",
+    [
+        ("running", None, None, None, True),
+        ("running", NOW, 404, 404, True),
+        ("failed", NOW, 404, 404, True),
+        ("partial", None, 404, 400, True),
+        # A partial run from before the counts existed says nothing about scale.
+        ("partial", NOW, None, None, True),
+        ("partial", NOW, 404, 201, True),
+        ("partial", NOW, 404, 202, False),
+        ("partial", NOW, 404, 390, False),
+        ("success", NOW, 404, 404, False),
+        ("success", NOW, None, None, False),
+    ],
+)
+def test_a_source_is_held_only_when_its_batch_failed_broadly(
+    status, finished, boards, complete, blocks
+):
+    log = {"freshness_batch": True}
+    if boards is not None:
+        log |= {"boards": boards, "boards_complete": complete}
+    assert batch_blocks_source({"status": status, "finished_at": finished, "log": log}) == blocks
 
 
 @pytest.mark.parametrize("code", [403, 429, 500, 503])
@@ -383,11 +409,18 @@ def test_ats_journal_marks_running_before_fetch_and_finishes_only_covered_source
         def commit(self):
             events.append(("commit",))
 
-        def execute(self, statement):
-            events.append(("finish", statement.compile().params))
+        def execute(self, statement, rows=None):
+            if rows is None:
+                events.append(("finish", statement.compile().params))
+            else:
+                omitted.extend(rows)
 
+    omitted = []
     monkeypatch.setattr(runner, "Session", Journal)
-    jobs = [SimpleNamespace(source_id=1), SimpleNamespace(source_id=2)]
+    jobs = [
+        SimpleNamespace(source_id=i, board_token=f"board-{i}", company_slug=f"co-{i}")
+        for i in (1, 2)
+    ]
     ids = runner._begin_ats_freshness_batch(object(), 1, jobs)
     assert ids == {1: 1, 2: 2}
     assert events[-1] == ("commit",)
@@ -395,6 +428,14 @@ def test_ats_journal_marks_running_before_fetch_and_finishes_only_covered_source
     runner._finish_ats_freshness_batch(object(), ids, jobs, {0: {"status": "complete"}})
     finishes = [event[1]["status"] for event in events if event[0] == "finish"]
     assert finishes == ["success", "partial"]
+    # The unrecorded board gets its own partial run, so it holds its listings.
+    assert [(row["source_id"], row["status"], row["log"]) for row in omitted] == [
+        (
+            2,
+            "partial",
+            {"company_slug": "co-2", "board_token": "board-2", "board_state": "not_recorded"},
+        )
+    ]
 
 
 def test_no_transaction_during_cadence_network_batches(monkeypatch):
@@ -684,7 +725,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
         )
 
     old_inventory = candidate("greenhouse", 300)
-    far_from_stale = candidate("workday", 100)
+    far_from_stale = candidate("workday", 20)
     near_stale = candidate(
         "workday",
         150,
@@ -694,7 +735,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
     rolling_overdue = candidate("remoteok", 728)
     workday_overdue = candidate("workday", 196)
     retry = candidate("workday", 210, checked_hours=26)
-    retry.meta = {**retry.meta, RATE_LIMIT_DEFERRED_AT: (NOW - timedelta(hours=1)).isoformat()}
+    old_inventory.meta = {RATE_LIMIT_DEFERRED_AT: (NOW - timedelta(hours=1)).isoformat()}
     cooling_down = candidate("workday", 240, checked_hours=4)
     hidden = candidate("workday", 220, is_hidden=True)
     db_session.add_all(
@@ -713,14 +754,14 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
     queue = select_freshness_candidates(db_session, now=NOW, limit=4)
     assert [item.id for item in queue] == [
         near_stale.id,
-        retry.id,
-        rolling_overdue.id,
         old_inventory.id,
+        rolling_overdue.id,
+        hidden.id,
     ]
     omitted = {}
     queue = select_freshness_candidates(db_session, now=NOW, limit=2, oldest_unselected=omitted)
-    assert [item.id for item in queue] == [near_stale.id, rolling_overdue.id]
-    assert omitted["greenhouse"] == NOW - timedelta(hours=156)
+    assert [item.id for item in queue] == [near_stale.id, old_inventory.id]
+    assert omitted["remoteok"] == NOW - timedelta(hours=32)
 
 
 def test_stale_destination_diagnostic_reports_only_opt_in_counts(db_session, capsys):
@@ -784,3 +825,88 @@ def test_stale_destination_diagnostic_reports_only_opt_in_counts(db_session, cap
     assert "source=workday never=2 <3d=1 3-7d=1 >7d=1" in output
     assert "source=other" in output and "other_status=1" in output
     assert marker not in output
+
+
+@pytest.mark.parametrize(
+    "hours,state,reason",
+    [
+        (48, "fresh", None),
+        (49, "unconfirmed", "verification"),
+        (168, "unconfirmed", "verification"),
+        (169, "stale", "verification"),
+    ],
+)
+def test_public_freshness_boundaries(hours, state, reason):
+    row = listing(age=hours)
+    assert public_freshness(row, NOW) == (state, reason, row.last_seen_at)
+
+
+def test_public_freshness_keeps_posting_confirmation_and_access_evidence_separate():
+    row = listing("himalayas", age=53 * 24, posted_at=NOW - timedelta(days=54))
+    assert public_freshness(row, NOW) == ("unconfirmed", "source_window", row.last_seen_at)
+    row.destination_facts = facts(row, status="unknown", code=403)
+    assert public_freshness(row, NOW) == ("unconfirmed", "access_blocked", row.last_seen_at)
+    assert row.posted_at == NOW - timedelta(days=54)
+    row.posted_at = NOW - timedelta(days=306)
+    row.last_seen_at = NOW
+    assert public_freshness(row, NOW) == ("stale", "age", NOW)
+    row.posted_at = None
+    row.last_seen_at = None
+    assert public_freshness(row, NOW) == ("stale", "never_confirmed", None)
+
+
+def test_slo_reports_both_denominators_and_exclusions(capsys):
+    from scripts.freshness_slo import report
+
+    rows = [
+        dict(
+            scope="source",
+            key=key,
+            visible=total,
+            within=within,
+            never=0,
+            stale=0,
+            target_hours=48,
+            p50=None,
+            p90=None,
+            p99=None,
+        )
+        for key, total, within in (("ashby", 10, 8), ("himalayas", 20, 3), ("workday", 30, 4))
+    ]
+    report(rows)
+    output = capsys.readouterr().out
+    assert (
+        "all_visible=60 verifiable_visible=10 excluded=50 within=8 within_target=80.00%" in output
+    )
+    for source in ("himalayas", "remoteok", "jobicy"):
+        line = next(
+            line for line in output.splitlines() if f"source={source}" in line and "SLO" in line
+        )
+        assert line.endswith("verifiable=no reason=rolling_window")
+
+
+def test_list_and_detail_serialize_distinct_confirmation_dates(monkeypatch):
+    from api import schemas
+
+    monkeypatch.setattr(
+        schemas, "public_freshness", lambda row, now=None: public_freshness(row, NOW)
+    )
+    posted = NOW - timedelta(days=55)
+    first_found = NOW - timedelta(days=54)
+    row = listing(
+        "himalayas",
+        age=53 * 24,
+        posted_at=posted,
+        first_seen_at=first_found,
+        category="job",
+        is_remote=True,
+        is_hidden=False,
+        deadline_confidence="unknown",
+    )
+    for schema in (schemas.OpportunityListItem, schemas.OpportunityDetail):
+        data = schema.from_model(row)
+        assert data.freshness == "unconfirmed" and data.freshness_reason == "source_window"
+        assert data.target_after_hours == 240
+        assert data.posted_at == posted
+        assert data.first_seen_at == first_found
+        assert data.last_verified_at == row.last_seen_at

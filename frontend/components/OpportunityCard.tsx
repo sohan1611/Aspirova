@@ -108,8 +108,7 @@ export default function OpportunityCard({ item }: { item: OpportunityListItem })
     <ListingFreshness
       postedAt={item.posted_at}
       postedAtKind={item.posted_at_kind}
-      lastSeenAt={item.last_seen_at}
-      absoluteText={absoluteDate(item.posted_at ?? item.last_seen_at)}
+      firstSeenAt={item.first_seen_at}
     />
   );
   const secondaryBadges = (
@@ -183,6 +182,7 @@ export default function OpportunityCard({ item }: { item: OpportunityListItem })
             </div>
           )}
 
+          {isCompetition && freshness}
           {safetyWarning && (
             <Badge variant="destructive" className="w-fit whitespace-normal">
               {safetyWarning}

@@ -131,6 +131,45 @@ def aggregator_primary_provenance() -> ColumnElement[bool]:
     )
 
 
+# Boards named in a listing's own link. Links on an employer's own domain and
+# short Workable links name no board.
+ATS_BOARD_URL_PATTERNS = {
+    "greenhouse": r"^https?://(?:job-)?boards(?:\.eu)?\.greenhouse\.io/(?!embed/)([^/?#]+)/",
+    "lever": r"^https?://jobs(?:\.eu)?\.lever\.co/([^/?#]+)/",
+    "ashby": r"^https?://jobs\.ashbyhq\.com/([^/?#]+)/",
+    "smartrecruiters": r"^https?://jobs\.smartrecruiters\.com/([^/?#]+)/",
+    "workable": r"^https?://apply\.workable\.com/([^/?#]+)/j/",
+    "recruitee": r"^https?://([a-z0-9-]+)\.recruitee\.com/",
+    "keka": r"^https?://([a-z0-9-]+)\.keka\.com/careers/",
+}
+
+
+def ats_board_token(url: Any, source: Any) -> ColumnElement[str | None]:
+    """The board a link names on one ATS, lower case, for batch SQL only."""
+    return func.lower(
+        func.replace(
+            case(
+                {key: func.substring(url, p) for key, p in ATS_BOARD_URL_PATTERNS.items()},
+                value=source,
+                else_=None,
+            ),
+            "%20",
+            " ",
+        )
+    )
+
+
+def names_another_board() -> ColumnElement[bool]:
+    """The listing's link names a board other than its company's current one.
+
+    A crawl of the current board could not have seen that listing, so its
+    absence proves nothing (decision log, 2026-09-04). Links that name no board
+    keep the existing rule: the company's current board speaks for them.
+    """
+    named = ats_board_token(models.Opportunity.apply_url, models.Source.adapter_key)
+    return func.coalesce(named != func.lower(models.Company.ats_board_id), False)
+
+
 def find_dead_boards(
     session: Session | Connection, *, now: datetime | None = None
 ) -> list[DeadBoard]:

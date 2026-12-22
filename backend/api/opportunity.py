@@ -108,8 +108,10 @@ def get_opportunity(slug: str, db: Session = Depends(get_db)) -> OpportunityDeta
             basis=estimate.basis,
             note=estimate.note,
         )
+    now = datetime.now(UTC)
     return OpportunityDetail.from_model(
         opportunity,
         reopen_estimate=estimate_schema,
-        is_stale=is_stale_opportunity(opportunity),
+        is_stale=is_stale_opportunity(opportunity, now),
+        now=now,
     )

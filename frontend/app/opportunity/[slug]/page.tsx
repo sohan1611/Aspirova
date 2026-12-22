@@ -182,14 +182,14 @@ export default async function OpportunityPage({ params }: PageProps) {
     : expiryCaption;
   const applicationDeadline = expires && !closed ? opportunity.deadline : null;
   const sourceDate = listingTimestamp(opportunity.posted_at) === null ? null : opportunity.posted_at;
-  const lastSeenDate = listingTimestamp(opportunity.last_seen_at) === null ? null : opportunity.last_seen_at;
+
   const postingLabel = sourceDateLabel(opportunity.posted_at_kind);
   const postingText = sourceDate ? `${postingLabel} ${formatDate(sourceDate, "long")}` : null;
-  const seenText = lastSeenDate ? `Seen ${formatDate(lastSeenDate, "long")}` : null;
-  const ageEvidence = postingText ?? `Aspirova first found this listing on ${formatDate(opportunity.first_seen_at, "long")}`;
+  const firstFoundText = `Aspirova first found this listing on ${formatDate(opportunity.first_seen_at, "long")}`;
+  const ageEvidence = postingText ?? firstFoundText;
   const staleCaption = !opportunity.is_stale
     ? `Aspirova hasn't confirmed this listing within its source's check window. Check the source before applying. ${verification.statusCaption}`
-    : `${ageEvidence}, over 10 months ago. Aspirova can't confirm this listing is still open. ${verification.statusCaption}`;
+    : `${ageEvidence}, over 10 months ago. Check the source for its current status. ${verification.statusCaption}`;
   const locationSummary = summarizeLocation(opportunity.location);
   const isRole = opportunity.category === "internship" || opportunity.category === "job";
   const payText = isRole ? formatCompensation(opportunity.meta) : null;
@@ -320,18 +320,15 @@ export default async function OpportunityPage({ params }: PageProps) {
                 </p>
               )}
 
-              {(postingText || seenText) && (
-                <p className="mt-3 text-sm text-muted-foreground">
-                  {postingText ?? seenText}
-                </p>
-              )}
+              <p className="mt-3 text-sm text-muted-foreground">{postingText ?? "Posted date unknown"}</p>
+              <p className="text-sm text-muted-foreground">{firstFoundText}</p>
             </header>
             {stale && (
               <div
                 role="status"
                 className="mt-8 max-w-3xl rounded-md border border-warning/25 bg-warning/15 px-4 py-3 text-sm leading-6 text-warning-foreground dark:text-warning"
               >
-                <p className="font-medium">{opportunity.is_stale ? "This listing is old and likely closed." : "This listing hasn't been verified recently."}</p>
+                <p className="font-medium">{opportunity.is_stale ? "This listing is old." : "This listing hasn't been verified recently."}</p>
                 <p className="mt-1 text-xs leading-5 opacity-90">{staleCaption}</p>
               </div>
             )}
@@ -368,12 +365,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                   {opportunity.company?.slug && <div className="min-w-0 max-w-full [&>div]:mt-0 sm:ml-auto"><FollowCompanyButton slug={opportunity.company.slug} companyName={opportunity.company.name} /></div>}
                 </div>
                 <DestinationLabel facts={opportunity.destination_facts} destination={opportunity.destination} />
-                <FreshnessLabel item={{
-                  last_verified_at: opportunity.last_verified_at,
-                  freshness: opportunity.freshness,
-                  freshness_reason: opportunity.freshness_reason,
-                  stale_after_hours: opportunity.stale_after_hours,
-                }} />
+                <FreshnessLabel item={opportunity} />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={expiryCaption}>{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</DeadlineSwitch></p>
                   <ReportIssueDialog opportunitySlug={opportunity.slug} />

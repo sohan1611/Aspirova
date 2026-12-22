@@ -125,16 +125,18 @@ def test_cxs_list_and_exact_title_verify_only_matching_paths(session, monkeypatc
         "exact_title_verified": 1,
         "list_absent": 1,
     }
-    assert result.by_source["workday"].reasons == {"list_absent": 1, "list_unmatched": 2}
+    assert result.by_source["workday"].reasons == {"list_absent": 1, "list_partial": 2}
     for row in rows[:3]:
         assert last_verified(row) >= now
         assert row.destination_facts["observation"]["evidence"] == "workday_cxs_list"
     for row, initial in zip(rows[3:], original_facts[3:]):
         assert last_verified(row) == row.last_seen_at
-        assert row.destination_facts == initial and row.meta == {} and row.closed_at is None
+        assert row.destination_facts == initial and row.closed_at is None
+        # Asking a board is remembered; it is not a check of these listings.
+        assert set(row.meta) <= {liveness_db.WORKDAY_BOARD_CONTACTED_AT}
 
 
-def test_exact_title_rate_limit_defers_centre_without_marking_absent(monkeypatch):
+def test_exact_title_rate_limit_defers_employer_without_marking_absent(monkeypatch):
     host = "title-board.wd5.myworkdayjobs.com"
     endpoint = f"https://{host}/wday/cxs/title-board/Careers/jobs"
     candidates = [
@@ -160,11 +162,11 @@ def test_exact_title_rate_limit_defers_centre_without_marking_absent(monkeypatch
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         checks, counts = checker.sweep(client, endpoint, candidates)
     assert terms == ["intern", "Engineering Intern 0"]
-    assert checker.cooldown_until["wd5"] == 81.0
+    assert "wd5" not in checker.cooldown_until
+    assert checker.pacing.tenant_until[host] == 81.0
     assert counts == {"requests": 2, "pages": 1, "exact_title_requests": 1, "429": 1, "verified": 0}
     assert checks == [
-        (candidate, "skipped", {"failure_reason": "deferred_rate_limited"})
-        for candidate in candidates
+        (candidate, "skipped", {"failure_reason": "list_partial"}) for candidate in candidates
     ]
 
 
@@ -297,14 +299,6 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
         nonlocal clock
         clock += seconds
 
-    class TenantLock:
-        def acquire(self, *, timeout):
-            advance(1)
-            return True
-
-        def release(self):
-            pass
-
     candidates = [
         liveness.LivenessCandidate(
             i,
@@ -313,8 +307,8 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
             source="workday",
             due_at=now - timedelta(hours=i + 1),
         )
-        for i, tenant in enumerate(("first", "first", "second", "last", "last"))
-    ] + [liveness.LivenessCandidate(5, "https://other.example.org/jobs/5", source="amazon")]
+        for i, tenant in enumerate(("first", "first", "second", "second", "last", "last"))
+    ] + [liveness.LivenessCandidate(6, "https://other.example.org/jobs/6", source="amazon")]
 
     def respond(request):
         requests.append((request.method, request.url.host))
@@ -328,10 +322,10 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
     mock_http(monkeypatch, respond)
     monkeypatch.setattr(liveness, "sleep", advance)
     monkeypatch.setattr(liveness, "monotonic", lambda: clock)
-    monkeypatch.setattr(liveness, "tenant_lock", lambda _: TenantLock())
     monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *a, **k: candidates)
     monkeypatch.setattr(liveness, "stamp_checked", lambda _, ids, __: stamped.extend(ids))
     monkeypatch.setattr(liveness, "remember_rate_limit", lambda _, rows, __: deferred.extend(rows))
+    monkeypatch.setattr(liveness, "remember_workday_contact", lambda *a: None)
     monkeypatch.setattr(liveness, "store_observations", lambda *a: None)
     monkeypatch.setattr(liveness, "reopen_verified", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -341,7 +335,7 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
         None,
         apply=True,
         freshness_mode=True,
-        max_seconds=120,
+        max_seconds=30,
         concurrency=1,
         now=now,
         commit_each_batch=False,
@@ -349,24 +343,28 @@ def test_workday_circuit_defers_unchecked_rows_and_accounts_for_wall_time(
     assert requests == [
         ("POST", "first.wd5.myworkdayjobs.com"),
         ("GET", "other.example.org"),
-        ("GET", "second.wd5.myworkdayjobs.com"),
+        ("POST", "second.wd5.myworkdayjobs.com"),
     ]
-    assert stamped == [5, 2] and not closure_calls
-    assert {candidate.id for candidate in deferred} == {0, 1, 3, 4}
-    assert not result.timed_out
-    assert (result.scanned, result.alive, result.inconclusive, result.deferred_rate_limited) == (
-        2,
+    assert stamped == [6] and not closure_calls
+    assert not deferred and not result.timed_out
+    assert (result.scanned, result.alive, result.inconclusive, result.not_attempted_circuit) == (
         1,
         1,
-        4,
+        0,
+        6,
     )
-    assert result.by_source["workday"].oldest_due_hours == 5
-    assert result.workday_tenants["last|Careers"] == {"rate_limited": 2}
-    assert result.workday_cluster_time["wd5"] == {"http": 4, "sleep": 29, "lock": 2, "active": 35}
-    assert result.source_time["workday"] == result.workday_cluster_time["wd5"]
-    assert result.source_time["amazon"] == {"http": 2, "sleep": 0, "lock": 0, "active": 2}
-    assert result.total_time == {"http": 6, "sleep": 29, "lock": 2, "active": 37}
-    assert result.elapsed_seconds == 37
+    assert result.by_source["workday"].oldest_due_hours == 6
+    assert result.workday_tenants["first|wd5|Careers"] == {
+        "requested": 1,
+        "not_attempted_circuit": 2,
+    }
+    assert result.workday_tenants["second|wd5|Careers"] == {
+        "requested": 1,
+        "not_attempted_circuit": 2,
+    }
+    assert result.workday_tenants["last|wd5|Careers"] == {"not_attempted_circuit": 2}
+    assert result.workday_list["429" if second_status == 429 else "5xx"] >= 1
+    assert result.workday_cluster_time["wd5"]["http"] == 4
 
 
 @pytest.mark.parametrize("short_retry", [False, True])
@@ -398,7 +396,7 @@ def test_non_workday_circuit_and_short_retry_after(monkeypatch, short_retry):
     )
     assert starts == ([0, 4, 8] if short_retry else [0, liveness.WORKDAY_BACKOFF_SECONDS])
     assert result.inconclusive == 2
-    assert result.deferred_rate_limited == int(not short_retry)
+    assert result.not_attempted_circuit == int(not short_retry)
     assert result.alive == int(short_retry)
 
 
@@ -424,7 +422,7 @@ def test_rate_limited_listing_stays_due_without_storing_a_check(session, monkeyp
         session, apply=True, freshness_mode=True, now=now, concurrency=1, commit_each_batch=False
     )
     session.expire_all()
-    assert result.deferred_rate_limited == 1 and result.inconclusive == 2
+    assert result.not_attempted_circuit == 1 and result.inconclusive == 2
     assert [row.closed_at for row in rows] == [None] * 3
     assert rows[2].meta == {liveness_db.RATE_LIMIT_DEFERRED_AT: now.isoformat()}
     assert rows[2].destination_facts == original_facts
@@ -454,7 +452,7 @@ def test_cli_appends_exact_title_and_list_absent_counts(monkeypatch, capsys, tmp
     result.by_source["workday"].skipped = 2
     result.by_source["workday"].reasons.update(list_unmatched=1, list_absent=1)
     result.workday_tenants.update(
-        {f"tenant{i}|Careers": Counter(rate_limited=i, verified=1) for i in range(42)}
+        {f"tenant{i}|Careers": Counter(not_attempted_circuit=i, verified=1) for i in range(42)}
     )
     summary_path = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
@@ -466,15 +464,21 @@ def test_cli_appends_exact_title_and_list_absent_counts(monkeypatch, capsys, tmp
     monkeypatch.setattr("sys.argv", ["check_listing_liveness", "--dry-run"])
     cli.main()
     lines = capsys.readouterr().out.splitlines()
-    assert "LIVENESS SKIPPED workday: total=2 skipped_403=0 list_unmatched=1 list_absent=1" in lines
+    assert (
+        "LIVENESS SKIPPED workday: total=2 list_unmatched=1 list_absent=1 list_partial=0 not_attempted_circuit=0 not_attempted_budget=0"
+        in lines
+    )
     summary = next(line for line in lines if line.startswith("LIVENESS WORKDAY LIST:"))
     assert summary.startswith("LIVENESS WORKDAY LIST: requests=4 pages=3 verified=2 timeout=0")
     assert summary.endswith(
         "404=0 410=0 exact_title_requests=2 exact_title_verified=1 list_absent=1"
     )
     assert sum(line.startswith("WORKDAY TENANT ") for line in lines) == 41
-    assert (
-        "WORKDAY TENANT total: verified=42 absent=0 unmatched=0 rate_limited=861 unknown=0" in lines
+    assert any(
+        line.startswith(
+            "WORKDAY TENANT total: requested=0 verified=42 absent=0 not_attempted_circuit=861"
+        )
+        for line in lines
     )
     assert not any(line.startswith("WORKDAY TENANT tenant0|") for line in lines)
     report = summary_path.read_text(encoding="utf-8")
@@ -510,43 +514,89 @@ def test_403_burst_skips_remaining_host_and_far_from_stale_rows(session, monkeyp
     )
     assert len(requests) == 4 and "/jobs/other" in requests
     counts = result.by_source["himalayas"]
-    assert (counts.inconclusive, counts.closed, counts.skipped) == (3, 0, 3)
-    assert counts.reasons == {"403": 3, "skipped_403": 3}
+    assert (counts.inconclusive, counts.closed, counts.not_attempted_circuit) == (3, 0, 3)
+    assert counts.reasons == {"403": 3}
     session.expire_all()
     assert sum("liveness_checked_at" in row.meta for row in blocked) == 3
     assert far.meta == {}
     assert all(row.closed_at is None for row in blocked)
 
 
-def test_workday_short_retry_after_wins_twice_and_403_burst_stops_centre(monkeypatch):
+def test_workday_403_circuit_is_per_tenant(monkeypatch):
     clock = 0.0
-    replies = iter([429, 429, 403, 403, 403])
-    seen = []
+    calls = []
 
     def advance(delay):
         nonlocal clock
         clock += delay
 
     def respond(request):
-        seen.append(request.url.host)
-        return httpx.Response(next(replies), headers={"Retry-After": "45"})
+        calls.append(request.url.host)
+        return httpx.Response(403)
 
     monkeypatch.setattr(liveness, "sleep", advance)
     monkeypatch.setattr(liveness, "monotonic", lambda: clock)
     checker = liveness.WorkdayLivenessChecker(deadline=500)
+    blocked = "https://blocked.wd5.myworkdayjobs.com/wday/cxs/blocked/Site/job/x"
+    other = "https://other.wd5.myworkdayjobs.com/wday/cxs/other/Site/job/x"
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        for index in range(2):
-            response = checker._request(client, "GET", f"https://t{index}.wd5.myworkdayjobs.com/")
-            assert response.status_code == 429
-            assert checker.cooldown_until["wd5"] == clock + 45
-            clock += 45
-        for index in range(3):
-            response = checker._request(client, "GET", f"https://x{index}.wd5.myworkdayjobs.com/")
-            assert response.status_code == 403
-        with pytest.raises(liveness.CheckBudgetExceeded):
-            checker._request(client, "GET", "https://unused.wd5.myworkdayjobs.com/")
-    assert len(seen) == 5 and checker.forbidden.blocked("wd5")
-    assert not checker.forbidden.blocked("wd3")
+        for _ in range(3):
+            assert checker._request(client, "GET", blocked).status_code == 403
+        with pytest.raises(liveness.RateLimitDeferred):
+            checker._request(client, "GET", blocked)
+        assert checker._request(client, "GET", other).status_code == 403
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("failure", [403, 429, 503, "timeout"])
+def test_partial_workday_page_verifies_matches_without_closing_unseen_rows(monkeypatch, failure):
+    candidates = [
+        liveness.LivenessCandidate(
+            i,
+            f"https://all.wd5.myworkdayjobs.com/Careers/job/R{i}",
+            title=f"Engineering Intern {i}",
+            source="workday",
+        )
+        for i in range(500)
+    ]
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            postings = [
+                {"externalPath": f"/job/{path}", "title": "Engineering Intern"}
+                for path in ("R0", *(f"other-{i}" for i in range(19)))
+            ]
+            return httpx.Response(200, json={"total": 21, "jobPostings": postings})
+        if failure == "timeout":
+            raise httpx.ReadTimeout("mock timeout", request=request)
+        return httpx.Response(failure)
+
+    mock_http(monkeypatch, respond)
+    monkeypatch.setattr(liveness, "select_freshness_candidates", lambda *a, **k: candidates)
+    calls_to_write = []
+    monkeypatch.setattr(liveness, "remember_workday_contact", lambda *a: None)
+
+    def apply(_session, checks, _observations, gone_ids, *_args, **_kwargs):
+        assert not gone_ids
+        calls_to_write.extend((candidate.id, status) for candidate, status in checks)
+        return set(), set(), {}
+
+    monkeypatch.setattr(liveness, "_apply_checks", apply)
+    result = liveness.check_listing_liveness(
+        None, apply=True, freshness_mode=True, commit_each_batch=False
+    )
+    assert len(calls) == result.requested == 2
+    assert calls_to_write == [(0, "alive")]
+    assert result.alive == 1 and result.closed == result.gone == 0
+    cause = {403: "403", 429: "429", 503: "5xx", "timeout": "timeout"}[failure]
+    assert result.workday_list[cause] == 1
+    assert result.workday_tenants["all|wd5|Careers"] == {
+        "requested": 2,
+        "verified": 1,
+        "list_partial": 499,
+    }
 
 
 def test_reopens_need_more_than_a_retained_rolling_feed_page(session, monkeypatch):
