@@ -1,6 +1,5 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -10,7 +9,9 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "@/lib/toast";
-import { CountryPicker } from "@/components/CountryPicker";
+import { DivisionStep } from "@/components/onboarding/DivisionStep";
+import { InterestsStep } from "@/components/onboarding/InterestsStep";
+import { StreamStep } from "@/components/onboarding/StreamStep";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,11 +31,9 @@ import {
   getDivision,
   getStream,
   interestsFor,
-  STREAMS,
   type FieldProfile,
 } from "@/lib/taxonomy";
 import { useSession } from "@/lib/useSession";
-import { cn } from "@/lib/utils";
 
 type OnboardingStep = "stream" | "division" | "interests";
 
@@ -103,7 +102,6 @@ export default function OnboardingDialog({ onClose }: { onClose: () => void }) {
   const [isSaving, setIsSaving] = useState(false);
   const [isPending, startTransition] = useTransition();
   const stepHeadingId = useId();
-  const countryLabelId = useId();
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const selectedDraft = draft ?? draftFromProfile(storedProfile);
@@ -271,198 +269,35 @@ export default function OnboardingDialog({ onClose }: { onClose: () => void }) {
 
         <div className="space-y-6">
           {step === "stream" && (
-            <section aria-labelledby={stepHeadingId} className="space-y-3">
-              <div>
-                <h2
-                  ref={stepHeadingRef}
-                  id={stepHeadingId}
-                  tabIndex={-1}
-                  className="text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  Your field
-                </h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Choose the broad area you want to explore.
-                </p>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2" role="group" aria-labelledby={stepHeadingId}>
-                {STREAMS.map((stream) => {
-                  const isSelected = selectedDraft.stream === stream.key;
-
-                  return (
-                    <button
-                      key={stream.key}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => handleStreamSelect(stream.key)}
-                      className={cn(
-                        "flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10",
-                        isSelected
-                          ? "border-primary bg-primary/10 text-foreground"
-                          : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
-                      )}
-                    >
-                      <span>{stream.label}</span>
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "flex size-4 shrink-0 items-center justify-center rounded-full border text-[0.625rem] leading-none",
-                          isSelected
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-muted-foreground/50",
-                        )}
-                      >
-                        {isSelected ? "✓" : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+            <StreamStep
+              headingId={stepHeadingId}
+              headingRef={stepHeadingRef}
+              selectedKey={selectedDraft.stream}
+              onSelect={handleStreamSelect}
+            />
           )}
 
           {step === "division" && (
-            <section aria-labelledby={stepHeadingId} className="space-y-3">
-              <div>
-                <h2
-                  ref={stepHeadingRef}
-                  id={stepHeadingId}
-                  tabIndex={-1}
-                  className="text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  Your specialisation
-                </h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {selectedStream
-                    ? `Choose the area within ${selectedStream.label} that fits you best.`
-                    : "Choose your field first."}
-                </p>
-              </div>
-              {selectedStream && (
-                <div
-                  className="grid gap-2 sm:grid-cols-2"
-                  role="group"
-                  aria-labelledby={stepHeadingId}
-                >
-                  {selectedStream.divisions.map((division) => {
-                    const isSelected = selectedDraft.division === division.key;
-
-                    return (
-                      <button
-                        key={division.key}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => handleDivisionSelect(division.key)}
-                        className={cn(
-                          "flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10",
-                          isSelected
-                            ? "border-primary bg-primary/10 text-foreground"
-                            : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
-                        )}
-                      >
-                        <span>{division.label}</span>
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "flex size-4 shrink-0 items-center justify-center rounded-full border text-[0.625rem] leading-none",
-                            isSelected
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-muted-foreground/50",
-                          )}
-                        >
-                          {isSelected ? "✓" : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            <DivisionStep
+              headingId={stepHeadingId}
+              headingRef={stepHeadingRef}
+              stream={selectedStream}
+              selectedKey={selectedDraft.division}
+              onSelect={handleDivisionSelect}
+            />
           )}
 
           {step === "interests" && (
-            <>
-              <section aria-labelledby={stepHeadingId} className="space-y-3">
-                <div>
-                  <h2
-                    ref={stepHeadingRef}
-                    id={stepHeadingId}
-                    tabIndex={-1}
-                    className="text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    Your interests
-                  </h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Choose as many as you like.
-                  </p>
-                </div>
-                {selectedStream && selectedDivision ? (
-                  <div
-                    className="grid gap-2 sm:grid-cols-2"
-                    role="group"
-                    aria-labelledby={stepHeadingId}
-                  >
-                    {interestsFor(selectedStream.key, [selectedDivision.key]).map((interest) => {
-                      const isSelected = selectedDraft.interests.includes(interest.key);
-
-                      return (
-                        <button
-                          key={interest.key}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => toggleInterest(interest.key)}
-                          className={cn(
-                            "flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 ease-[var(--ease-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10",
-                            isSelected
-                              ? "border-primary bg-primary/10 text-foreground"
-                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
-                          )}
-                        >
-                          <span>{interest.label}</span>
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "flex size-4 shrink-0 items-center justify-center rounded-full border text-[0.625rem] leading-none",
-                              isSelected
-                                ? "border-primary bg-primary text-primary-foreground"
-                                : "border-muted-foreground/50",
-                            )}
-                          >
-                            {isSelected ? "✓" : null}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Choose a specialisation before selecting interests.
-                  </p>
-                )}
-              </section>
-
-              <section className="space-y-3" aria-labelledby={countryLabelId}>
-                <div>
-                  <p id={countryLabelId} className="text-sm font-medium">
-                    Where are you based?
-                  </p>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    We&apos;ll use this for local opportunities and location filters.
-                  </p>
-                </div>
-                <CountryPicker value={selectedCountryCode} onSelect={setDraftCountryCode}>
-                  <Button type="button" variant="outline" className="w-full justify-between sm:w-auto">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span aria-hidden="true">{selectedCountry?.flag ?? "🌍"}</span>
-                      <span className="truncate">
-                        {selectedCountry?.name ?? "Choose your country"}
-                      </span>
-                    </span>
-                    <ChevronDown aria-hidden="true" />
-                  </Button>
-                </CountryPicker>
-              </section>
-            </>
+            <InterestsStep
+              headingId={stepHeadingId}
+              headingRef={stepHeadingRef}
+              stream={selectedStream}
+              division={selectedDivision}
+              selectedKeys={selectedDraft.interests}
+              onToggle={toggleInterest}
+              countryCode={selectedCountryCode}
+              onCountrySelect={setDraftCountryCode}
+            />
           )}
         </div>
 
