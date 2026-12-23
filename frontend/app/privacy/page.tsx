@@ -5,7 +5,7 @@ import { HAS_PLACEHOLDER, LEGAL } from "@/lib/legal";
 
 export const metadata: Metadata = {
   alternates: { canonical: "/privacy" },
-  title: "Privacy Policy | Aspirova",
+  title: "Privacy Policy",
   description:
     "How Aspirova collects, uses, and protects the information needed to provide opportunity discovery and alerts.",
 };
