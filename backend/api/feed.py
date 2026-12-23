@@ -1,8 +1,8 @@
 """GET /feed - the main browse surface. No AI/heavy work on this hot path
 (Doc 02 sec 3 hard rule) - just indexed Postgres queries.
 
-Ordinary pages retain their window counts. The home landing selection ranks
-narrow candidates once, aggregates exact counts, then hydrates only its cards.
+Ordinary pages rank ids and compute window counts before loading page items.
+The home landing selection ranks narrow candidates once and aggregates exact counts.
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -35,7 +35,7 @@ from core.opportunity_filters import (
     role_signal_filters,
     student_rank_expression,
 )
-from api.opportunity_loading import opportunity_list_load_options
+from api.opportunity_loading import load_opportunity_page
 from api.landing import landing_feed_rows
 from api.schemas import FeedResponse, OpportunityListItem
 from core import models
@@ -342,12 +342,11 @@ def get_feed(
     posted_at = effective_posted_at()
     posted_day = cast(func.timezone("UTC", posted_at), Date)
     source_rank = _source_rank(sort, posted_at, posted_day)
-    selected_columns = [models.Opportunity, total_count, open_count]
+    selected_columns = [models.Opportunity.id, total_count, open_count]
     if source_rank is not None:
         selected_columns.append(source_rank)
     # The landing-page preference applies to the unfiltered first student page.
     landing = prefer_logos and page == 1 and sort == "student" and not _has_filters(**filters)
-    query = select(*selected_columns).options(*opportunity_list_load_options()).where(*base_filters)
     ordering = _feed_ordering(
         sort=sort,
         kind=kind,
@@ -358,14 +357,15 @@ def get_feed(
         posted_day=posted_day,
         source_rank=source_rank,
     )
-    query = query.order_by(*ordering)
-
     if landing:
         rows = landing_feed_rows(db, base_filters, ordering, limit)
+        opportunities = [row.Opportunity for row in rows]
     else:
-        rows = db.execute(query.offset((page - 1) * limit).limit(limit)).unique().all()
+        query = select(*selected_columns).where(*base_filters).order_by(*ordering)
+        rows = db.execute(query.offset((page - 1) * limit).limit(limit)).all()
+        opportunities = load_opportunity_page(db, [row.id for row in rows])
 
-    items = [OpportunityListItem.from_model(row.Opportunity) for row in rows]
+    items = [OpportunityListItem.from_model(opportunity) for opportunity in opportunities]
     total = rows[0].total_count if rows else 0
     open_total = rows[0].open_count if rows else 0
 

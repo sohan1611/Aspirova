@@ -1,15 +1,17 @@
-import uuid
 import inspect
+import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import Date, and_, case, cast, event, func, select, update
 from sqlalchemy.orm import Session
 
 from api import feed, middleware, trending
 from api.deps import get_db
+from api.opportunity_loading import opportunity_list_load_options
+from api.schemas import FeedResponse, OpportunityListItem
 from core.opportunity_filters import ROLE_TERMS, STALE_AFTER_DAYS, role_match_expression
 from api.main import app
 from core import models
@@ -80,6 +82,91 @@ def landing_parity_rows(db_session, monkeypatch):
         lambda: and_(original(), models.Opportunity.id.in_([row.id for row in rows])),
     )
     return rows
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"sort": "recent", "kind": "roles", "prefer_country": "IN"},
+        {"sort": "student", "remote": True},
+        {"sort": "deadline", "students": True},
+        {"sort": "pay"},
+        {"sort": "prize", "status": "closed"},
+    ],
+)
+def test_feed_narrow_page_matches_wide_query(db_session, landing_parity_rows, params):
+    kwargs = {
+        key: parameter.default.default
+        for key, parameter in inspect.signature(feed.get_feed).parameters.items()
+        if key != "db"
+    }
+    limit = 3
+    kwargs.update(params, limit=limit)
+    base_filters = feed._feed_filters(
+        **{key: kwargs[key] for key in inspect.signature(feed._feed_filters).parameters}
+    )
+    is_closed = case((feed.listing_closed(), 1), else_=0)
+    posted_at = feed.effective_posted_at()
+    posted_day = cast(func.timezone("UTC", posted_at), Date)
+    sort = kwargs["sort"]
+    source_rank = feed._source_rank(sort, posted_at, posted_day)
+    ordering = feed._feed_ordering(
+        sort=sort,
+        kind=kwargs["kind"],
+        prefer_country=kwargs["prefer_country"],
+        student_first=kwargs["students"] if kwargs["students"] is not None else sort == "student",
+        is_closed=is_closed,
+        posted_at=posted_at,
+        posted_day=posted_day,
+        source_rank=source_rank,
+    )
+    columns = [
+        models.Opportunity,
+        func.count().over().label("total_count"),
+        func.count().filter(is_closed == 0).over().label("open_count"),
+    ]
+    if source_rank is not None:
+        columns.append(source_rank)
+    reference = (
+        select(*columns)
+        .options(*opportunity_list_load_options())
+        .where(*base_filters)
+        .order_by(*ordering)
+    )
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement.lower())
+
+    connection = db_session.connection()
+    past_end = len(landing_parity_rows) + 1
+    for page in (1, 2, past_end):
+        kwargs["page"] = page
+        statements.clear()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            actual = feed.get_feed(**kwargs, db=db_session)
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+
+        rows = db_session.execute(reference.offset((page - 1) * limit).limit(limit)).unique().all()
+        expected = FeedResponse(
+            items=[OpportunityListItem.from_model(row.Opportunity) for row in rows],
+            total=rows[0].total_count if rows else 0,
+            open_total=rows[0].open_count if rows else 0,
+            page=page,
+            limit=limit,
+        )
+        assert actual.model_dump_json() == expected.model_dump_json()
+        assert len(statements) == (2 if rows else 1)
+        projection = statements[0].split("\nfrom opportunities", 1)[0]
+        for column in ("summary", "meta", "destination_facts", "description_raw"):
+            assert f"opportunities.{column}" not in projection
+        assert (" as source_rank" in projection) == (source_rank is not None)
+        assert "join companies" not in statements[0]
+        assert bool(actual.items) == (page != past_end)
+        if page == past_end:
+            assert actual.total == actual.open_total == 0
 
 
 @pytest.mark.parametrize("limit", [1, 5, 24, 100])
