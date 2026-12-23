@@ -180,6 +180,24 @@ class Opportunity(Base):
             name="ck_opportunities_posted_at_kind",
         ),
         Index("ix_opportunities_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index(
+            "ix_opportunities_title_simple",
+            text("to_tsvector('simple', title)"),
+            postgresql_using="gin",
+        ),
+        Index(
+            "ix_opportunities_student_visible",
+            "category",
+            "id",
+            postgresql_where=text("""
+                status = 'active' AND listing_conflict IS false
+                AND CAST((meta ->> 'eligible_experienced_only') AS BOOLEAN) IS NOT true
+                AND CASE WHEN (jsonb_typeof(meta['eligibility']) = 'array')
+                    THEN jsonb_array_length(meta['eligibility']) = 1
+                        AND (meta['eligibility'] @> '["School Students"]'::jsonb)
+                    ELSE false END IS NOT true
+            """),
+        ),
         Index("ix_opportunities_skills", "skills", postgresql_using="gin"),
         Index(
             "ix_opportunities_title_normalized_trgm",

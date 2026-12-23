@@ -1208,3 +1208,8 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex: evidence model, migration, source reviews, zoned exports, review queue; stopped by its usage limit.
 - Claude: an unstated timezone was sent as text the live site cannot parse, now null; restored windows opening on their stated day, which a changed test had hidden; reviewed the four programmes left unnamed; sites closed to crawlers no longer show as unreachable; undated programmes no longer claim an estimated window.
 - Verified: full backend suite, 457 site tests, a refresh against 169 official pages on a local database, the page and exports in a browser.
+
+## 2026-12-23 18:10 — Work order: feed indexes (Claude → Codex)
+- Task: two concurrent indexes so job lists and similar jobs stop unpacking long stored text, with plan tests.
+- Codex: migration `d4e7c2a9b6f1`, model declarations, three tests, a decision row.
+- Review: verified pass. Real migration run on a 1 CPU / 1 GB copy, including recovery from an invalid index (6.6 s); lists timed before and after; full backend suite, ruff and black clean. Only the measured numbers in the decision row were changed.
