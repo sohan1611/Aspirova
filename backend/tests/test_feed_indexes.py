@@ -32,11 +32,13 @@ def plan_connection(engine):
 
 
 def test_open_opportunity_filters_use_student_visible_index(plan_connection):
-    query = (
-        select(Opportunity.id)
-        .where(*open_opportunity_filters(), Opportunity.category == "job")
-        .order_by(Opportunity.id)
-    )
+    # On a small table these cost about the same, so leave one candidate. Rolled back on exit.
+    plan_connection.execute(text("SET LOCAL lock_timeout = '10s'"))
+    # A bitmap scan would also print the index predicate, as its recheck condition.
+    plan_connection.execute(text("SET LOCAL enable_bitmapscan = off"))
+    for name in ("ix_opportunities_active_deadline", "ix_opportunities_company_active"):
+        plan_connection.execute(text(f"DROP INDEX {name}"))
+    query = select(Opportunity.id).where(*open_opportunity_filters(), Opportunity.category == "job")
     plan = "\n".join(plan_connection.scalars(_Explain(query)))
 
     assert "ix_opportunities_student_visible" in plan, plan
