@@ -1231,3 +1231,9 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex: shared page loader, three endpoints, a test that compares every sort with the old single query.
 - Review: read in full, no logic changes. I gave the wrong base commit, so I moved the change to master and redid `for_you.py` there. One older test now checks both queries.
 - Verified: full backend suite; timed before and after on a copy with live row sizes and server limits.
+
+## 2026-12-23 19:00 — Work order: cheaper role and early-career filters (Claude → Codex)
+- Task: drop the redundant `search_tsv` check from the role filter; check the stored rank before the title patterns for "early".
+- Codex: both changes, plus tests that compare them with the old filters.
+- Review: read in full, no corrections. On 1,250 real titles over 85,564 rows, all 12 roles returned the same jobs.
+- Verified: full backend suite; timed old and new on the copy.

@@ -72,8 +72,10 @@ def test_early_career_title(title: str, expected: bool) -> None:
 @pytest.mark.parametrize("title,expected", TITLE_CASES)
 def test_sql_filter_uses_the_same_title_decision(title: str, expected: bool) -> None:
     expression = experience_filters("early")[0]
-    assert expression.operator is operators.or_
-    senior_clause, *exception_clauses = expression.clauses
+    [(_, title_check)] = expression.whens
+    assert expression.else_.value is False
+    assert title_check.operator is operators.or_
+    senior_clause, *exception_clauses = title_check.clauses
     assert senior_clause.operator is operators.inv
     senior_match = senior_clause.element.element
     assert senior_match.operator.opstring == "~*"

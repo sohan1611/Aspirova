@@ -5,16 +5,24 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Date, and_, case, cast, event, func, select, update
+from sqlalchemy import Date, and_, case, cast, event, func, not_, or_, select, update
 from sqlalchemy.orm import Session
 
 from api import feed, middleware, trending
 from api.deps import get_db
+from api.main import app
 from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import FeedResponse, OpportunityListItem
-from core.opportunity_filters import ROLE_TERMS, STALE_AFTER_DAYS, role_match_expression
-from api.main import app
 from core import models
+from core.opportunity_filters import (
+    EARLY_CAREER_TITLE_PATTERNS,
+    ROLE_TERMS,
+    SENIOR_TITLE_PATTERN,
+    STALE_AFTER_DAYS,
+    experience_filters,
+    role_match_expression,
+    student_rank_expression,
+)
 from tests.landing_reference import legacy_landing_feed_rows
 
 
@@ -922,7 +930,7 @@ def test_absent_pay_filter_includes_unknown_pay_and_false_only_flags_do_not_filt
         ("research", "Research Intern"),
     ],
 )
-def test_feed_role_uses_full_text_index(client, db_session, role, title):
+def test_feed_role_matches_title(client, db_session, role, title):
     suffix = uuid.uuid4().hex
     now = datetime.now(UTC)
     rows = []
@@ -974,10 +982,98 @@ def test_read_routes_accept_new_domains_and_reject_unknown_roles(client, path, r
 
 
 @pytest.mark.parametrize("role", ROLE_TERMS)
-def test_role_queries_parse_under_both_text_search_configs(db_session, role):
-    for term in ROLE_TERMS[role].split("|"):
-        for config in ("english", "simple"):
-            assert db_session.scalar(select(func.to_tsquery(config, term.strip()))) is not None
+def test_every_role_term_matches_its_title_and_trigger_vector(db_session, role):
+    suffix = uuid.uuid4().hex
+    rows = [
+        models.Opportunity(
+            slug=f"role-term-{suffix}-{index}",
+            title=term.strip().replace(" <-> ", " "),
+            apply_url="https://example.com/apply",
+        )
+        for index, term in enumerate(ROLE_TERMS[role].split("|"))
+    ]
+    db_session.add_all(rows)
+    db_session.flush()
+
+    opportunity = models.Opportunity
+    english_match = opportunity.search_tsv.bool_op("@@")(
+        func.to_tsquery("english", ROLE_TERMS[role])
+    )
+    query = select(opportunity.title, role_match_expression(role), english_match).where(
+        opportunity.id.in_([row.id for row in rows])
+    )
+    matches = db_session.execute(query).all()
+    assert len(matches) == len(rows)
+    for title, title_matches, vector_matches in matches:
+        assert title_matches is True, title
+        assert vector_matches is True, title
+
+
+@pytest.mark.parametrize(
+    "title,company_name",
+    [
+        ("Business Development Associate", None),
+        ("Campus Ambassador", "Software Ltd"),
+    ],
+)
+def test_software_role_rejects_english_vector_only_matches(db_session, title, company_name):
+    slug = f"role-vector-only-{uuid.uuid4().hex}"
+    company = models.Company(slug=slug, name=company_name) if company_name else None
+    opportunity = models.Opportunity(
+        slug=slug, title=title, company=company, apply_url="https://example.com/apply"
+    )
+    db_session.add(opportunity)
+    db_session.flush()
+
+    english_match = models.Opportunity.search_tsv.bool_op("@@")(
+        func.to_tsquery("english", ROLE_TERMS["software"])
+    )
+    query = select(role_match_expression("software"), english_match).where(
+        models.Opportunity.id == opportunity.id
+    )
+    assert db_session.execute(query).one() == (False, True)
+
+
+def test_early_experience_matches_legacy_filter_across_titles_and_ranks(db_session):
+    suffix = uuid.uuid4().hex
+    titles = (
+        "Senior Engineer",
+        "Senior Engineer - New Grad",
+        "Engineering Manager",
+        "Coordinator",
+        None,
+    )
+    opportunity = models.Opportunity
+    ids = []
+    for rank in (0, 1, 2, None):
+        rows = [
+            opportunity(
+                slug=f"early-{suffix}-{rank}-{index}",
+                title=title or "Coordinator",
+                title_normalized=title.lower() if title is not None else None,
+                category="job",
+                apply_url="https://example.com/apply",
+            )
+            for index, title in enumerate(titles)
+        ]
+        db_session.add_all(rows)
+        db_session.flush()
+        rank_ids = [row.id for row in rows]
+        db_session.execute(
+            update(opportunity).where(opportunity.id.in_(rank_ids)).values(role_rank=rank)
+        )
+        ids.extend(rank_ids)
+
+    title = func.coalesce(opportunity.title_normalized, "")
+    legacy_title_filter = or_(
+        not_(title.op("~*")(SENIOR_TITLE_PATTERN)),
+        *[title.op("~*")(pattern) for pattern in EARLY_CAREER_TITLE_PATTERNS],
+    )
+    candidates = select(opportunity.id).where(opportunity.id.in_(ids))
+    legacy_ids = set(
+        db_session.scalars(candidates.where(legacy_title_filter, student_rank_expression() < 2))
+    )
+    assert set(db_session.scalars(candidates.where(*experience_filters("early")))) == legacy_ids
 
 
 @pytest.mark.parametrize(
@@ -1016,7 +1112,6 @@ def test_role_queries_parse_under_both_text_search_configs(db_session, role):
         ("software", "Security Guard", False),
         ("software", "Network Marketing Associate", False),
         ("software", "Customer Support Representative", False),
-        ("software", "Business Development Associate", False),
         ("software", "Support Intern", False),
         ("software", "Administrator Intern", False),
         ("software", "Graduate Engineer Trainee", False),
