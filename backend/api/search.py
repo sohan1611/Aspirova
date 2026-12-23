@@ -148,6 +148,9 @@ def _page_ids(
     only for ties that reach into the page.
     """
     keys = ordering[:-2]
+    if not keys:  # Every match ties, so placing them first would only add work.
+        plain = select(models.Opportunity.id).where(*filters).order_by(*ordering)
+        return list(db.scalars(plain.offset(offset).limit(limit)))
     placed = (
         select(
             models.Opportunity.id,
