@@ -339,6 +339,10 @@ def send_weekly_reports(
                 identity=week,
                 user_id=user.id,
                 headers=list_unsubscribe_headers(user.id, "weekly_report"),
+                effects={
+                    email_outbox.READER_AGREED: (user.notification_prefs or {}).get("weekly_report")
+                    is True
+                },
                 receipts=[
                     {
                         "meta": {

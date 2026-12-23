@@ -46,7 +46,7 @@ def delivery_db(monkeypatch):
             yield db, user, fake, settings
 
 
-def send(db, user, *, identity="test", kind="digest", now=NOW):
+def send(db, user, *, identity="test", kind="digest", now=NOW, agreed=True):
     return outbox.send(
         db,
         email_client.send_email,
@@ -58,6 +58,7 @@ def send(db, user, *, identity="test", kind="digest", now=NOW):
         kind=kind,
         identity=identity,
         receipts=[{"meta": {"opportunity_ids": [123]}}],
+        effects={outbox.READER_AGREED: agreed},
         now=now,
     )
 

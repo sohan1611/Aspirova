@@ -396,6 +396,15 @@ export interface AccountMe {
   notification_prefs: Record<string, boolean>;
   plan: PlanState;
   digest_status?: DigestStatus | null;
+  digest_choice?: DigestChoice;
+}
+
+/** Whether the reader agreed to the digest. A null answer means nobody has asked them. */
+export interface DigestChoice {
+  answer: boolean | null;
+  receiving: boolean;
+  /** Last day an unanswered digest is still sent (YYYY-MM-DD). */
+  answer_by: string | null;
 }
 
 /** The reader's latest daily digest outcome. */

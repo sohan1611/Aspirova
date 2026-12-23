@@ -53,6 +53,7 @@ from core.interest_ranking import fts_ranking, rank_profile_query
 from core.taxonomy import build_feed_terms, interest_terms, selected_interests
 from core.config import get_settings
 from core import email_outbox
+from core.digest_consent import digest_answer, wants_digest, with_keep_question
 from core.email_budget import EmailBudget, utc_midnight
 from core.email_components import (
     greeting,
@@ -1031,7 +1032,7 @@ def send_daily_digests(
             if user is None:
                 continue
             collect_programme_watch_changes(session, user, now)
-            if not wants(user, "daily_digest"):
+            if not wants_digest(user, now):
                 continue
             if already_sent_today(session, user.id, "digest", now):
                 result["skipped_capped"] += 1
@@ -1068,13 +1069,14 @@ def send_daily_digests(
             }
             attempted_before = metrics.attempted
             deferred_before = metrics.deferred_budget
+            html, text = with_keep_question(draft.html, draft.text, user, now)
             sent = email_outbox.send(
                 session,
                 send_email,
                 user.email,
                 draft.subject,
-                draft.html,
-                draft.text,
+                html,
+                text,
                 kind="digest",
                 identity=now.date().isoformat(),
                 user_id=user.id,
@@ -1083,7 +1085,8 @@ def send_daily_digests(
                 effects={
                     "emailed_notification_ids": [
                         i for u in draft.programme_updates for i in u.notification_ids
-                    ]
+                    ],
+                    email_outbox.READER_AGREED: digest_answer(user) is True,
                 },
                 now=delivery_now,
                 metrics=metrics,

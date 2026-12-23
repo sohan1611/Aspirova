@@ -17,8 +17,15 @@ from sqlalchemy.orm import Session
 from api.auth import get_current_user
 from api.deps import get_db
 from api.payments import _razorpay_client
-from api.schemas import AccountMe, AccountUpdate, DigestPreview, DigestStatus, PlanState
-from core import models
+from api.schemas import (
+    AccountMe,
+    AccountUpdate,
+    DigestChoice,
+    DigestPreview,
+    DigestStatus,
+    PlanState,
+)
+from core import digest_consent, models
 from core.account_deletion import (
     ActiveSubscriptionError,
     finish_external_cleanup,
@@ -144,6 +151,15 @@ def _digest_status(db: Session, user: models.User) -> DigestStatus | None:
     )
 
 
+def _digest_choice(user: models.User) -> DigestChoice:
+    now = datetime.now(UTC)
+    return DigestChoice(
+        answer=digest_consent.digest_answer(user),
+        receiving=digest_consent.wants_digest(user, now),
+        answer_by=digest_consent.answer_by(user, now),
+    )
+
+
 def _build_account_me(db: Session, user: models.User) -> AccountMe:
     features = get_features(db, user)
     active = db.execute(_active_subscription_query(user)).first()
@@ -185,6 +201,7 @@ def _build_account_me(db: Session, user: models.User) -> AccountMe:
             cancel_at_period_end=cancel_at_period_end,
         ),
         digest_status=_digest_status(db, user),
+        digest_choice=_digest_choice(user),
     )
 
 

@@ -13,9 +13,12 @@ Supabase pooler. Test files now depend on this shared `engine` fixture
 instead of calling make_engine() themselves.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import text
 
+from core import digest_consent
 from core.cache import reset_l1_cache, reset_l2_circuit
 from core.db import make_engine
 from core.ratelimit import _reset_memory_rate_limit_state
@@ -45,6 +48,17 @@ def _reset_in_process_read_cache():
     yield
     reset_l1_cache()
     reset_l2_circuit()
+
+
+@pytest.fixture(autouse=True)
+def _digest_question_not_started(monkeypatch):
+    """Treat every test account as one that joined before readers were asked.
+
+    Accounts get the real clock's created_at, so without this the digest tests
+    would stop sending on the day the question starts. test_digest_consent.py
+    sets its own dates.
+    """
+    monkeypatch.setattr(digest_consent, "ASK_FROM", datetime(2100, 1, 1, tzinfo=UTC))
 
 
 @pytest.fixture(scope="session")

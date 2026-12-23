@@ -27,6 +27,7 @@ import { withNewTabLinks } from "@/lib/emailPreview";
 import { categoryCounts } from "@/lib/digest";
 import type { AccountMe, CompanyListItem, DigestPreview, DigestStatus, DreamCompanyItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { digestAnswerBy } from "@/lib/digestQuestion";
 import { isNotificationEnabled, isNotificationLocked } from "@/lib/notificationPrefs";
 
 const NOTIFICATIONS = [
@@ -68,10 +69,10 @@ export default function NotificationsSection({
   // settings UI usable while the next account refresh restores the full shape.
   const notificationPrefs = account.notification_prefs ?? {};
   const planFeatures = account.plan?.features ?? {};
+  const keepBy = typeof notificationPrefs.daily_digest === "boolean" ? null : digestAnswerBy(account);
 
-  async function handleToggle(key: (typeof NOTIFICATIONS)[number]["key"]) {
+  async function savePreference(key: (typeof NOTIFICATIONS)[number]["key"], next: boolean) {
     const previous = account;
-    const next = notificationPrefs[key] === false;
     const optimistic: AccountMe = {
       ...account,
       notification_prefs: {
@@ -128,6 +129,14 @@ export default function NotificationsSection({
                         : "Get up to one email a day about matching roles our crawlers find at companies you follow."
                       : notification.description}
                   </p>
+                  {notification.key === "daily_digest" && keepBy && (
+                    <div className="mt-2 rounded-lg border border-border bg-secondary/50 p-3">
+                      <p className="text-sm text-foreground">We now ask before sending the digest. Yours will stop after {keepBy} unless you keep it.</p>
+                      <Button type="button" size="sm" className="mt-2" disabled={pendingKey !== null} onClick={() => void savePreference("daily_digest", true)}>
+                        Keep sending me this
+                      </Button>
+                    </div>
+                  )}
                   {notification.key === "daily_digest" && !locked && (
                     <DigestDetails accessToken={accessToken} status={account.digest_status ?? null} enabled={enabled} />
                   )}
@@ -141,7 +150,7 @@ export default function NotificationsSection({
                 <Switch
                   className="mt-1"
                   checked={enabled}
-                  onCheckedChange={() => { if (!locked) void handleToggle(notification.key); }}
+                  onCheckedChange={() => { if (!locked) void savePreference(notification.key, !enabled); }}
                   disabled={locked || pendingKey !== null}
                   aria-labelledby={`${notification.key}-label`}
                   aria-busy={pendingKey === notification.key || undefined}

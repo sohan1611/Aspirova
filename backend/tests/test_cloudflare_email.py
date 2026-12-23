@@ -154,6 +154,29 @@ def test_each_group_moves_on_its_own(delivery_db, monkeypatch, kind, group):  # 
     assert set(body) == {"from", "to", "subject", "text", "html", "tags"}
 
 
+@pytest.mark.parametrize("kind", ["digest", "weekly_report"])
+def test_digests_use_cloudflare_only_for_readers_who_said_yes(
+    delivery_db,  # noqa: F811
+    monkeypatch,
+    kind,
+):
+    db, user, resend, settings = delivery_db
+    cloudflare_api = FakeCloudflare()
+
+    def post(url, **kwargs):
+        return (resend if "resend.com" in url else cloudflare_api)(url, **kwargs)
+
+    monkeypatch.setattr(email_client.httpx, "post", post)
+    settings.email_cloudflare_groups = "account,alerts,digest"
+    assert send(db, user, kind=kind, identity="never answered", agreed=False)
+    assert (len(resend.calls), len(cloudflare_api.calls)) == (1, 0)
+    assert send(db, user, kind=kind, identity="said yes")
+    assert (len(resend.calls), len(cloudflare_api.calls)) == (1, 1)
+    # Alerts are asked for one by one, so they do not need this answer.
+    assert send(db, user, kind="instant_alert", identity="alert", agreed=False)
+    assert (len(resend.calls), len(cloudflare_api.calls)) == (1, 2)
+
+
 def test_payload_is_converted_at_the_seam(cloudflare):
     db, user, fake, settings = cloudflare
     headers = {
@@ -167,7 +190,7 @@ def test_payload_is_converted_at_the_seam(cloudflare):
     for kind in ("digest", "transactional"):
         assert outbox.send(
             db, email_client.send_email, user.email, "s", "<p>h</p>", "t",
-            kind=kind, identity=kind, headers=headers, now=NOW,
+            kind=kind, identity=kind, headers=headers, now=NOW, effects={outbox.READER_AGREED: True},
         )  # fmt: skip
     digest, account = fake.calls
     assert digest == {
@@ -415,7 +438,7 @@ def test_throttling_stops_digests_for_the_run_but_not_alerts(cloudflare):
     def one(kind, i):
         return outbox.send(
             db, email_client.send_email, f"r{i}@example.test", "s", "", "t",
-            kind=kind, identity=i, now=NOW, metrics=metrics,
+            kind=kind, identity=i, now=NOW, metrics=metrics, effects={outbox.READER_AGREED: True},
         )  # fmt: skip
 
     assert not one("digest", 1)
@@ -458,6 +481,7 @@ def test_short_retry_after_pauses_digest_only_until_due(
         assert not outbox.send(
             db, email_client.send_email, address, "s", "", "t",
             kind="digest", identity="retry-after", now=NOW, metrics=metrics,
+            effects={outbox.READER_AGREED: True},
         )  # fmt: skip
     items = list(db.scalars(select(models.EmailOutbox).order_by(models.EmailOutbox.id)))
     assert [item.next_attempt_at for item in items] == [retry_at, retry_at]
@@ -730,6 +754,7 @@ def test_two_workers_do_not_double_send(cloudflare):
     id_ = outbox.enqueue(
         db, to=user.email, kind="digest", identity="overlap",
         payload={"to": [user.email], "subject": "s", "text": "t"}, now=NOW,
+        effects={outbox.READER_AGREED: True},
     ).id  # fmt: skip
     db.commit()
 

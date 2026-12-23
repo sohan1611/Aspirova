@@ -10,7 +10,11 @@ export function isNotificationLocked(key: (typeof NOTIFICATION_KEYS)[number], ac
 }
 
 export function isNotificationEnabled(key: (typeof NOTIFICATION_KEYS)[number], account: AccountMe): boolean {
-  return !isNotificationLocked(key, account) && account.notification_prefs?.[key] !== false;
+  if (isNotificationLocked(key, account)) return false;
+  const answer = account.notification_prefs?.[key];
+  if (typeof answer === "boolean") return answer;
+  // The digest needs a yes; until one is given the API says whether it is still sent.
+  return key === "daily_digest" ? account.digest_choice?.receiving ?? true : true;
 }
 
 export function countEnabledNotifications(account: AccountMe): number {

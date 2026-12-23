@@ -557,7 +557,8 @@ Set the same values in GitHub Actions and on Render, because both send email:
 
 `EMAIL_DAILY_BUDGET`, `EMAIL_DIGEST_RESERVE` and `EMAIL_ALERT_RESERVE` are GitHub
 variables too. Unset or blank means 85, 10 and 3. Render needs the same numbers if
-they change. Unknown group names are ignored and shown on the delivery page and
+they change. In the `digest` group only readers who said yes to the digest move to
+Cloudflare; the others stay on Resend. Unknown group names are ignored and shown on the delivery page and
 in `delivery_health counts`. Valid groups still take effect.
 
 Missing credentials or sender settings leave mail queued without using a budget

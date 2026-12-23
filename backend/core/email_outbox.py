@@ -30,6 +30,7 @@ SAFE_RETRY_WINDOW = timedelta(hours=23)  # Resend expires keys at 24 h; allow cl
 CLOUDFLARE_ACCOUNT_RETRY_DELAY = timedelta(minutes=15)
 CLOUDFLARE_MAX_SHORT_THROTTLE_SECONDS = 15 * 60
 CLOUDFLARE_CONFIGURATION_ERROR = "Cloudflare email credentials or sender are missing"
+READER_AGREED = "reader_agreed"  # Effect set when the reader said yes to this email.
 logger = logging.getLogger(__name__)
 Sender = Callable[..., bool]
 TERMINAL_FAILURES = ("failed", "dead")
@@ -485,6 +486,9 @@ def _provider_for(row: Outbox, settings: Settings) -> str:
     if row.kind == "delivery_test":
         return "cloudflare"
     group = email_policy.provider_group(row.kind)
+    if group == "digest" and not row.effects.get(READER_AGREED):
+        # Cloudflare treats digests as newsletters: readers must have asked for them.
+        return "resend"
     return "cloudflare" if group in settings.email_cloudflare_groups.split(",") else "resend"
 
 

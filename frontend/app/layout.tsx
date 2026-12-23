@@ -7,6 +7,7 @@ import AppHeader from "@/components/AppHeader";
 import MobileTabBar from "@/components/MobileTabBar";
 import { BookmarksProvider } from "@/components/BookmarksProvider";
 import { ProgrammeWatchesProvider } from "@/components/calendar/ProgrammeWatches";
+import DigestQuestion from "@/components/DigestQuestion";
 import OnboardingLauncher from "@/components/OnboardingLauncher";
 import ReferralCapture from "@/components/ReferralCapture";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -93,6 +94,7 @@ export default function RootLayout({
                 {children}
               </div>
               <OnboardingLauncher />
+              <DigestQuestion />
             </ProgrammeWatchesProvider>
           </BookmarksProvider>
           <AppFooter />
