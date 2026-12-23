@@ -5,8 +5,10 @@ This is the ASGI entry point Render starts (``uvicorn api.main:app``).
 
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -133,6 +135,16 @@ app.include_router(trending.router)
 app.include_router(funnel.router)
 app.include_router(waitlist.router)
 app.include_router(delivery.router)
+
+
+@app.exception_handler(PoolTimeoutError)
+async def database_busy(_request: Request, _exc: PoolTimeoutError) -> JSONResponse:
+    """Every connection is in use. Say so quickly, so callers can fall back or try again."""
+    return JSONResponse(
+        {"detail": "Aspirova is busy right now. Please try again in a few seconds."},
+        status_code=503,
+        headers={"Retry-After": "5", "Cache-Control": "no-store"},
+    )
 
 
 @app.get("/health")

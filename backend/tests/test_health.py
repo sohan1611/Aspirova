@@ -2,7 +2,9 @@ import inspect
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from api.deps import get_db
 from api.main import app, health, settings
 
 client = TestClient(app)
@@ -62,3 +64,18 @@ def test_release_header_on_unhandled_error(monkeypatch) -> None:
     response = TestClient(app, raise_server_exceptions=False).get("/health")
     assert response.status_code == 500
     assert response.headers["X-Aspirova-Release"] == "render-sha"
+
+
+def test_full_connection_pool_answers_busy(monkeypatch) -> None:
+    def no_connection():
+        raise PoolTimeoutError("QueuePool limit reached")
+        yield
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, no_connection)
+    origin = {"Origin": settings.cors_origins_list[0]}
+    response = client.get("/feed", params={"company": "pool-is-full"}, headers=origin)
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Access-Control-Allow-Origin"] == origin["Origin"]
+    assert "QueuePool" not in response.text

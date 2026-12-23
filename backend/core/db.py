@@ -28,9 +28,8 @@ happening after a successful connection, not during the handshake. Per-
 source isolation (Doc 04 sec 7) cannot hold if one stuck operation can
 consume the entire time budget regardless of which layer it stalls in.
 
-With Supabase Pro's higher session-pooler client limit, the persistent Render
-server uses the correct session-mode pooler and the cap is relaxed from 5+5 to
-10+10 for healthier concurrency. Pre-ping still self-heals stale connections
+Crawlers and scripts may use up to 10+10 connections. The API sets a lower limit in
+api/deps.py, because its requests share one database CPU. Pre-ping still self-heals stale connections
 before checkout, while recycling prevents dead connections from lingering; the
 prior free-tier-exhaustion cap is historical.
 
