@@ -23,7 +23,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from core import email_client, email_outbox, models
+from core import email_client, email_events, email_outbox, models
 from core.config import Settings
 
 
@@ -115,13 +115,50 @@ class FakeResend:
         return httpx.Response(200, json={"id": self.accepted[key]})
 
 
-def fake_settings() -> Settings:
+class FakeCloudflare:
+    """Cloudflare's send endpoint. It has no idempotency key, so every accepted call is an email."""
+
+    def __init__(self, failures: list[object] | None = None):
+        self.failures = list(failures or [])
+        self.accepted: list[tuple[str, dict]] = []
+        self.calls: list[dict] = []
+
+    def __call__(self, url: str, *, headers: dict, json: dict, timeout: int) -> httpx.Response:
+        assert url == f"{email_client.CLOUDFLARE_API}/fake-account/email/sending/send"
+        assert headers == {"Authorization": "Bearer fake-cloudflare-token"}
+        self.calls.append(json)
+        failure = self.failures.pop(0) if self.failures else None
+        if isinstance(failure, BaseException):
+            raise failure
+        if isinstance(failure, tuple):
+            status, code = failure
+            return httpx.Response(
+                status,
+                json={
+                    "success": False,
+                    "errors": [{"code": code, "message": "private@example.test fake-secret"}],
+                },
+            )
+        message_id = f"<{uuid.uuid4().hex}@example.test>"
+        result = {"message_id": message_id, "queued": json["to"], **(failure or {})}
+        if not result.get("suppressed_recipients"):
+            self.accepted.append((message_id, json))
+        if result.pop("lost", False):
+            raise httpx.ReadTimeout("Fake response lost after acceptance")
+        return httpx.Response(200, json={"success": True, "result": result})
+
+
+def fake_settings(groups: str = "") -> Settings:
     return Settings(
         _env_file=None,
         resend_api_key="fake-outage-drill-key",
         resend_from_email="drill@example.test",
         email_daily_budget=85,
         email_digest_reserve=10,
+        email_cloudflare_groups=groups,
+        cloudflare_email_account_id="fake-account",
+        cloudflare_email_api_token="fake-cloudflare-token",
+        cloudflare_email_queue_id="fake-queue",
     )
 
 
@@ -171,12 +208,80 @@ def run_drill(engine: Engine) -> list[dict]:
     return results
 
 
+def run_cloudflare_drill(engine: Engine) -> list[dict]:
+    """Ten sends never connect and ten lose the reply. Nobody may get the email twice."""
+    now = datetime(2035, 1, 2, 12, tzinfo=timezone.utc)
+    settings = fake_settings("alerts,account,digest")
+    fake = FakeCloudflare([httpx.ConnectError("Fake outage")] * 10 + [{"lost": True}] * 10)
+    results = []
+    with (
+        patch("core.email_outbox.get_settings", return_value=settings),
+        patch("core.email_client.get_settings", return_value=settings),
+        patch("core.email_client.httpx.post", side_effect=fake),
+        Session(engine) as session,
+    ):
+        users = [models.User(email=f"cloudflare-{i}@example.test") for i in range(20)]
+        session.add_all(users)
+        session.commit()
+        rows = []
+        for user in users:
+            row = email_outbox.enqueue(
+                session,
+                to=user.email,
+                kind="digest",
+                identity="cloudflare-drill",
+                payload={"to": [user.email], "subject": "Digest drill", "text": "Fake digest"},
+                user_id=user.id,
+                receipts=[{}],
+                now=now,
+            )
+            rows.append(row.id)
+            session.commit()
+
+        def record(phase: str) -> dict:
+            result = {
+                "phase": phase,
+                "sent": session.query(models.EmailOutbox)
+                .filter(models.EmailOutbox.id.in_(rows), models.EmailOutbox.status == "sent")
+                .count(),
+                "accepted": len(fake.accepted),
+                "attempts": len(fake.calls),
+            }
+            results.append(result)
+            return result
+
+        for row_id in rows:
+            email_outbox.attempt_delivery(session, row_id, now=now)
+        assert record("cloudflare outage")["sent"] == 0
+        for row_id in rows:
+            email_outbox.attempt_delivery(session, row_id, now=now + timedelta(minutes=30))
+        assert record("cloudflare recovered")["sent"] == 10
+        for number, (message_id, payload) in enumerate(fake.accepted):
+            email_events.apply_cloudflare_event(
+                session,
+                email_events.EmailEvent(
+                    event_id=f"drill-{number}",
+                    provider_id=message_id,
+                    status="delivered",
+                    recipients=payload["to"],
+                    subject=payload["subject"],
+                    occurred_at=now + timedelta(minutes=1),
+                ),
+                now=now + timedelta(hours=1),
+            )
+            session.commit()
+        final = record("cloudflare events applied")
+        assert final["sent"] == final["accepted"] == 20
+        assert len({payload["to"][0] for _, payload in fake.accepted}) == 20
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database-url", required=True)
     args = parser.parse_args()
     with isolated_delivery_database(args.database_url) as engine:
-        for result in run_drill(engine):
+        for result in run_drill(engine) + run_cloudflare_drill(engine):
             print(json.dumps(result, sort_keys=True))
 
 

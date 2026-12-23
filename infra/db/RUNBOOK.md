@@ -540,3 +540,40 @@ uv run pytest tests/test_email_budget.py tests/test_email_budget_unit.py tests/t
 uv run ruff check .
 uv run black --check .
 ```
+
+## Email through Cloudflare (2026-12-23)
+
+Off until `EMAIL_CLOUDFLARE_GROUPS` is set. Design, failure rules and the order of
+the move: [`docs/audits/2026-12-23-F01-F02-cloudflare-email.md`](../../docs/audits/2026-12-23-F01-F02-cloudflare-email.md).
+
+Set the same values in GitHub Actions and on Render, because both send email:
+
+| Name | GitHub | Value |
+|---|---|---|
+| `CLOUDFLARE_EMAIL_API_TOKEN` | secret | token with Email Sending: Edit and Queues: Edit |
+| `CLOUDFLARE_EMAIL_ACCOUNT_ID` | variable | Cloudflare account id |
+| `CLOUDFLARE_EMAIL_QUEUE_ID` | variable | id of `aspirova-email-events` |
+| `EMAIL_FROM_ADDRESS` | variable | sender on `aspirova.org` |
+| `EMAIL_CLOUDFLARE_GROUPS` | variable | `alerts`, then `alerts,account`, then `alerts,account,digest` |
+
+`EMAIL_DAILY_BUDGET`, `EMAIL_DIGEST_RESERVE` and `EMAIL_ALERT_RESERVE` are GitHub
+variables too. Unset or blank means 85, 10 and 3. Render needs the same numbers if
+they change. Unknown group names are ignored and shown on the delivery page and
+in `delivery_health counts`. Valid groups still take effect.
+
+Missing credentials or sender settings leave mail queued without using a budget
+slot or a send attempt. Fix the settings and let the next run pick up the mail.
+Scheduled senders, including the overdue report reminder, collect events before
+sending when the queue ID is set.
+
+```text
+uv run python -m scripts.send_test_email --to <address> --provider cloudflare          # dry run
+uv run python -m scripts.send_test_email --to <address> --provider cloudflare --send   # one email
+uv run python -m scripts.email_events --pull                                           # collect events now
+uv run python -m scripts.delivery_health counts                                        # counts per provider
+uv run python -m scripts.delivery_health requeue --apply                               # after fixing a token
+```
+
+Undo: remove the group from `EMAIL_CLOUDFLARE_GROUPS` in both places. Do not enable
+Cloudflare Email Routing on `aspirova.org`; it would replace the ImprovMX records
+that receive our mail.

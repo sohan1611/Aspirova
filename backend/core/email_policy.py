@@ -42,6 +42,11 @@ POLICIES = {
     "weekly_report": KindPolicy(4, max_age=timedelta(days=7), supersedes=True),
 }
 PRIORITY_NAMES = ("transactional", "urgent", "alerts", "digest", "weekly_report")
+PROVIDER_GROUPS = ("account", "alerts", "alerts", "digest", "digest")
+
+
+def provider_group(kind: str) -> str:
+    return PROVIDER_GROUPS[POLICIES.get(kind, TRANSACTIONAL).priority]
 
 
 def utc_midnight(now: datetime) -> datetime:

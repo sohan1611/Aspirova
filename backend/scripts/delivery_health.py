@@ -10,13 +10,14 @@ python -m scripts.delivery_health drain
 
 import argparse
 import json
-from dataclasses import asdict
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core import models
+from core.config import get_settings
 from core.db import make_engine
+from core.email_health import provider_health
 from core.email_outbox import (
     DeliveryMetrics,
     classify,
@@ -24,11 +25,25 @@ from core.email_outbox import (
     expire_queued,
     queue_health,
     requeue_dead,
+    utcnow,
 )
 
 
 def print_run(metrics: DeliveryMetrics) -> None:
-    print("email delivery: " + " ".join(f"{k}={v}" for k, v in asdict(metrics).items()), flush=True)
+    print(
+        "email delivery: " + " ".join(f"{k}={v}" for k, v in metrics.counts().items()),
+        flush=True,
+    )
+    if metrics.cloudflare_configuration_errors:
+        print(
+            f"::error::Cloudflare email configuration errors={metrics.cloudflare_configuration_errors}",
+            flush=True,
+        )
+    if metrics.cloudflare_auth_failures:
+        print(
+            f"::error::Cloudflare email authorization failures={metrics.cloudflare_auth_failures}",
+            flush=True,
+        )
 
 
 def print_queue_health(session: Session) -> None:
@@ -63,12 +78,21 @@ def main() -> None:
 def _run_command(args: argparse.Namespace, metrics: DeliveryMetrics) -> None:
     with Session(make_engine()) as session:
         if args.command == "counts":
+            unknown_groups = get_settings().unknown_cloudflare_groups
             rows = session.execute(
                 select(models.EmailOutbox.status, models.EmailOutbox.kind, func.count())
                 .group_by(models.EmailOutbox.status, models.EmailOutbox.kind)
                 .order_by(models.EmailOutbox.kind, models.EmailOutbox.status)
             )
-            print(json.dumps([{"status": s, "kind": k, "count": n} for s, k, n in rows]))
+            print(
+                json.dumps(
+                    {
+                        "counts": [{"status": s, "kind": k, "count": n} for s, k, n in rows],
+                        "providers": provider_health(session, utcnow()),
+                        **({"unknown_cloudflare_groups": unknown_groups} if unknown_groups else {}),
+                    }
+                )
+            )
         elif args.command == "requeue":
             counts = requeue_dead(session, apply=args.apply)
             session.commit() if args.apply else session.rollback()

@@ -171,7 +171,7 @@ export default function PrivacyPage() {
             <strong className="font-semibold text-foreground">Razorpay</strong> for payments.
           </li>
           <li>
-            <strong className="font-semibold text-foreground">Resend</strong> for transactional email, including
+            <strong className="font-semibold text-foreground">Cloudflare and Resend</strong> for sending our email, including
             deadline alerts, daily digests, company alerts, and weekly reports
             that are controlled by your notification preferences.
           </li>
