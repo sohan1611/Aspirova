@@ -360,12 +360,18 @@ def experience_filters(experience: str | None) -> list:
         ]
     if experience == "early":
         title = func.coalesce(models.Opportunity.title_normalized, "")
+        # Skip the title regexes when the rank excludes the listing.
         return [
-            or_(
-                not_(title.op("~*")(SENIOR_TITLE_PATTERN)),
-                *[title.op("~*")(pattern) for pattern in EARLY_CAREER_TITLE_PATTERNS],
-            ),
-            student_rank_expression() < 2,
+            case(
+                (
+                    student_rank_expression() < 2,
+                    or_(
+                        not_(title.op("~*")(SENIOR_TITLE_PATTERN)),
+                        *[title.op("~*")(pattern) for pattern in EARLY_CAREER_TITLE_PATTERNS],
+                    ),
+                ),
+                else_=False,
+            )
         ]
     return []
 
@@ -580,10 +586,9 @@ def competition_filters(
     return filters
 
 
-# Matched against the title as exact words (the "simple" config): English stemming
-# makes "developer" match "Business Development", and search_tsv also weights the
-# company name as A, so neither can decide this alone. search_tsv stays as the
-# indexed first pass. "engineer" is left out so a mechanical role stays out of Software.
+# Match exact title words using the title's "simple" GIN index. English stemming
+# makes "developer" match "Business Development", and search_tsv includes company
+# names. "engineer" is left out so a mechanical role stays out of Software.
 ROLE_QUERY_PATTERN = "^(" + "|".join(ROLE_TERMS) + ")$"
 
 
@@ -591,11 +596,8 @@ def role_match_expression(role: str):
     terms = ROLE_TERMS.get(role)
     if not terms:
         return false()
-    return and_(
-        models.Opportunity.search_tsv.op("@@")(func.to_tsquery("english", terms)),
-        func.to_tsvector("simple", models.Opportunity.title).op("@@")(
-            func.to_tsquery("simple", terms)
-        ),
+    return func.to_tsvector("simple", models.Opportunity.title).op("@@")(
+        func.to_tsquery("simple", terms)
     )
 
 

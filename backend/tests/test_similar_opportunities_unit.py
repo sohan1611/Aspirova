@@ -121,5 +121,6 @@ def test_similar_query_uses_four_bounded_candidate_pools():
     assert sql.count(" LIMIT ") == 4
     assert sum(value == SIMILAR_POOL_SIZE for value in compiled.params.values()) == 4
     assert "skills ?|" in sql
-    assert "search_tsv @@" in sql
+    assert "to_tsvector(" in sql
+    assert "search_tsv" not in sql
     assert "listing_quality" in sql

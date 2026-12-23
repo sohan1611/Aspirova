@@ -47,8 +47,7 @@ def test_open_opportunity_filters_use_student_visible_index(plan_connection):
 
 
 def test_software_role_uses_title_simple_index(plan_connection):
-    # Give the small test corpus body-only matches so the two GIN indexes
-    # have different costs. The connection rolls these rows back on exit.
+    # Include body-only hits in the test corpus. The connection rolls them back on exit.
     slug_prefix = f"test-feed-index-{uuid4().hex}"
     description = "software " + " ".join(f"lexeme{number}" for number in range(256))
     plan_connection.execute(
