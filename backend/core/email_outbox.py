@@ -427,7 +427,9 @@ def _accepted(session: Session, row: models.EmailOutbox, provider_id: str, now: 
     row.status = "sent"
     row.provider_id = provider_id
     row.sent_at = row.sent_at or now
-    row.delivery_status = row.delivery_status or "sent"
+    # The provider's acceptance overrules an outcome we only decided locally.
+    if row.delivery_status in {None, "cancelled", "expired", "superseded"}:
+        row.delivery_status = "sent"
     if row.delivery_status in {"sent", "delivered"}:
         row.last_error = None
     row.updated_at = now

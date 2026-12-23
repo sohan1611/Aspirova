@@ -970,6 +970,40 @@ def test_reminder_withdrawn_after_lease_can_be_sent_if_restored(
     assert len(mine(mail, user)) == 1
 
 
+@pytest.mark.parametrize("local", ["cancelled", "expired", "superseded"])
+def test_a_late_delivery_event_overrules_a_local_outcome(db_session, user, now, local):
+    from core.email_events import apply_event
+
+    key = uuid.uuid4().hex
+    row = models.EmailOutbox(
+        user_id=user.id,
+        recipient=user.email,
+        kind="closing_soon",
+        dedupe_key=f"email/{key}",
+        payload={},
+        effects={},
+        status="suppressed",
+        delivery_status=local,
+        attempts=1,
+        next_attempt_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    db_session.add(row)
+    db_session.flush()
+    # The provider accepted it, but its reply was lost before the reader opted out.
+    payload = {
+        "type": "email.delivered",
+        "data": {
+            "email_id": uuid.uuid4().hex,
+            "to": [user.email],
+            "tags": {"outbox_key": key},
+        },
+    }
+    assert apply_event(db_session, uuid.uuid4().hex, payload, now=now)
+    assert (row.status, row.delivery_status) == ("sent", "delivered")
+
+
 @pytest.mark.parametrize("change", ["unwatch", "off", "moved", "withdrawn", "tick", "delete"])
 def test_queued_reminder_is_rechecked_before_delivery(
     client, db_session, user, programme, now, mail, monkeypatch, change
