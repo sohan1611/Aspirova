@@ -49,8 +49,8 @@ function KeyDates({ item }: { item: CalendarItem }) {
   </section>;
 }
 
-export default function DetailsDrawer({ item, query, recurringRule, loading, onClose, onRestoreFocus }: {
-  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; onClose: () => void; onRestoreFocus: () => void;
+export default function DetailsDrawer({ item, query, recurringRule, loading, onRetry, onClose, onRestoreFocus }: {
+  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; onRetry?: () => void; onClose: () => void; onRestoreFocus: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [copyUrl, setCopyUrl] = useState("");
@@ -94,6 +94,9 @@ export default function DetailsDrawer({ item, query, recurringRule, loading, onC
           {item.programme.geography && <p className="text-xs text-muted-foreground">{item.programme.geography}</p>}
           {item.metadata.source_cycle_year != null && item.metadata.source_cycle_year !== item.edition.year && <p className="text-xs text-muted-foreground">Historical guidance from the {item.metadata.source_cycle_year} source cycle.</p>}
           <CalendarActions item={item} />
+        </div> : onRetry ? <div className="space-y-3">
+          <p role="status" className="text-sm text-muted-foreground">Couldn&apos;t load programme details.</p>
+          <Button variant="outline" onClick={onRetry}>Retry</Button>
         </div> : <p className="text-sm leading-6 text-muted-foreground" role="status">{loading ? "Loading this registration window…" : "This item is unavailable in the selected period. Close the drawer to browse the calendar."}</p>}
       </div>
     </SheetContent>

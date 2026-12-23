@@ -82,6 +82,7 @@ const base = {
   category: "internship", status: "active", safety: null,
   source: "greenhouse", location: "Bengaluru", country: "IN", is_remote: false,
   apply_url: "https://example.com/apply", description_raw: "Build APIs and ship software.",
+  posted_at_kind: "published",
   posted_at: "2026-11-01T09:00:00Z", first_seen_at: "2026-11-01T09:00:00Z",
   last_seen_at: "2026-11-17T09:00:00Z", is_hidden: false, is_stale: false,
   closed_at: null, deadline: null, deadline_confidence: "unknown", meta: {},

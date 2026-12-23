@@ -5,6 +5,12 @@ export interface FreshnessData {
   stale_after_hours?: number | null;
 }
 
+export function listingMayHaveClosed(value: FreshnessData, now = Date.now()): boolean {
+  if (value.freshness === "stale") return true;
+  const verified = value.last_verified_at ? Date.parse(value.last_verified_at) : NaN;
+  return value.stale_after_hours != null && now - verified > value.stale_after_hours * 3_600_000;
+}
+
 export function freshnessText(value: FreshnessData, now?: number): string | null {
   const verified = value.last_verified_at ? Date.parse(value.last_verified_at) : NaN;
   const hours = value.stale_after_hours;

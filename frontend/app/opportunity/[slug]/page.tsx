@@ -104,13 +104,16 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const companyName = opportunity.company?.name ?? "";
   const title = `${opportunity.title}${companyName ? ` at ${companyName}` : ""}`;
   const description = opportunity.description_raw.slice(0, 160);
-  const canonicalUrl = opportunityUrl(slug);
+  const canonicalUrl = opportunityUrl(opportunity.slug);
+  const noindex = opportunity.status !== "active" || opportunity.is_hidden ||
+    opportunity.is_stale || opportunity.freshness === "stale" || opportunity.safety ||
+    opportunity.quality_notice || isListingClosed(opportunity.closed_at, opportunity.deadline, opportunity.category);
 
   return {
     title,
     description,
     alternates: { canonical: canonicalUrl },
-    ...((opportunity.is_stale || opportunity.freshness === "stale" || opportunity.status === "withdrawn" || opportunity.safety) ? { robots: { index: false, follow: false } } : {}),
+    ...(noindex ? { robots: { index: false, follow: false } } : {}),
     // openGraph.title has no automatic template applied (unlike <title>),
     // so the "- Aspirova" suffix is added explicitly here for share
     // previews on Twitter/LinkedIn/etc.
@@ -135,7 +138,7 @@ export default async function OpportunityPage({ params }: PageProps) {
   const withdrawn = opportunity.status === "withdrawn" || !!opportunity.safety;
   const safetySource = safeExternalUrl(opportunity.safety?.source_url);
   const applyHref = withdrawn ? null : safeExternalUrl(opportunity.apply_url);
-  const canonicalUrl = opportunityUrl(slug);
+  const canonicalUrl = opportunityUrl(opportunity.slug);
   const expires = hasExpiringDeadline(opportunity.category);
   const closedByDeadline =
     expires && !!opportunity.deadline && isDeadlinePast(opportunity.deadline);
@@ -149,7 +152,7 @@ export default async function OpportunityPage({ params }: PageProps) {
   const showSummary = Boolean(opportunity.summary?.trim()) && !sections.about.some(
     (block) => block.type === "paragraph" && block.text.trim() === opportunity.summary?.trim(),
   );
-  const jobPostingJsonLd = opportunity.quality_notice ? null : buildJobPostingJsonLd(
+  const jobPostingJsonLd = buildJobPostingJsonLd(
     opportunity,
     canonicalUrl,
     closed,

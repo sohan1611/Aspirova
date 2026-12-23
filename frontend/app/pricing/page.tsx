@@ -1,3 +1,4 @@
+import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
 import type { Metadata } from "next";
 import Script from "next/script";
 import PricingPlans from "@/components/PricingPlans";
@@ -8,6 +9,7 @@ import type { PlanPublic } from "@/lib/types";
 const FALLBACK_PLANS = planCatalogFallback as PlanPublic[];
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/pricing" },
   title: "Pricing",
   description:
     "Compare Aspirova Free and Pro. At ₹49/month or ₹499/year, Pro includes company alerts after each daily crawl, a weekly report and more room to follow companies.",
@@ -39,6 +41,7 @@ export default async function PricingPage() {
           matching role, with no one-email-per-day cap. Pro also includes a weekly report and lets
           you follow more companies.
         </p>
+        <p className="mt-3 text-sm text-muted-foreground">{EMAIL_CAPACITY_NOTICE}</p>
       </header>
 
       <div className="mt-10">

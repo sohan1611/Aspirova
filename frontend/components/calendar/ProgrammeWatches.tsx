@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { addProgrammeWatch, getProgrammeWatches, removeProgrammeWatch, WATCH_UPDATES_COPY } from "@/lib/programmeWatches";
 import type { ProgrammeWatch } from "@/lib/programmeWatches";
+import { countFunnel } from "@/lib/funnel";
 import { useSessionState } from "@/lib/useSession";
 
 interface WatchContext {
@@ -75,12 +76,13 @@ export function ProgrammeWatchesProvider({ children }: { children: React.ReactNo
     try {
       const added = watched ? null : await addProgrammeWatch(slug, token);
       if (watched) await removeProgrammeWatch(slug, token);
+      else if (added) countFunnel("watch");
       if (currentToken.current !== token) return;
       setState((current) => current.token !== token ? current : {
         ...current,
         items: added ? [...current.items, added] : current.items.filter((item) => item.programme_slug !== slug),
       });
-      toast.success(watched ? "Stopped watching this programme" : "Programme watched. Look for updates in Notifications and your daily digest when enabled.");
+      toast.success(watched ? "Stopped watching this programme" : "Programme watched. Look for updates in Notifications and your email digest when enabled.");
     } catch (error) {
       if (currentToken.current === token) {
         if (watched) setState((current) => current.token !== token ? current : { ...current, items: previousItems });

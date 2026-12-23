@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import DeadlineSwitch from "@/components/DeadlineSwitch";
 import GatedExternalLink from "@/components/GatedExternalLink";
@@ -75,7 +76,9 @@ export function ItemRow({ item, dateChip, text, onSelect }: {
     </span>
     </button>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-3 py-2 sm:px-4">
-      <p className="min-w-0 flex-1 basis-52 whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground"><ProgrammeEligibility value={item.programme.eligibility} officialUrl={item.programme.url} /></p>
+      <Link href={`/programme/${encodeURIComponent(item.programme.slug)}`} prefetch={false}
+        aria-label={`Eligibility and full details for ${item.programme.name}`}
+        className={`inline-flex min-h-11 items-center rounded text-xs font-medium text-primary underline-offset-4 hover:underline ${CALENDAR_FOCUS}`}>Eligibility and full details</Link>
       <ProgrammeWatchButton slug={item.programme.slug} name={item.programme.name} />
     </div>
   </div>;

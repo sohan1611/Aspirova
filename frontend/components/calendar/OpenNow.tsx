@@ -1,10 +1,9 @@
 import { Button } from "@/components/ui/button";
-import { ChevronDown } from "lucide-react";
 import { DEADLINE_TONE_SURFACE, DEADLINE_TONE_TEXT, deadlineToneForDays } from "@/lib/deadlineTone";
 import { calendarEvidenceText, closingDay, daysUntilDeadline, registrationEvents, selectOpenNow, shortDate } from "@/lib/hiringCalendar";
 import type { CalendarItem } from "@/lib/hiringCalendar";
 import DeadlineTime from "./DeadlineTime";
-import { CALENDAR_FOCUS, HowToApply, OfficialLink } from "./CalendarItem";
+import { CALENDAR_FOCUS, OfficialLink } from "./CalendarItem";
 
 export default function OpenNow({ items, today, now, onSelect }: { items: CalendarItem[]; today: string; now: Date; onSelect: (item: CalendarItem) => void }) {
   const open = selectOpenNow(items, today, now);
@@ -26,10 +25,6 @@ export default function OpenNow({ items, today, now, onSelect }: { items: Calend
           <p className={`my-3 text-xs font-medium ${tone ? DEADLINE_TONE_TEXT[tone] : "text-success"}`}>{deadline}</p>
           <p className="mb-2 text-xs text-muted-foreground">{calendarEvidenceText(item)}</p>
           <div className="mt-auto flex flex-wrap items-center gap-2"><OfficialLink item={item} /><Button variant="ghost" className="min-h-11 px-2 text-xs" onClick={() => onSelect(item)}>Details</Button></div>
-          <details className="mt-1 text-xs">
-            <summary className={`flex min-h-11 cursor-pointer items-center justify-between rounded font-medium ${CALENDAR_FOCUS}`}>How to apply<ChevronDown className="size-4" aria-hidden="true" /></summary>
-            <HowToApply item={item} />
-          </details>
         </article>;
       })}
     </div>

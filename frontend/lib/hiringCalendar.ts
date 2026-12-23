@@ -26,14 +26,14 @@ export interface CalendarItem {
     category: string;
     category_label: string;
     url: string;
-    eligibility: string | null;
-    country: string | null;
-    geography: string | null;
+    eligibility?: string | null;
+    country?: string | null;
+    geography?: string | null;
   };
   edition: {
     year: number;
     status: string;
-    status_label: string;
+    status_label?: string;
     opens_at: string | null;
     closes_at: string | null;
     opens_precision: DeadlinePrecision | null;
@@ -46,22 +46,22 @@ export interface CalendarItem {
   };
   metadata: {
     deadline_rolling: boolean;
-    source_cycle_year: number | null;
-    row_id: string | null;
-    prep_tip: string | null;
-    hiring_mode: string | null;
-    career_linkage: string | null;
-    duration_start: string | null;
-    verification_note: string | null;
+    source_cycle_year?: number | null;
+    row_id?: string | null;
+    prep_tip?: string | null;
+    hiring_mode?: string | null;
+    career_linkage?: string | null;
+    duration_start?: string | null;
+    verification_note?: string | null;
     reviewed_date_text?: string | null;
-    confidence: string | null;
+    confidence?: string | null;
     opening_text: string | null;
     deadline_text: string | null;
     source_url?: string | null;
     how_to_apply?: string | null;
     event_window?: string | null;
   };
-  verified_at: string | null;
+  verified_at?: string | null;
   last_positive_confirmation?: string | null;
   confirmation_method?: { method: "page_check" | "manual_review"; source_url: string; date: string } | null;
   confirmation_status?: "confirmed_current" | "historical_trend" | "official_rule" | "unconfirmed";
@@ -79,6 +79,28 @@ export interface CalendarResponse {
   items: CalendarItem[];
   rolling: CalendarItem[];
   months: { month: string; count: number }[];
+}
+
+// The list renders dates, evidence and public links. The drawer uses the full cached response.
+export function calendarOverview(data: CalendarResponse): CalendarResponse {
+  function overviewItem(item: CalendarItem): CalendarItem {
+    const { slug, name, organiser, category, category_label, url } = item.programme;
+    const edition = { ...item.edition };
+    delete edition.status_label;
+    const { deadline_rolling, opening_text, deadline_text } = item.metadata;
+    return {
+      id: item.id,
+      programme: { slug, name, organiser, category, category_label, url },
+      edition,
+      metadata: { deadline_rolling, opening_text, deadline_text },
+      is_open_now: item.is_open_now,
+      public_status: item.public_status,
+      confirmation_status: item.confirmation_status,
+      confirmation_method: item.confirmation_method,
+      source_issue_since: item.source_issue_since,
+    };
+  }
+  return { ...data, items: data.items.map(overviewItem), rolling: data.rolling.map(overviewItem) };
 }
 
 export const CALENDAR_CATEGORIES = [
@@ -579,5 +601,5 @@ export async function fetchCalendar(query: CalendarQuery, options?: RequestInit,
   const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
   // Fetch the complete period so search, facets and quick filters are immediate and local.
   const bounded = { ...query, ...clampRange(query.from, query.to), category: [], status: "", q: "" };
-  return fetchListing<CalendarResponse>(`${base}/calendar?${calendarParams(bounded, true)}`, revalidateSeconds, "calendar", options?.signal ?? undefined);
+  return fetchListing<CalendarResponse>(`${base}/calendar?${calendarParams(bounded, true)}`, revalidateSeconds, "calendar", options?.signal ?? undefined, undefined, options?.cache);
 }

@@ -83,8 +83,6 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
 
   return (
     <>
-      {request.isCleanDefaultFeed && mostViewed}
-
       <FeedNavigationProvider>
         <div id="feed-search" className="mb-5 scroll-mt-20 pt-5 sm:pt-8">
           <PersonalisePrompt />
@@ -128,8 +126,6 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
           </section>
         )}
 
-        <TopCompanies />
-
         {request.q?.trim() && <SearchBestMatches scope="/" queryKey={queryKey} q={request.q} loading={isLoading || Boolean(settled?.error)} excludeCompanyNames={sourceCompany ? [sourceCompany.name] : undefined} />}
 
         {data.loadedAt && !settled?.error && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
@@ -154,7 +150,7 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
             emptyActionLabel="Clear filters"
             emptyDescription={listingEmptyDescription(
               query,
-              "Try a broader search or clear your filters — the almanac updates daily.",
+              "Try a broader search or clear your filters.",
             )}
           />
         </ListingResultsState>
@@ -190,6 +186,8 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
             </Button>
           </div>
         )}
+        <TopCompanies />
+        {request.isCleanDefaultFeed && mostViewed}
       </FeedNavigationProvider>
     </>
   );

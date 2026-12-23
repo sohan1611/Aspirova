@@ -1,3 +1,4 @@
+import { funnelSource } from "./funnel";
 import { appendEligibilityParams, assertEligibilityFacts, type EligibilityParams } from "./eligibility";
 import type { HomeDesk } from "./home";
 import { fetchListing, snapshotHeaders, type ListingSnapshot } from "./listingFetch";
@@ -812,10 +813,12 @@ export async function submitBugReport(
 }
 
 export async function pingOpportunityAction(slug: string, action: "apply" | "gate"): Promise<void> {
+  const source = funnelSource();
+  if (!source) return;
   try {
     await fetch(
-      `${API_URL}/opportunities/${encodeURIComponent(slug)}/actions/${action}`,
-      { method: "POST", keepalive: true },
+      `${API_URL}/opportunities/${encodeURIComponent(slug)}/actions/${action}?source=${source}`,
+      { method: "POST", keepalive: true, credentials: "omit", referrerPolicy: "no-referrer" },
     );
   } catch {
     // The visitor may already be leaving the page.

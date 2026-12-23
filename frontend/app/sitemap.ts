@@ -1,11 +1,13 @@
 import type { MetadataRoute } from "next";
-import { BROWSE_PAGES } from "@/lib/browse";
+import { BROWSE_PAGES, isIndexableBrowsePage, loadBrowsePage } from "@/lib/browse";
 import { snapshotHeaders } from "@/lib/listingFetch";
 import { sitemapApiUrl, sitemapSiteUrl } from "@/lib/sitemap";
 
 const STATIC_ROUTES = [
   "/",
   "/pricing",
+  "/referral",
+  "/report",
   "/terms",
   "/privacy",
   "/refunds",
@@ -43,10 +45,20 @@ interface SitemapProgrammeListResponse {
 
 type SitemapEntry = MetadataRoute.Sitemap[number];
 
-function staticEntries(): MetadataRoute.Sitemap {
-  return [...STATIC_ROUTES, ...BROWSE_PAGES.map((page) => page.path)].map((route) => ({
-    url: sitemapSiteUrl(route),
-  }));
+async function browseEntries(): Promise<MetadataRoute.Sitemap> {
+  const entries: MetadataRoute.Sitemap = [];
+  // Reuse the browse page snapshots and cap concurrent cold reads.
+  for (let offset = 0; offset < BROWSE_PAGES.length; offset += 4) {
+    const batch = BROWSE_PAGES.slice(offset, offset + 4);
+    const snapshots = await Promise.allSettled(batch.map(loadBrowsePage));
+    snapshots.forEach((snapshot, index) => {
+      const total = snapshot.status === "fulfilled" ? snapshot.value?.total : undefined;
+      if (isIndexableBrowsePage(total)) {
+        entries.push({ url: sitemapSiteUrl(batch[index].path) });
+      }
+    });
+  }
+  return entries;
 }
 
 async function fetchSitemapCompanies(): Promise<SitemapCompany[]> {
@@ -104,7 +116,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   return [
-    ...staticEntries(),
+    ...STATIC_ROUTES.map((route) => ({ url: sitemapSiteUrl(route) })),
+    ...await browseEntries(),
     ...companies
       .filter((company) => company.slug)
       .map((company): SitemapEntry => {

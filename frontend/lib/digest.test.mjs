@@ -47,7 +47,7 @@ test("original status line remains unchanged without a category breakdown", () =
   assert.match(statusLine(status), /^Last sent .+ with 12 listings\.$/);
   assert.match(statusLine({ ...status, last_sent_counts_by_category: {} }), /^Last sent .+ with 12 listings\.$/);
   assert.equal(statusLine(null), "No digest has been sent to you yet.");
-  assert.equal(statusLine(null, false), "You are not receiving the daily digest.");
+  assert.equal(statusLine(null, false), "Your digest is turned off.");
 });
 
 test("last-send status appends category counts using the listing card labels", () => {
@@ -80,12 +80,12 @@ const sample = { date: "2031-04-01", empty: false, counts_by_category: { interns
 
 test("public sample renders a readable date, plain-text picks and a sign-in note", () => {
   const html = render(DigestSampleContent, { sample });
-  assert.match(html, /Example from today&#x27;s digest/);
+  assert.match(html, /Digest example/);
   assert.match(html, /<time dateTime="2031-04-01">1 Apr<\/time>/);
   assert.match(html, /Research Intern/);
   // Inside the sign-in dialog: no links that would leave the listing being applied to.
   assert.doesNotMatch(html, /href=/);
-  assert.match(html, /Sign in above to get picks like these by email each day\./);
+  assert.match(html, /Sign in to get picks like these by email\./);
 });
 
 test("public sample renders nothing when absent, empty or when fetch fails", async () => {

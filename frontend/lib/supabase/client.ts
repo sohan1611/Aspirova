@@ -2,6 +2,7 @@ import {
   createClient as createSupabaseClient,
   type SupabaseClient,
 } from "@supabase/supabase-js";
+import { captureAuthCallback } from "../applyReturn";
 import { clearLegacyPendingApply, clearPendingAppliesForUser } from "../pendingApply";
 import { registerBrowserAuthClient } from "./browserAuthClient";
 
@@ -18,17 +19,20 @@ export function createClient(): SupabaseClient {
   // several useSession() consumers at once (e.g. /pricing). @supabase/ssr's
   // createBrowserClient memoised for us; raw createClient does not, so we do.
   if (browserClient) return browserClient;
-  // PKCE ensures only a short-lived, single-use code appears in the URL.
-  // supabase-js exchanges it client-side, so no server callback route is needed.
-  // This prevents the access token being visible in the address bar, as a real
-  // user reported.
+  const callback = typeof window === "undefined" ? undefined : captureAuthCallback();
+  const code = callback?.code && !callback.rejected && (callback.target || callback.recovery)
+    ? new URL(window.location.href).searchParams.get("code")
+    : null;
+  // Apply and recovery need the account from this exchange. A session read
+  // alone can return an existing account or one that signed in in another tab.
+  // Other sign-in surfaces use the SDK's automatic PKCE callback.
   browserClient = createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       auth: {
         flowType: "pkce",
-        detectSessionInUrl: true,
+        detectSessionInUrl: !code,
         persistSession: true,
         autoRefreshToken: true,
       },
@@ -36,12 +40,21 @@ export function createClient(): SupabaseClient {
   );
   if (typeof window !== "undefined") {
     let userId: string | undefined;
+    let recoveryUserId: string | undefined;
     browserClient.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") recoveryUserId = session?.user.id;
       if (event === "INITIAL_SESSION") clearLegacyPendingApply();
       if (event === "SIGNED_OUT" && userId) clearPendingAppliesForUser(userId);
       userId = session?.user.id;
     });
-    registerBrowserAuthClient(browserClient);
+    const callbackAccount = code
+      ? browserClient.auth.exchangeCodeForSession(code).then(({ data, error }) => {
+        const exchangedId = data.session?.user.id;
+        if (error || (callback?.recovery && recoveryUserId !== exchangedId)) return null;
+        return exchangedId ?? null;
+      }).catch(() => null)
+      : undefined;
+    registerBrowserAuthClient(browserClient, callbackAccount);
   }
   return browserClient;
 }

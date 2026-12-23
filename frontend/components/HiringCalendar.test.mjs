@@ -59,3 +59,40 @@ test("cached calendar date text survives an IST midnight and different browser t
     assert.equal(renderToString(element), serverHtml, zone);
   }
 });
+
+test("overview keeps the public programme link, dates and the exact shared item ID", () => {
+  const load = testModuleLoader({
+    "next/navigation": { useRouter: () => ({ refresh() {} }) },
+    "@/components/calendar/ProgrammeWatches": { ProgrammeWatchSummary: () => null },
+    "./ProgrammeWatches": { ProgrammeWatchButton: () => null },
+  });
+  const { calendarOverview, parseCalendarParams, registrationEvents } = load("lib/hiringCalendar.ts");
+  const initialQuery = parseCalendarParams(new URLSearchParams(), "2026-12-23");
+  const item = {
+    id: "test:2027:0", is_open_now: false, verified_at: null,
+    programme: {
+      slug: "test", name: "Test programme", organiser: "Test organiser", category: "research_internship",
+      category_label: "Research", url: "https://example.org/apply", eligibility: "Full eligibility details",
+    },
+    edition: {
+      year: 2027, status: "announced", basis: "official",
+      opens_at: "2027-01-01T00:00:00+05:30", opens_precision: "day",
+    },
+    metadata: { deadline_rolling: false, how_to_apply: "Full application instructions" },
+  };
+  const data = calendarOverview({
+    from: initialQuery.from, to: initialQuery.to, items: [item], rolling: [], months: [],
+  });
+  assert.equal(data.items[0].id, parseCalendarParams(new URLSearchParams("item=test%3A2027%3A0"), "2026-12-23").item);
+  assert.equal(registrationEvents(data.items[0])[0].from, "2027-01-01");
+  const encoded = JSON.stringify(data);
+  assert.doesNotMatch(encoded, /Full eligibility|Full application/);
+  const Calendar = load("components/HiringCalendar.tsx").default;
+  const html = renderToString(React.createElement(Calendar, {
+    initialData: data, initialQuery, initialNow: Date.parse("2026-12-23T12:00:00+05:30"), overview: true,
+  }));
+  assert.match(html, /href="\/programme\/test"/);
+  assert.match(html, /Eligibility and full details for Test programme/);
+  assert.match(html, /Application dates await confirmation|Window estimated|official/);
+  assert.doesNotMatch(html, /Eligibility not confirmed/);
+});

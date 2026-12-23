@@ -1,7 +1,9 @@
+import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
 import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/faq" },
   title: "Frequently asked questions",
   description: "Answers about Aspirova's free features, public listing sources, applications and your data.",
 };
@@ -22,11 +24,12 @@ export default function FaqPage() {
             Is Aspirova free?
           </h2>
           <p className="mt-4 text-base leading-7 text-muted-foreground">
-            Yes. Browsing, searching and the daily digest email are free. Free includes up to one company-alert email a day. Pro sends alerts when each daily crawl finishes and finds a matching role, with no one-email-per-day cap. Pro also includes a weekly report and lets you follow more companies. See{" "}
+            Yes. Browsing, searching and the digest email are free. Free includes up to one company-alert email a day. Pro sends alerts when each daily crawl finishes and finds a matching role, with no one-email-per-day cap. Pro also includes a weekly report and lets you follow more companies. See{" "}
             <Link className="font-medium text-foreground underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary" href="/pricing">
               Pricing
             </Link>.
           </p>
+          <p className="mt-2 text-sm text-muted-foreground">{EMAIL_CAPACITY_NOTICE}</p>
         </section>
 
         <section className="mt-12 scroll-mt-24 border-t border-border pt-10">

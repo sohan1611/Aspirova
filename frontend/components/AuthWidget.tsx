@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AUTH_CONNECTION_ERROR } from "@/lib/authErrors";
+import { applyAuthRedirect } from "@/lib/applyReturn";
+import { countFirstSignIn } from "@/lib/funnel";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password";
 import { signOutWithFeedback } from "@/lib/signOut";
 import { createClient } from "@/lib/supabase/client";
@@ -72,10 +74,12 @@ const SOCIAL_PROVIDERS: Array<{
   { provider: "github", label: "Continue with GitHub", Icon: GitHubIcon },
 ];
 
-export default function AuthWidget({ reauthenticate = false, onAuthenticated, expectedUserId }: {
+export default function AuthWidget({ reauthenticate = false, onAuthenticated, expectedUserId, returnToApply, onOAuthDeparture }: {
   reauthenticate?: boolean;
   onAuthenticated?: (accessToken: string) => void;
   expectedUserId?: string;
+  returnToApply?: boolean;
+  onOAuthDeparture?: () => void;
 } = {}) {
   const session = useSession();
   const [email, setEmail] = useState("");
@@ -88,6 +92,11 @@ export default function AuthWidget({ reauthenticate = false, onAuthenticated, ex
   const [notice, setNotice] = useState<AuthNotice | null>(null);
   const [resetLoading, setResetLoading] = useState(false);
   const supabase = createClient();
+
+  function redirectTo(recovery = false) {
+    const fallback = recovery ? `${window.location.origin}/reset-password` : getAuthRedirectTo();
+    return returnToApply ? applyAuthRedirect(window.location.href, recovery) ?? fallback : fallback;
+  }
 
   useEffect(() => {
     function handlePageShow(event: PageTransitionEvent) {
@@ -146,11 +155,11 @@ export default function AuthWidget({ reauthenticate = false, onAuthenticated, ex
         return;
       }
 
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
-          emailRedirectTo: getAuthRedirectTo(),
+          emailRedirectTo: redirectTo(),
         },
       });
 
@@ -158,6 +167,8 @@ export default function AuthWidget({ reauthenticate = false, onAuthenticated, ex
         setFormError(authErrorMessage(error));
         return;
       }
+
+      if (data.session) countFirstSignIn(data.session.user);
 
       // Checking identities would let signup test whether an address has an account.
       setNotice("check-email");
@@ -179,10 +190,7 @@ export default function AuthWidget({ reauthenticate = false, onAuthenticated, ex
     setResetLoading(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo:
-          typeof window !== "undefined"
-            ? `${window.location.origin}/reset-password`
-            : undefined,
+        redirectTo: redirectTo(true),
       });
 
       if (error) {
@@ -202,16 +210,25 @@ export default function AuthWidget({ reauthenticate = false, onAuthenticated, ex
     setOauthLoadingProvider(provider);
 
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider,
         options: {
-          redirectTo: getAuthRedirectTo(),
+          redirectTo: redirectTo(),
+          skipBrowserRedirect: !!onOAuthDeparture,
         },
       });
 
       if (error) {
         setFormError(authErrorMessage(error));
         setOauthLoadingProvider(null);
+      } else if (onOAuthDeparture) {
+        if (!data.url) {
+          setFormError(AUTH_CONNECTION_ERROR);
+          setOauthLoadingProvider(null);
+          return;
+        }
+        onOAuthDeparture();
+        window.location.assign(data.url);
       }
     } catch {
       setFormError(AUTH_CONNECTION_ERROR);

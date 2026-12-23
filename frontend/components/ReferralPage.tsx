@@ -1,5 +1,6 @@
 "use client";
 
+import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
 import { Copy, Gift, Loader2, RefreshCw, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
@@ -66,8 +67,9 @@ export default function ReferralPage() {
           Invite friends to Aspirova
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Share your link and earn 30 days of company alerts and the weekly report when a friend joins.
+          Share your link to earn 30 days of company alerts and the weekly report when a friend credits your referral.
         </p>
+        <p className="mt-2 text-sm text-muted-foreground">{EMAIL_CAPACITY_NOTICE}</p>
       </div>
 
       <div className="mt-10">
@@ -184,7 +186,7 @@ function ReferralContent({ referral }: { referral: ReferralMe }) {
         <CardHeader>
           <CardTitle>Your invite link</CardTitle>
           <CardDescription>
-            Send this to friends. Their first signed-in visit will apply your referral code.
+            Ask friends to open your link and sign in. Each reader can credit one referral.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -214,7 +216,7 @@ function ReferralContent({ referral }: { referral: ReferralMe }) {
             <Users className="size-7 text-primary" aria-hidden="true" />
             <CardTitle>{referral.referral_count} {friendLabel}</CardTitle>
             <CardDescription>
-              Successful signups credited to your invite link.
+              Successful referrals credited to your invite link.
             </CardDescription>
           </CardHeader>
         </Card>

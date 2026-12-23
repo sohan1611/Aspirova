@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { ListingSnapshotNotice, ListingUnavailable } from "@/components/ListingFeedback";
 import FeedCountryPreference from "@/components/FeedCountryPreference";
@@ -7,6 +8,8 @@ import FeedResults from "@/components/FeedResults";
 import MostViewed from "@/components/MostViewed";
 import RecentlyViewed from "@/components/RecentlyViewed";
 import HomeActionDesk from "@/components/HomeDesk";
+import HomePreviews from "@/components/HomePreviews";
+import SignedOutHeroVisibility from "@/components/SignedOutHeroVisibility";
 import SignedOutHero from "@/components/SignedOutHero";
 import StatsBar from "@/components/StatsBar";
 import TopCompanies from "@/components/TopCompanies";
@@ -24,6 +27,7 @@ import type { StatsResponse } from "@/lib/types";
 // Literal, not an imported constant, because Next only honours a statically
 // analysable value here.
 export const revalidate = 21600;
+export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 // Every fetch below passes the page's own window. A fetch revalidate lower than
 // the page's silently caps the route's ISR window, so leaving getStats at its 300s
@@ -51,7 +55,6 @@ function DefaultFeed({
   if (!data) return <ListingUnavailable />;
   return (
     <>
-      {mostViewed}
       <div id="feed-search" className="min-h-36 scroll-mt-20 sm:min-h-28" />
       <FeedNavigationProvider>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3 pt-10">
@@ -62,7 +65,6 @@ function DefaultFeed({
             <FeedCountryPreference countryCode={SERVER_DEFAULT_COUNTRY} preferredCountry={SERVER_DEFAULT_COUNTRY} />
           </p>
         </div>
-        <TopCompanies />
         {data.loadedAt && <ListingSnapshotNotice loadedAt={data.loadedAt} expiresAt={data.expiresAt} />}
         <FeedGrid
           items={data.items}
@@ -70,6 +72,8 @@ function DefaultFeed({
           reserveRows
           skeletonCount={data.items.length || 9}
         />
+        <TopCompanies />
+        {mostViewed}
       </FeedNavigationProvider>
     </>
   );
@@ -97,7 +101,7 @@ export default async function HomePage() {
 
   return (
     <main className="mx-auto max-w-[1680px] px-4 pb-10 sm:px-6 lg:px-10 xl:px-12">
-      <SignedOutHero closing={closing?.items ?? null} calendar={calendar?.items ?? null} asOf={asOf} />
+      <SignedOutHero />
       <HomeActionDesk />
       {stats && <StatsBar stats={stats} />}
       <RecentlyViewed />
@@ -112,6 +116,11 @@ export default async function HomePage() {
           <FeedResults initialData={data} mostViewed={mostViewed} />
         </Suspense>
       </section>
+      <SignedOutHeroVisibility>
+        <div className="auth-collapse-while-pending mt-8">
+          <HomePreviews closing={closing?.items ?? null} calendar={calendar?.items ?? null} asOf={asOf} />
+        </div>
+      </SignedOutHeroVisibility>
     </main>
   );
 }

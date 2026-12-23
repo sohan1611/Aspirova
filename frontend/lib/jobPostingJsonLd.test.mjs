@@ -6,6 +6,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import * as descriptionBlocks from "./descriptionBlocks.ts";
 import * as listingDates from "./listingDates.ts";
+import * as freshness from "./freshness.ts";
 import * as deadline from "./deadline.ts";
 const { isListingClosed } = deadline;
 
@@ -20,6 +21,7 @@ vm.runInNewContext(source, {
   exports: loaded.exports,
   require: (name) => {
     if (name === "./listingDates") return listingDates;
+    if (name === "./freshness") return freshness;
     if (name === "./deadline") return deadline;
     assert.equal(name, "./descriptionBlocks");
     return descriptionBlocks;
@@ -38,6 +40,7 @@ const opportunity = {
     logo_url: "https://example.com/logo.png",
   },
   posted_at: "2026-11-01T10:00:00Z",
+  posted_at_kind: "published",
   first_seen_at: "2026-11-05T12:00:00Z",
   country: "IN",
   location: "Bengaluru",
@@ -101,6 +104,8 @@ test("closed, expired, stale, hidden and unknown-remote listings omit markup", (
     { closed_at: "2020-01-01T00:00:00Z" },
     { deadline: "2020-01-01T00:00:00Z" },
     { is_stale: true },
+    { freshness: "fresh", last_verified_at: "2020-01-01", stale_after_hours: 24 },
+    { quality_notice: "Source details conflict" },
     { is_hidden: true },
     { is_remote: null },
   ]) {

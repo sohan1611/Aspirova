@@ -24,6 +24,7 @@ from api import (
     facets,
     feed,
     for_you,
+    funnel,
     home,
     notifications,
     opportunity,
@@ -129,6 +130,7 @@ app.include_router(csp_reports.router)
 app.include_router(sitemap.router)
 app.include_router(stats.router)
 app.include_router(trending.router)
+app.include_router(funnel.router)
 app.include_router(waitlist.router)
 app.include_router(delivery.router)
 

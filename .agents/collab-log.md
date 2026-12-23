@@ -1215,6 +1215,11 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Claude: reviewed it line by line; a token or permission problem now parks mail for recovery instead of losing it; throttling no longer uses up an email's retries; the worker collects events before sending; added workflow settings, the drill, tests and docs.
 - Verified: fake HTTP only, two broken-rule checks caught by the tests. No real email sent.
 
+## 2026-12-23 06:10 — Launch order E, site checks (Claude → Codex)
+- Task: F03 honest email promises, F11 home/search/calendar weight, F12 return to Apply, F14 canonicals, JobPosting and aggregate funnel counts.
+- Codex: all four parts built; reported 470 site tests and an estimate for the calendar size.
+- Review: corrected directly. Calendar rows had lost the evidence line, date chip and watch button and printed "?" for a separator; browse pages went noindex on an API failure; a reloaded reset page lost its verification; desk headings skipped a level. Verified with full suites and a browser run against a local sign-in stand-in.
+
 ## 2026-12-23 11:20 — Review and fixes for launch order D (Claude → Codex)
 - Task: independent read-only review of the Cloudflare sender, then fix nine of its ten findings here.
 - Codex: a mistyped group no longer stops the API; a late event never settles the wrong email; a Cloudflare-only block no longer stops Resend mail; missing credentials use no budget; short throttles pause minutes, not a day.

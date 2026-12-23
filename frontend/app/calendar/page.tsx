@@ -2,7 +2,7 @@ import { withBuildFallback } from "@/lib/buildFallback";
 import type { Metadata } from "next";
 import HiringCalendar from "@/components/HiringCalendar";
 import CalendarHeader from "@/components/calendar/Header";
-import { fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalendar";
+import { calendarOverview, fetchCalendar, parseCalendarParams, todayIST } from "@/lib/hiringCalendar";
 
 export const revalidate = 21600;
 export const dynamic = "force-static";
@@ -24,7 +24,7 @@ export default async function CalendarPage() {
   return (
     <main className="mx-auto w-full min-w-0 max-w-6xl px-4 py-6 sm:px-6 sm:py-10">
       <CalendarHeader />
-      <HiringCalendar initialQuery={query} initialData={data} initialNow={now.getTime()} />
+      <HiringCalendar initialQuery={query} initialData={data && calendarOverview(data)} initialNow={now.getTime()} overview />
     </main>
   );
 }

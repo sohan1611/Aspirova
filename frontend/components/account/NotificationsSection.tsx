@@ -1,5 +1,6 @@
 "use client";
 
+import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
 import { AlarmClock, AlertCircle, Building2, CalendarRange, Eye, Lock, Mail, Newspaper, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
@@ -32,7 +33,7 @@ const NOTIFICATIONS = [
   {
     key: "weekly_report",
     label: "Weekly career report",
-    description: "A weekly summary of your search progress and recommended next steps.",
+    description: "A weekly report with new roles at companies you follow and deadlines for saved listings.",
   },
   {
     key: "instant_alerts",
@@ -41,8 +42,8 @@ const NOTIFICATIONS = [
   },
   {
     key: "daily_digest",
-    label: "Daily digest",
-    description: "A concise daily roundup of new opportunities selected for you, plus updates to programmes you watch. In-app watch updates stay on when email is off.",
+    label: "Opportunity digest",
+    description: `A roundup of new opportunities and updates to programmes you watch. ${EMAIL_CAPACITY_NOTICE} In-app watch updates stay on when email is off.`,
   },
   {
     key: "closing_soon",
@@ -98,7 +99,7 @@ export default function NotificationsSection({
   return (
     <section aria-labelledby="account-notifications-heading" className="grid gap-6">
       <SectionHeader id="account-notifications-heading" eyebrow="Alerts" title="Notifications" description="Choose which emails you get, and which companies we watch for you." />
-      <SettingsCard icon={Mail} title="Email notifications" description="Every email has a one-click unsubscribe.">
+      <SettingsCard icon={Mail} title="Email notifications" description="These emails have a one-click unsubscribe.">
         <div className="divide-y divide-border">
           {NOTIFICATIONS.map((notification) => {
             const locked = isNotificationLocked(notification.key, account);
@@ -177,7 +178,7 @@ function digestStatusText(status: DigestStatus | null, enabled: boolean): string
     return `The latest digest could not be sent. ${enabled ? "It will be tried again at the next daily run. " : ""}${delivered ?? ""}`.trim();
   }
   if (delivered) return delivered;
-  return enabled ? "No digest has been sent to you yet." : "You are not receiving the daily digest.";
+  return enabled ? "No digest has been sent to you yet." : "Your digest is turned off.";
 }
 
 function DigestDetails({
@@ -239,7 +240,7 @@ function DigestDetails({
             <EmptyState compact tone="destructive" icon={AlertCircle} title="We couldn't load the preview." description="Try again in a minute." />
           ) : preview?.html ? (
             <iframe
-              title="Preview of your next daily digest"
+              title="Preview of your next email digest"
               sandbox="allow-popups allow-popups-to-escape-sandbox"
               srcDoc={withNewTabLinks(preview.html)}
               className="h-[60dvh] w-full rounded-md border border-border bg-white"

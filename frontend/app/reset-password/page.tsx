@@ -12,10 +12,10 @@ import {
   CardDescription,
   CardFooter,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { passwordUpdateErrorMessage } from "@/lib/authErrors";
+import { forgetRecovery, prepareApplyContinuation } from "@/lib/applyReturn";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password";
 import { createClient } from "@/lib/supabase/client";
 import { useSessionState } from "@/lib/useSession";
@@ -29,17 +29,19 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 export default function ResetPasswordPage() {
-  const { session, resolved } = useSessionState();
+  const { session, resolved, recovery } = useSessionState();
   const router = useRouter();
   const supabase = createClient();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [updatedUserId, setUpdatedUserId] = useState<string>();
+  const verified = !!(recovery?.verified && session && recovery.userId === session.user.id);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!verified || !session) return;
     setError(null);
 
     if (password.length < MIN_PASSWORD_LENGTH) {
@@ -58,7 +60,8 @@ export default function ResetPasswordPage() {
         setError(passwordUpdateErrorMessage(updateError, "reset"));
         return;
       }
-      setDone(true);
+      forgetRecovery();
+      setUpdatedUserId(session.user.id);
     } catch (caught) {
       setError(passwordUpdateErrorMessage(caught, "reset"));
     } finally {
@@ -78,46 +81,51 @@ export default function ResetPasswordPage() {
           aria-label="Checking your reset link"
         >
           <Loader2 className="size-5 animate-spin text-primary" aria-hidden="true" />
-          <span className="text-sm text-muted-foreground">
+          <h1 className="text-sm font-normal text-muted-foreground">
             Checking your reset link…
-          </span>
+          </h1>
         </CardContent>
       </Shell>
     );
   }
 
-  if (done) {
+  if (verified && updatedUserId === session?.user.id) {
     return (
       <Shell>
         <CardHeader>
           <CheckCircle2 className="size-9 text-primary" aria-hidden="true" />
-          <CardTitle className="font-serif text-2xl">Password updated</CardTitle>
+          <h1 className="font-serif text-2xl font-semibold">Password updated</h1>
           <CardDescription>
             You&apos;re signed in with your new password on this device.
           </CardDescription>
         </CardHeader>
         <CardFooter>
-          <Button onClick={() => router.push("/")}>Go to Aspirova</Button>
+          <Button onClick={() => {
+            if (recovery?.target && updatedUserId) {
+              prepareApplyContinuation(recovery.target, updatedUserId);
+              router.push(recovery.target);
+            } else router.push("/");
+          }}>{recovery?.target ? "Return to listing" : "Go to Aspirova"}</Button>
         </CardFooter>
       </Shell>
     );
   }
 
-  if (!session) {
+  if (!verified || !session) {
     return (
       <Shell>
         <CardHeader>
           <AlertCircle className="size-9 text-destructive" aria-hidden="true" />
-          <CardTitle className="font-serif text-2xl">
+          <h1 className="font-serif text-2xl font-semibold">
             This reset link is invalid or has expired
-          </CardTitle>
+          </h1>
           <CardDescription>
             Reset links can only be used once, and they stop working after a
             while. Request a new one from the sign-in form.
           </CardDescription>
         </CardHeader>
         <CardFooter>
-          <HeaderAuth triggerLabel="Sign in" />
+          {recovery?.target ? <Button onClick={() => router.push(recovery.target!)}>Return to listing</Button> : <HeaderAuth triggerLabel="Sign in" />}
         </CardFooter>
       </Shell>
     );
@@ -127,7 +135,7 @@ export default function ResetPasswordPage() {
     <Shell>
       <CardHeader>
         <KeyRound className="size-9 text-primary" aria-hidden="true" />
-        <CardTitle className="font-serif text-2xl">Choose a new password</CardTitle>
+        <h1 className="font-serif text-2xl font-semibold">Choose a new password</h1>
         <CardDescription>
           {`Setting a new password for ${session.user.email ?? "your account"}.`}
         </CardDescription>
