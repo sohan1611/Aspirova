@@ -622,6 +622,8 @@ def test_run_tier_ingests_other_boards_when_one_prefetch_fails(monkeypatch) -> N
             return _Result([source] if self.calls == 1 else companies)
 
     class _IngestSession:
+        info = {}
+
         def __enter__(self):
             return self
 
@@ -1338,6 +1340,8 @@ def _run_tier_ats_scaffold(monkeypatch, companies, source_states, crawl_order):
             return _Result([source] if self.calls == 1 else companies)
 
     class _IngestSession:
+        info = {}
+
         def __enter__(self):
             return self
 

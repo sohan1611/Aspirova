@@ -70,6 +70,7 @@ def _scaffold(monkeypatch, companies, sources=None, states=(), prefetched=None):
 
     class FakeSession:
         def __init__(self, _engine, **kwargs):
+            self.info = {}
             self.owner = threading.get_ident()
             self.options = kwargs
             self.rollbacks = 0
@@ -800,7 +801,10 @@ def test_parallel_matches_inline_across_two_committed_crawls(seeded_boards, monk
     assert any(run[2] == 0 for run in first["crawl_runs"])
     assert any(run[4] == 1 for run in first["crawl_runs"])
     assert any(run[3] >= 25 for run in first["crawl_runs"])
-    assert len(first["crawl_runs"]) == 11
+    # The board whose fetch failed is recorded too, so an older success cannot
+    # stand in for it and close its listings.
+    assert len(first["crawl_runs"]) == 12
+    assert [run[1] for run in first["crawl_runs"] if run[0].endswith("-11")] == ["partial"]
 
 
 def test_tiny_budget_drains_workers_and_leaves_unstarted_boards_untouched(

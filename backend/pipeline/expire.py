@@ -42,6 +42,32 @@ FULL_INVENTORY_SOURCES = frozenset({"unstop", "devpost", "devfolio", "github_lis
 RETIRE_MIN_COVERAGE = 0.5
 
 
+CLOSE_BATCH = 500
+
+
+def _close_absent(session: Session, conditions: tuple, *slow_conditions) -> list[str]:
+    """Close rows in short statements: one large UPDATE can pass the 20 s limit.
+
+    Each batch applies every condition, so a listing confirmed since the first
+    read stays open. Slow conditions run only there, on the few absent rows.
+    """
+    ids = sorted(set(session.scalars(select(models.Opportunity.id).where(*conditions))))
+    slugs: list[str] = []
+    for start in range(0, len(ids), CLOSE_BATCH):
+        slugs += session.scalars(
+            update(models.Opportunity)
+            .where(
+                models.Opportunity.id.in_(ids[start : start + CLOSE_BATCH]),
+                *conditions,
+                *slow_conditions,
+            )
+            .values(closed_at=func.now(), meta=_reason("absence"))
+            .returning(models.Opportunity.slug)
+            .execution_options(synchronize_session=False)
+        )
+    return slugs
+
+
 def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | None = None) -> int:
     """Mark active opportunities closed when explicitly expired or absent."""
     blocked_sources, blocked_boards = blocked_absence_scopes(
@@ -59,31 +85,41 @@ def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | 
         .returning(models.Opportunity.slug)
         .execution_options(synchronize_session=False)
     )
-    missing_result = session.execute(
-        update(models.Opportunity)
+    # Start from the boards. Joined in one step, the planner compared every open
+    # listing with every board (8 s for 55,000 listings, against a 20 s limit).
+    boards = (
+        select(
+            models.Company.id.label("company_id"),
+            models.SourceState.last_crawled_at.label("last_crawled_at"),
+        )
         .where(
-            models.Opportunity.status == "active",
-            models.Opportunity.closed_at.is_(None),
-            without_safety_flag(),
-            without_manual_override(),
-            models.Opportunity.company_id == models.Company.id,
-            ~aggregator_primary_provenance(),
             # Workday searches are bounded, even when every requested term finishes.
             # Missing search results are checked through the CXS liveness endpoint.
             models.Source.adapter_key.not_in(("workday", "amazon")),
             models.Source.id.not_in(blocked_sources),
             ~tuple_(models.Source.id, models.SourceState.page_key).in_(blocked_boards),
             models.Source.adapter_key == models.Company.ats_type,
-            ~names_another_board(),
             models.SourceState.source_id == models.Source.id,
             models.SourceState.page_key == models.Company.ats_board_id,
             models.SourceState.last_crawled_at.is_not(None),
             models.SourceState.last_crawled_at > func.now() - text("interval '2 days'"),
-            verified_expression() < models.SourceState.last_crawled_at - text("interval '6 hours'"),
         )
-        .values(closed_at=func.now(), meta=_reason("absence"))
-        .returning(models.Opportunity.slug)
-        .execution_options(synchronize_session=False)
+        .cte("crawled_boards")
+        .prefix_with("MATERIALIZED")
+    )
+    missing_slugs = _close_absent(
+        session,
+        (
+            models.Opportunity.status == "active",
+            models.Opportunity.closed_at.is_(None),
+            without_safety_flag(),
+            without_manual_override(),
+            models.Opportunity.company_id == models.Company.id,
+            models.Opportunity.company_id == boards.c.company_id,
+            ~aggregator_primary_provenance(),
+            verified_expression() < boards.c.last_crawled_at - text("interval '6 hours'"),
+        ),
+        ~names_another_board(),
     )
     # Aggregator opportunities are source-wide, not company-board scoped: measured
     # 858 of 864 active competitions/hackathons had company.ats_type NULL, so the
@@ -141,9 +177,9 @@ def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | 
         .group_by(models.Opportunity.primary_source)
         .subquery()
     )
-    aggregator_missing_result = session.execute(
-        update(models.Opportunity)
-        .where(
+    aggregator_missing_slugs = _close_absent(
+        session,
+        (
             models.Opportunity.status == "active",
             models.Opportunity.closed_at.is_(None),
             models.Opportunity.company_id == models.Company.id,
@@ -172,16 +208,9 @@ def expire_missing_opportunities(session: Session, *, changed_slugs: set[str] | 
             >= currently_open_by_source.c.currently_open * RETIRE_MIN_COVERAGE,
             verified_expression()
             < latest_source_crawl.c.last_crawled_at - text("interval '6 hours'"),
-        )
-        .values(closed_at=func.now(), meta=_reason("absence"))
-        .returning(models.Opportunity.slug)
-        .execution_options(synchronize_session=False)
+        ),
     )
-    slugs = {
-        slug
-        for result in (deadline_result, missing_result, aggregator_missing_result)
-        for slug in result.scalars()
-    }
+    slugs = {*deadline_result.scalars(), *missing_slugs, *aggregator_missing_slugs}
     if changed_slugs is not None:
         changed_slugs.update(slugs)
     return len(slugs)

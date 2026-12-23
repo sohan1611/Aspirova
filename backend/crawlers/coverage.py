@@ -73,6 +73,7 @@ def coverage_from_adapter(
     force_incomplete: bool = False,
     incomplete_note: str | None = None,
 ) -> dict[str, Any]:
+    force_incomplete |= getattr(adapter, "last_board_state", None) == "error"
     coverage_method = getattr(adapter, "coverage", None)
     if callable(coverage_method):
         try:
@@ -81,7 +82,7 @@ def coverage_from_adapter(
             return coverage_record(
                 fetched=fetched,
                 mode="unknown",
-                status="unknown",
+                status="partial" if force_incomplete else "unknown",
                 note=f"coverage metadata unavailable: {type(exc).__name__}",
             )
         if isinstance(raw_coverage, dict):
@@ -143,7 +144,7 @@ def coverage_from_adapter(
     return coverage_record(
         fetched=fetched,
         mode="unknown",
-        status="unknown",
+        status="partial" if force_incomplete else "unknown",
         note="source declares no total",
     )
 

@@ -11,10 +11,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from core import models
+from core.freshness import verified_expression
 from core.listing_safety import has_manual_closure, safety_flag
 
 DEAD_BOARD_MIN_RUNS = 3
 DEAD_BOARD_MIN_SPAN_HOURS = 48
+ABSENCE_REOPEN_WINDOW = timedelta(days=14)
 GOVERNMENT_NOTICE_SOURCES = frozenset(
     {"meity_careers", "nic_dii", "drdo", "nec_internships", "isro"}
 )
@@ -47,7 +49,8 @@ def meta_without_closed_reason() -> ColumnElement[Any]:
     """Retain a reopen's alert version before discarding closure provenance.
 
     A crawl refresh is not a new version. Only callers actually clearing a
-    closure capture its boundary and confirmation time, without a migration.
+    closure capture its boundary and confirmation time. Quickly correcting an
+    absence closure preserves the existing version of the same posting.
     """
     cleaned = case(
         (
@@ -58,7 +61,15 @@ def meta_without_closed_reason() -> ColumnElement[Any]:
     )
     return case(
         (
-            models.Opportunity.closed_at.is_not(None),
+            and_(
+                models.Opportunity.closed_at.is_not(None),
+                ~func.coalesce(
+                    (models.Opportunity.meta["closed_reason"].astext == "absence")
+                    & (models.Opportunity.closed_at >= func.now() - ABSENCE_REOPEN_WINDOW)
+                    & (models.Opportunity.closed_at <= func.now()),
+                    False,
+                ),
+            ),
             case(
                 (func.jsonb_typeof(cleaned) == "object", cleaned),
                 else_=text("'{}'::jsonb"),
@@ -134,14 +145,57 @@ def aggregator_primary_provenance() -> ColumnElement[bool]:
 # Boards named in a listing's own link. Links on an employer's own domain and
 # short Workable links name no board.
 ATS_BOARD_URL_PATTERNS = {
-    "greenhouse": r"^https?://(?:job-)?boards(?:\.eu)?\.greenhouse\.io/(?!embed/)([^/?#]+)/",
-    "lever": r"^https?://jobs(?:\.eu)?\.lever\.co/([^/?#]+)/",
-    "ashby": r"^https?://jobs\.ashbyhq\.com/([^/?#]+)/",
-    "smartrecruiters": r"^https?://jobs\.smartrecruiters\.com/([^/?#]+)/",
+    "greenhouse": (
+        r"^https?://(?:job-)?boards(?:\.eu)?\.greenhouse\.io/(?!embed(?:[/?#]|$))"
+        r"([^/?#]+)(?:[/?#]|$)"
+    ),
+    "lever": r"^https?://jobs(?:\.eu)?\.lever\.co/([^/?#]+)(?:[/?#]|$)",
+    "ashby": r"^https?://jobs\.ashbyhq\.com/([^/?#]+)(?:[/?#]|$)",
+    "smartrecruiters": r"^https?://jobs\.smartrecruiters\.com/([^/?#]+)(?:[/?#]|$)",
     "workable": r"^https?://apply\.workable\.com/([^/?#]+)/j/",
     "recruitee": r"^https?://([a-z0-9-]+)\.recruitee\.com/",
     "keka": r"^https?://([a-z0-9-]+)\.keka\.com/careers/",
+    "bamboohr": r"^https?://([a-z0-9-]+)\.bamboohr\.com/",
+    "personio": r"^https?://([a-z0-9-]+)\.jobs\.personio\.(?:de|com)/",
+    "icims": r"^https?://((?:jobs|careers)-[a-z0-9-]+)\.icims\.com/jobs(?:[/?#]|$)",
+    "taleo": r"^https?://([a-z0-9-]+)\.taleo\.net/careersection/",
+    "oraclecloud": (
+        r"^https?://([a-z0-9-]+)\.(?:[a-z0-9-]+\.)+oraclecloud\.com/hcmui/candidateexperience/"
+    ),
+    "successfactors": r"^https?://[a-z0-9-]+\.successfactors\.(?:com|eu)/[^#]*[?&]company=([^&#]+)",
 }
+GREENHOUSE_EMBED_BOARD = (
+    r"^https?://(?:job-)?boards(?:\.eu)?\.greenhouse\.io/embed/job_app\?(?:[^#]*&)?for=([^&#]+)"
+)
+WORKDAY_BOARD_URLS = (
+    (
+        r"^https?://([a-z0-9-]+)\.(wd[0-9]+)\.myworkdayjobs\.com/"
+        r"(?:[a-z]{2}[-_][a-z]{2}/)?(?!wday/|job/)([a-z0-9_-]+)(?:[/?#].*|$)",
+        r"\1|\2|\3",
+    ),
+    (
+        r"^https?://(wd[0-9]+)\.myworkdaysite\.com/"
+        r"(?:[a-z]{2}[-_][a-z]{2}/)?recruiting/([a-z0-9_-]+)/"
+        r"([a-z0-9_-]+)(?:[/?#].*|$)",
+        r"\2|\1|\3",
+    ),
+)
+
+
+def _board_url_tokens(url: Any) -> dict[str, ColumnElement]:
+    url = func.lower(func.btrim(url))
+    tokens = {key: func.substring(url, pattern) for key, pattern in ATS_BOARD_URL_PATTERNS.items()}
+    tokens["greenhouse"] = func.coalesce(
+        tokens["greenhouse"], func.substring(url, GREENHOUSE_EMBED_BOARD)
+    )
+    tokens["workday"] = case(
+        *(
+            (url.op("~")(pattern), func.regexp_replace(url, pattern, token))
+            for pattern, token in WORKDAY_BOARD_URLS
+        ),
+        else_=None,
+    )
+    return tokens
 
 
 def ats_board_token(url: Any, source: Any) -> ColumnElement[str | None]:
@@ -149,7 +203,7 @@ def ats_board_token(url: Any, source: Any) -> ColumnElement[str | None]:
     return func.lower(
         func.replace(
             case(
-                {key: func.substring(url, p) for key, p in ATS_BOARD_URL_PATTERNS.items()},
+                _board_url_tokens(url),
                 value=source,
                 else_=None,
             ),
@@ -166,8 +220,20 @@ def names_another_board() -> ColumnElement[bool]:
     absence proves nothing (decision log, 2026-09-04). Links that name no board
     keep the existing rule: the company's current board speaks for them.
     """
-    named = ats_board_token(models.Opportunity.apply_url, models.Source.adapter_key)
-    return func.coalesce(named != func.lower(models.Company.ats_board_id), False)
+    return or_(
+        *(
+            and_(
+                token.is_not(None),
+                or_(
+                    models.Company.ats_type.is_distinct_from(ats),
+                    func.replace(token, "%20", " ").is_distinct_from(
+                        func.lower(models.Company.ats_board_id)
+                    ),
+                ),
+            )
+            for ats, token in _board_url_tokens(models.Opportunity.apply_url).items()
+        )
+    )
 
 
 def find_dead_boards(
@@ -278,6 +344,8 @@ def retire_dead_board_listings(
                 models.Opportunity.company_id == models.Company.id,
                 models.Company.ats_type == board.ats,
                 models.Company.ats_board_id == board.token,
+                ~names_another_board(),
+                ~func.coalesce(verified_expression() > board.since, False),
                 or_(
                     models.Opportunity.primary_source == board.ats,
                     and_(models.Opportunity.primary_source.is_(None), board_link),

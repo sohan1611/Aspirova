@@ -103,6 +103,17 @@ test("metadata and the page share a read with the route's ISR window", async () 
   assert.deepEqual(similarCalls, [[base.slug, 6, 604800]]);
 });
 
+test("cached confirmations show dated evidence without implying current closure", async () => {
+  current = {
+    ...base, last_verified_at: "2026-11-17T09:00:00Z",
+    freshness: "stale", freshness_reason: "verification",
+  };
+  const html = renderToStaticMarkup(await page.default(props));
+  assert.match(html, /Seen open at its source on 17 Nov/);
+  assert.doesNotMatch(html, /may have closed|hasn.t been verified recently/i);
+  assert.deepEqual(opportunityCalls, [[base.slug, 604800]]);
+});
+
 test("an approaching deadline lowers the detail ISR window, and expired markup omits JobPosting", async () => {
   current = { ...base, deadline: new Date(Date.now() + 30_000).toISOString(), deadline_confidence: "explicit" };
   const open = renderToStaticMarkup(await page.default(props));

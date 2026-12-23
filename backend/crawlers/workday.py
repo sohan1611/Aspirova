@@ -392,6 +392,7 @@ class WorkdayAdapter:
             return []
         postings: dict[str, dict[str, Any]] = {}
         for term in SEARCH_TERMS:
+            term_paths: set[str] = set()
             for page_number in range(MAX_PAGES_PER_TERM):
                 if not self._budget_available():
                     break
@@ -415,6 +416,10 @@ class WorkdayAdapter:
                     ):
                         self._fail("invalid_external_path")
                         continue
+                    if path in term_paths:
+                        self._fail("duplicate_search_posting")
+                        continue
+                    term_paths.add(path)
                     if not isinstance(job.get("title"), str) or not job["title"].strip():
                         self._fail("invalid_search_title")
                         continue
@@ -424,7 +429,7 @@ class WorkdayAdapter:
                 if jobs and not relevant:
                     self._early_terms.append(term)
                     break
-                if offset + len(jobs) >= total:
+                if len(term_paths) >= total:
                     break
                 if len(jobs) < PAGE_SIZE:
                     self._early_terms.append(term)

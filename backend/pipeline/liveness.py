@@ -387,6 +387,21 @@ class WorkdayLivenessChecker:
             )
         )
 
+    def employer_retry_at(self, url: str, now: float) -> float | None:
+        """Give the scheduler only cooldowns it can wait out for this employer."""
+        host = _workday_host(url)
+        if (
+            not host
+            or self.forbidden.blocked(host)
+            or self._request_count >= WORKDAY_RUN_REQUEST_CAP
+        ):
+            return None
+        centre = _workday_cluster(url) or host
+        resumes = self.pacing.tenant_until.get(host, 0.0)
+        if self.pacing.centre_until.get(centre, 0.0) <= now < resumes < self.deadline:
+            return resumes
+        return None
+
     def _request(
         self,
         client: httpx.Client,
@@ -699,6 +714,7 @@ def _checked_batches(
     batch_size: int,
     deadline: float,
     cooldown_until: Mapping[str, float],
+    employer_retry_at: Callable[[str, float], float | None] | None = None,
     timing: LivenessTime | None = None,
 ) -> Iterator[list[Check]]:
     clusters = [_workday_cluster(candidate.apply_url) for candidate in candidates]
@@ -708,6 +724,7 @@ def _checked_batches(
     workday_ready: list[int] = []
     other_ready: list[int] = []
     cooling: list[tuple[float, int]] = []
+    employer_waiting: set[int] = set()
 
     def ready(index: int) -> None:
         heappush(workday_ready if clusters[index] else other_ready, index)
@@ -739,7 +756,14 @@ def _checked_batches(
             now = monotonic()
             while cooling and cooling[0][0] <= now:
                 _, index = heappop(cooling)
-                ready(index)
+                if index in employer_waiting:
+                    employer_waiting.remove(index)
+                    queue = followers[hosts[index]]
+                    queue.append(index)
+                    if len(queue) == 1:
+                        ready(index)
+                else:
+                    ready(index)
             while (
                 (workday_ready or other_ready)
                 and len(pending) < workers
@@ -749,6 +773,17 @@ def _checked_batches(
                 use_workday = bool(workday_ready and (prefer_workday or not other_ready))
                 index = heappop(workday_ready if use_workday else other_ready)
                 prefer_workday = not use_workday
+                if use_workday and employer_retry_at is not None:
+                    resumes = employer_retry_at(candidates[index].apply_url, monotonic())
+                    if resumes is not None:
+                        # Let the next employer on the centre run while this one cools.
+                        queue = followers[hosts[index]]
+                        queue.popleft()
+                        employer_waiting.add(index)
+                        heappush(cooling, (resumes, index))
+                        if queue:
+                            ready(queue[0])
+                        continue
                 pending[executor.submit(checker, candidates[index])] = index
 
             next_ready = cooling[0][0] if cooling else deadline
@@ -920,6 +955,7 @@ def check_listing_liveness(
             batch_size=batch_size,
             deadline=deadline,
             cooldown_until=ChainMap(workday_checker.cooldown_until, limits.cooldown_until),
+            employer_retry_at=workday_checker.employer_retry_at if checker is None else None,
             timing=timing,
         ):
             checks = [(candidate, status) for candidate, status, _ in batch if status != "skipped"]

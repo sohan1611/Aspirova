@@ -111,7 +111,8 @@ def test_search_paging_union_student_filter_and_detail(monkeypatch, captures):
     assert "workday" in _ADAPTER_SOURCES
 
 
-def test_later_pages_reporting_total_zero_still_page(monkeypatch, captures):
+@pytest.mark.parametrize("repeats", [False, True])
+def test_later_pages_reporting_total_zero_still_page(monkeypatch, captures, repeats):
     """Real Workday answers total=0 after the first page (NVIDIA, 2026-11-08)."""
     captured_search, captured_detail = captures
     template = captured_search["jobPostings"][0]
@@ -129,16 +130,16 @@ def test_later_pages_reporting_total_zero_still_page(monkeypatch, captures):
                 return httpx.Response(200, json={"total": 0, "jobPostings": []})
             offset = body["offset"]
             total = 25 if offset == 0 else 0
-            return httpx.Response(
-                200, json={"total": total, "jobPostings": postings[offset : offset + 20]}
-            )
+            page = postings[:5] if repeats and offset else postings[offset : offset + 20]
+            return httpx.Response(200, json={"total": total, "jobPostings": page})
         info = captured_detail["jobPostingInfo"] | {"title": "Data Intern"}
         return httpx.Response(200, json={"jobPostingInfo": info})
 
     adapter = _adapter(monkeypatch, respond)
     listings = adapter.fetch()
-    assert len(listings) == 25
-    assert adapter.health() == "ok"
+    assert len(listings) == (20 if repeats else 25)
+    assert adapter.health() == ("degraded" if repeats else "ok")
+    assert adapter.coverage()["status"] == ("partial" if repeats else "complete")
     assert adapter.last_board_state == "ok"
     assert adapter.coverage()["details"]["totals_by_term"]["intern"] == 25
 
@@ -260,8 +261,17 @@ def test_capped_search_is_healthy_and_partial(monkeypatch, captures):
         if request.method == "POST":
             body = json.loads(request.content)
             if body["searchText"] == "intern":
-                offsets.append(body["offset"])
-                return httpx.Response(200, json={"total": 101, "jobPostings": [posting] * 20})
+                offset = body["offset"]
+                offsets.append(offset)
+                page = [
+                    posting
+                    | {
+                        "externalPath": f"/job/Test/Role_{i}",
+                        "title": "Data Intern" if i == offset else "International Sales Manager",
+                    }
+                    for i in range(offset, offset + 20)
+                ]
+                return httpx.Response(200, json={"total": 101, "jobPostings": page})
             return httpx.Response(200, json={"total": 0, "jobPostings": []})
         return httpx.Response(200, json=detail)
 
@@ -390,7 +400,8 @@ def test_relevance_ranked_junk_stops_a_term_without_degrading_health(monkeypatch
         body = json.loads(request.content)
         if body["searchText"] == "intern":
             offsets.append(body["offset"])
-            return httpx.Response(200, json={"total": 400, "jobPostings": [junk] * 20})
+            page = [junk | {"externalPath": f"/job/Test/Manager_{i}"} for i in range(20)]
+            return httpx.Response(200, json={"total": 400, "jobPostings": page})
         return httpx.Response(200, json={"total": 0, "jobPostings": []})
 
     adapter = _adapter(monkeypatch, respond)

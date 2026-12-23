@@ -142,7 +142,7 @@ def test_old_posting_stays_stale_after_positive_verification():
     ],
 )
 def test_circuit_breaker_failed_incomplete_empty_or_short_run(status, coverage, found, errors):
-    history = [{"status": "success", "finished_at": NOW, "listings_found": 1000}] * 7
+    history = [_complete_run(NOW - timedelta(days=age), 1000) for age in range(1, 8)]
     run = {
         "status": status,
         "finished_at": NOW,
@@ -155,6 +155,40 @@ def test_circuit_breaker_failed_incomplete_empty_or_short_run(status, coverage, 
         status="success", listings_found=1000, errors=0, log={"coverage": {"status": "complete"}}
     )
     assert permits_absence(run, history)
+
+
+def _complete_run(at, found):
+    return {"status": "success", "finished_at": at, "listings_found": found}
+
+
+def test_absence_holds_without_an_earlier_baseline():
+    assert not permits_absence(_complete_run(NOW, 100), [])
+
+
+@pytest.mark.parametrize("interruption", [None, "same_day", "gap", "failed"])
+def test_only_seven_consecutive_short_days_reset_the_absence_baseline(interruption):
+    latest = _complete_run(NOW, 40)
+    history = [_complete_run(NOW - timedelta(days=age), 40) for age in range(1, 7)]
+    if interruption == "same_day":
+        history[5]["finished_at"] = history[4]["finished_at"] - timedelta(hours=1)
+    elif interruption == "gap":
+        history[5]["finished_at"] -= timedelta(days=1)
+    elif interruption == "failed":
+        history[5]["status"] = "failed"
+    history += [_complete_run(NOW - timedelta(days=age), 100) for age in range(8, 15)]
+    assert permits_absence(latest, history) == (interruption is None)
+
+
+def test_a_short_run_cannot_lower_the_next_runs_threshold():
+    history = [_complete_run(NOW - timedelta(days=1), 40)]
+    history += [_complete_run(NOW - timedelta(days=2), 100)]
+    assert not permits_absence(_complete_run(NOW, 45), history)
+
+
+def test_a_new_volume_baseline_still_holds_an_anomalous_latest_run():
+    history = [_complete_run(NOW - timedelta(days=age), 40) for age in range(1, 7)]
+    history.append(_complete_run(NOW - timedelta(days=7), 100))
+    assert not permits_absence(_complete_run(NOW, 1), history)
 
 
 @pytest.mark.parametrize(
@@ -277,6 +311,35 @@ def test_crawl_presence_reopens_legacy_ttl_and_inventory_absence(db_session):
     runner._reopen_seen_inventory_listings(db_session, [rows[1].id])
     db_session.expire_all()
     assert all(row.closed_at is None for row in rows)
+
+
+@pytest.mark.parametrize(
+    "reason,days,keeps_version",
+    [("absence", 13, True), ("absence", 15, False), ("dead_board", 1, False)],
+)
+def test_only_recent_absence_reopens_keep_the_alert_version(
+    db_session, reason, days, keeps_version
+):
+    from core.alert_identity import version_key
+
+    now = datetime.now(timezone.utc)
+    old_version = (now - timedelta(days=30)).isoformat()
+    row = listing(
+        closed_at=now - timedelta(days=days),
+        meta={
+            "closed_reason": reason,
+            "alert_reopened_after": old_version,
+            "alert_reopened_at": old_version,
+        },
+    )
+    db_session.add(row)
+    db_session.flush()
+    version = version_key(row, "digest")
+    runner._reopen_seen_inventory_listings(db_session, [row.id])
+    db_session.expire_all()
+    assert row.closed_at is None and "closed_reason" not in row.meta
+    assert (version_key(row, "digest") == version) == keeps_version
+    assert (row.meta["alert_reopened_at"] == old_version) == keeps_version
 
 
 def test_rescue_reopens_same_posting_but_not_gone_or_generic_page(db_session, monkeypatch):
@@ -419,15 +482,26 @@ def test_ats_journal_marks_running_before_fetch_and_finishes_only_covered_source
     monkeypatch.setattr(runner, "Session", Journal)
     jobs = [
         SimpleNamespace(source_id=i, board_token=f"board-{i}", company_slug=f"co-{i}")
-        for i in (1, 2)
+        for i in (1, 2, 3, 4)
     ]
     ids = runner._begin_ats_freshness_batch(object(), 1, jobs)
-    assert ids == {1: 1, 2: 2}
+    assert ids == {1: 1, 2: 2, 3: 3, 4: 4}
     assert events[-1] == ("commit",)
     assert all(event[1] == "running" for event in events if event[0] == "add")
-    runner._finish_ats_freshness_batch(object(), ids, jobs, {0: {"status": "complete"}})
+    runner._finish_ats_freshness_batch(
+        object(),
+        ids,
+        jobs,
+        {
+            0: {"status": "complete"},
+            1: {"status": "complete"},
+            2: {"status": "complete"},
+            3: {"status": "partial"},
+        },
+        recorded_statuses={0: "success", 2: "partial", 3: "success"},
+    )
     finishes = [event[1]["status"] for event in events if event[0] == "finish"]
-    assert finishes == ["success", "partial"]
+    assert finishes == ["success", "partial", "partial", "partial"]
     # The unrecorded board gets its own partial run, so it holds its listings.
     assert [(row["source_id"], row["status"], row["log"]) for row in omitted] == [
         (

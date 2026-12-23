@@ -52,6 +52,7 @@ class _FakeSession:
         self.sources = sources
         self.companies = companies
         self.source_states = source_states or []
+        self.info = {}
         self.scalars_calls = 0
 
     def __enter__(self):

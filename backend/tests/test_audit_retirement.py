@@ -136,6 +136,26 @@ def test_only_the_last_three_runs_count(db_session, board):
     assert matches[0].state == "empty"
 
 
+def test_dead_streak_holds_listings_verified_since_it_began(db_session, board):
+    _, company, token = board
+    now = datetime.now(timezone.utc)
+    gone = _opportunity(db_session, company, "greenhouse")
+    seen = _opportunity(db_session, company, "greenhouse", days=1)
+    checked = _opportunity(db_session, company, "greenhouse")
+    checked.destination_facts = {
+        "status": "alive",
+        "observation": {"http_status": 200},
+        "checked_at": (now - timedelta(hours=1)).isoformat(),
+    }
+    _runs(db_session, board, ["not_found"] * 3, hours=[48, 24, 0])
+
+    assert retire_dead_board_listings(db_session)[f"greenhouse/{token}"] == 1
+    db_session.expire_all()
+    assert gone.closed_at is not None
+    assert seen.closed_at is None
+    assert checked.closed_at is None
+
+
 @pytest.mark.parametrize("source_key", sorted(ROLLING_WINDOW_TTL_DAYS))
 @pytest.mark.parametrize(
     "status,age_days,close",
@@ -216,6 +236,13 @@ def test_source_ttl_and_closure_metadata(db_session, board, source_key, days, cl
 def test_relocated_old_rows_retire_only_after_complete_new_board_crawl(db_session, board):
     _, company, _ = board
     old = _opportunity(db_session, company, "greenhouse")
+    unknown = _opportunity(
+        db_session, company, "greenhouse", url="https://careers.example.org/job/1"
+    )
+    renamed = _opportunity(db_session, company, "ashby", url="https://jobs.ashbyhq.com/older/job-1")
+    workday = _opportunity(
+        db_session, company, "workday", url="https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/1"
+    )
     unstop = models.Source(slug=uuid.uuid4().hex, adapter_key="unstop", type="aggregator")
     db_session.add(unstop)
     aggregator = _opportunity(db_session, company, "unstop")
@@ -229,6 +256,9 @@ def test_relocated_old_rows_retire_only_after_complete_new_board_crawl(db_sessio
     expire_missing_opportunities(db_session)
     db_session.expire_all()
     assert old.closed_at is None
+    assert unknown.closed_at is None
+    for days in (1, 0):
+        _board_run(db_session, new_source, company.ats_board_id, "success", 10, days=days)
     db_session.add(
         models.SourceState(
             source_id=new_source.id,
@@ -239,7 +269,10 @@ def test_relocated_old_rows_retire_only_after_complete_new_board_crawl(db_sessio
     db_session.flush()
     expire_missing_opportunities(db_session)
     db_session.expire_all()
-    assert old.closed_at is not None
+    assert unknown.closed_at is not None
+    assert old.closed_at is None
+    assert renamed.closed_at is None
+    assert workday.closed_at is None
     assert new.closed_at is None
     assert aggregator.closed_at is None
 
@@ -254,27 +287,36 @@ def test_unchanged_new_board_does_not_refresh_migrated_or_aggregator_rows(db_ses
     db_session.flush()
     company.ats_type, company.ats_board_id = "ashby", f"new-{company.slug}"
     current = _opportunity(db_session, company, "ashby", days=1)
-    raw = RawListing(
-        source_slug="ashby",
-        external_id=uuid.uuid4().hex,
-        source_url=f"https://jobs.ashbyhq.com/{company.ats_board_id}/current",
-        content_hash="fixture",
-        raw_payload={},
-    )
-    db_session.add(
-        models.RawListing(
-            source_id=source.id,
-            external_id=raw.external_id,
-            source_url=raw.source_url,
-            content_hash=raw.content_hash,
-            opportunity_id=current.id,
+    linked_company = models.Company(slug=uuid.uuid4().hex, name="Linked employer")
+    db_session.add(linked_company)
+    db_session.flush()
+    linked = _opportunity(db_session, linked_company, "ashby", url="https://example.org/job/1")
+    linked.closed_at = now - timedelta(days=1)
+    unrelated = _opportunity(db_session, linked_company, "ashby", url="https://example.org/job/2")
+    raws = []
+    for row in (current, linked):
+        raw = RawListing(
+            source_slug="ashby",
+            external_id=uuid.uuid4().hex,
+            source_url=f"https://jobs.ashbyhq.com/{company.ats_board_id}/{row.slug}",
+            content_hash="fixture",
+            raw_payload={},
         )
-    )
+        raws.append(raw)
+        db_session.add(
+            models.RawListing(
+                source_id=source.id,
+                external_id=raw.external_id,
+                source_url=raw.source_url,
+                content_hash=raw.content_hash,
+                opportunity_id=row.id,
+            )
+        )
     db_session.add(
         models.SourceState(
             source_id=source.id,
             page_key=company.ats_board_id,
-            last_content_hash=runner._board_fingerprint([raw]),
+            last_content_hash=runner._board_fingerprint(raws),
             last_crawled_at=now - timedelta(hours=8),
         )
     )
@@ -285,16 +327,18 @@ def test_unchanged_new_board_does_not_refresh_migrated_or_aggregator_rows(db_ses
         current.last_seen_at,
     )
     result = runner.crawl_company_board(
-        db_session, source, company, AshbyAdapter, prefetched=[raw], prefetched_health="ok"
+        db_session, source, company, AshbyAdapter, prefetched=raws, prefetched_health="ok"
     )
     assert result["status"] == "success"
     db_session.expire_all()
     assert old.last_seen_at == old_seen
     assert aggregator.last_seen_at == aggregator_seen
     assert current.last_seen_at > current_seen
+    assert linked.closed_at is None and linked.last_seen_at > now - timedelta(days=1)
+    assert unrelated.last_seen_at < now - timedelta(days=1)
     expire_missing_opportunities(db_session)
     db_session.expire_all()
-    assert old.closed_at is not None
+    assert old.closed_at is None
 
 
 def _board_run(session, source, token, status, found, *, days=0):
@@ -393,7 +437,7 @@ def test_one_dead_board_does_not_hold_the_listings_of_the_boards_that_were_read(
         ("recruitee", "https://acme.recruitee.com/o/intern", "acme"),
         ("keka", "https://acme.keka.com/careers/jobdetails/1", "acme"),
         ("ashby", "https://boards.greenhouse.io/acme/jobs/1", None),
-        ("workday", "https://acme.wd1.myworkdayjobs.com/Careers/job/1", None),
+        ("workday", "https://acme.wd1.myworkdayjobs.com/Careers/job/1", "acme|wd1|careers"),
     ],
 )
 def test_board_named_by_a_listing_link(db_session, source, url, token):
