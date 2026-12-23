@@ -71,7 +71,7 @@ def test_parse_exact_deadline_preserves_source_text(raw, instant, zone):
 
 def test_parse_date_and_tentative_month_deadlines():
     day = parse_calendar_date("10 Feb 2027")
-    assert (day.precision, day.timezone) == ("day", "Asia/Kolkata")
+    assert (day.precision, day.timezone) == ("day", None)
     assert day.end == datetime.combine(date(2027, 2, 10), time.max, IST)
     western_day = parse_calendar_date("10 Feb 2027 (PT)")
     assert western_day.precision == "day"
@@ -433,7 +433,7 @@ def test_swiss_official_opening_without_cutoff_stays_in_next_12_months(stored_cl
     assert swiss.edition.opens_at.date() == date(2026, 8, 20)
     assert swiss.edition.closes_at is None
     assert swiss.edition.opens_precision == "day"
-    assert swiss.edition.closes_precision is None
+    assert swiss.edition.closes_precision == "unknown"
     assert swiss.edition.status == "open"
     assert swiss.edition.basis == "official"
     assert swiss.is_open_now
@@ -683,7 +683,7 @@ def test_all_recurrence_rules_have_reviewed_basis_and_source_precision():
         assert (
             window["opens_precision"]
             == window["closes_precision"]
-            == ("day" if official else "month")
+            == ("day" if slug == "niti-aayog-internship" else "month")
         )
 
 

@@ -1,14 +1,19 @@
 "use client";
 
-import { useDeferredValue } from "react";
+import { useEffect, useState } from "react";
 import { deadlineDate } from "@/lib/calendar";
-import { useHydrated } from "@/lib/useHydrated";
 
 export default function DeadlineDaysLeft({ deadline, timezone }: { deadline: string; timezone?: string }) {
-  if (!useDeferredValue(useHydrated(), false)) return null;
-  const now = new Date();
-  if (Date.parse(deadline) <= now.getTime()) return null;
-  const days = (Date.parse(deadlineDate(deadline, timezone)) - Date.parse(deadlineDate(now, timezone))) / 86_400_000;
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    let active = true;
+    const update = () => { if (active) setNow(Date.now()); };
+    queueMicrotask(update);
+    const timer = setInterval(update, 60_000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
+  if (now === null || Date.parse(deadline) <= now) return null;
+  const days = (Date.parse(deadlineDate(deadline, timezone)) - Date.parse(deadlineDate(new Date(now), timezone))) / 86_400_000;
   if (days < 0) return null;
   return <>{" \u00b7 "}{days === 0 ? "today" : days + (days === 1 ? " day left" : " days left")}</>;
 }

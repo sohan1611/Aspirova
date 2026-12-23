@@ -4,9 +4,10 @@ import { useState } from "react";
 import { Copy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AddToCalendar from "@/components/AddToCalendar";
+import GatedExternalLink from "@/components/GatedExternalLink";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { calendarDeadlineEvent, calendarParams, calendarVerificationText, registrationEvents, shortDate } from "@/lib/hiringCalendar";
+import { calendarDeadlineEvent, calendarParams, calendarEvidenceText, registrationEvents, shortDate } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery } from "@/lib/hiringCalendar";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { CALENDAR_INPUT, CategoryBadge, HowToApply, OfficialLink, StatusBadge } from "./CalendarItem";
@@ -19,7 +20,7 @@ function CalendarActions({ item }: { item: CalendarItem }) {
   return event ? <AddToCalendar event={event} expanded /> : null;
 }
 
-function KeyDates({ item, now }: { item: CalendarItem; now: number }) {
+function KeyDates({ item }: { item: CalendarItem }) {
   const events = registrationEvents(item);
   const rows = [
     { label: "Registration opens", kind: "opens", value: "" },
@@ -33,24 +34,27 @@ function KeyDates({ item, now }: { item: CalendarItem; now: number }) {
       <tbody>{rows.map(({ label, kind, value }) => {
         const event = events.find((entry) => entry.kind === kind);
         const text = value || (event ? `${event.label} ${event.from.slice(0, 4)}${event.to.slice(0, 4) !== event.from.slice(0, 4) ? `–${event.to.slice(0, 4)}` : ""}` : "Awaiting published dates");
-        const exactTime = kind === "closes" && event?.precision === "minute" && item.edition.closes_at;
+        const timezone = kind === "closes" ? item.edition.closes_timezone : item.edition.opens_timezone;
+        const exactTime = event?.precision === "minute" && (kind === "closes" ? item.edition.closes_at : item.edition.opens_at);
         return <tr key={kind} className="border-b border-border align-top">
           <th scope="row" className="w-2/5 py-3 pr-3 font-medium">{label}</th>
-          <td className="break-words py-3 leading-6"><span className="whitespace-pre-wrap">{exactTime && event ? <>{shortDate(event.from)} {event.from.slice(0, 4)} at <DeadlineTime deadline={exactTime} timezone={item.edition.closes_timezone} /></> : text}</span>
-            {(value || event) && <span className={`mt-1 block text-xs ${item.edition.basis === "tentative" ? "text-muted-foreground" : "text-primary"}`}>{kind === "closes" && event?.precision === "month" ? "tentative" : item.edition.basis}{event ? ` · ${event.precision} precision` : ""}</span>}
+          <td className="break-words py-3 leading-6"><span className="whitespace-pre-wrap">{exactTime && event ? <>{shortDate(event.from)} {event.from.slice(0, 4)} at <DeadlineTime deadline={exactTime} timezone={timezone} /></> : text}</span>
+            {(value || event) && <span className={`mt-1 block text-xs ${item.edition.basis === "tentative" ? "text-muted-foreground" : "text-primary"}`}>{kind === "closes" && event?.precision === "month" ? "tentative" : item.edition.basis}{event ? ` · ${event.precision} precision` : ""}{event?.precision === "day" && !timezone ? " · Timezone not stated" : ""}</span>}
           </td>
         </tr>;
       })}</tbody>
     </table>
-    <p className="mt-3 text-xs text-muted-foreground">{calendarVerificationText(item.verified_at, now)}</p>
+    <p className="mt-3 text-xs text-muted-foreground">{calendarEvidenceText(item)}</p>
+    {item.metadata.reviewed_date_text && <p className="mt-1 text-xs text-muted-foreground">{`Source wording: ${item.metadata.reviewed_date_text}`}</p>}
   </section>;
 }
 
-export default function DetailsDrawer({ item, query, recurringRule, loading, now, onClose, onRestoreFocus }: {
-  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; now: number; onClose: () => void; onRestoreFocus: () => void;
+export default function DetailsDrawer({ item, query, recurringRule, loading, onClose, onRestoreFocus }: {
+  item: CalendarItem | null; query: CalendarQuery; recurringRule?: string; loading: boolean; onClose: () => void; onRestoreFocus: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [copyUrl, setCopyUrl] = useState("");
+  const sourceUrl = safeExternalUrl(item?.metadata.source_url);
   async function copyLink() {
     const url = new URL("/calendar", window.location.origin);
     url.search = calendarParams(query).toString();
@@ -74,9 +78,9 @@ export default function DetailsDrawer({ item, query, recurringRule, loading, now
         {item ? <div className="space-y-6">
           <div className="flex flex-wrap items-center gap-2"><CategoryBadge item={item} /><StatusBadge item={item} /></div>
           <section className="space-y-2" aria-label="Programme notifications"><ProgrammeWatchButton slug={item.programme.slug} name={item.programme.name} /><p className="text-xs leading-5 text-muted-foreground">{WATCH_UPDATES_COPY}</p></section>
-          <KeyDates item={item} now={now} />
+          <KeyDates item={item} />
           {recurringRule && <section className="space-y-2"><h3 className="text-sm font-semibold">Recurring registration</h3><p className="text-sm leading-6 text-muted-foreground">{recurringRule}</p></section>}
-          <div className="flex flex-wrap items-center gap-2"><OfficialLink item={item} /><Button variant="outline" className="min-h-11" onClick={copyLink}><Copy aria-hidden="true" />Copy link</Button></div>
+          <div className="flex flex-wrap items-center gap-2"><OfficialLink item={item} />{sourceUrl && sourceUrl !== item.programme.url && <GatedExternalLink asButton href={sourceUrl} variant="outline" className="min-h-11">View official source</GatedExternalLink>}<Button variant="outline" className="min-h-11" onClick={copyLink}><Copy aria-hidden="true" />Copy link</Button></div>
           {copyStatus && <p role="status" className="text-xs text-muted-foreground">{copyStatus}</p>}
           {copyUrl && <input aria-label="Programme share link" readOnly value={copyUrl} onFocus={(event) => event.target.select()} className={`${CALENDAR_INPUT} w-full`} />}
           <section className="space-y-2"><h3 className="text-sm font-semibold">How to apply</h3><HowToApply item={item} /></section>

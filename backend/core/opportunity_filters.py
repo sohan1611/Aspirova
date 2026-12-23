@@ -280,11 +280,13 @@ def exclude_stale_opportunities(now: datetime | None = None):
     return ~stale_expression(now)
 
 
+# Keep the ix_opportunities_student_visible predicate in sync. test_feed_indexes.py checks it.
 def exclude_experienced_only_opportunities():
     experienced_only = models.Opportunity.meta[ELIGIBLE_EXPERIENCED_ONLY_META_KEY].as_boolean()
     return experienced_only.is_not(True)
 
 
+# Keep the ix_opportunities_student_visible predicate in sync. test_feed_indexes.py checks it.
 def exclude_school_only_opportunities():
     eligibility = models.Opportunity.meta["eligibility"]
     eligibility_is_array = func.jsonb_typeof(eligibility) == "array"

@@ -1,5 +1,5 @@
-import type { DeadlinePrecision } from "./calendar";
-import { formatDate } from "@/lib/date";
+import { deadlineDate, type DeadlinePrecision } from "./calendar";
+import { formatDateUtc } from "@/lib/date";
 import { isDeadlinePast } from "@/lib/deadline";
 import type { ProgrammeEditionItem } from "@/lib/types";
 
@@ -66,7 +66,7 @@ export function getProgrammeStatusDisplay(
       return { text: "Open now", tone: "primary" };
     case "announced":
       return {
-        text: edition.opens_at ? `${new Date(edition.opens_at).getTime() < now.getTime() ? "Opened" : "Opens"} ${formatDate(edition.opens_at)}` : "Announced",
+        text: edition.opens_at ? `${new Date(edition.opens_at).getTime() < now.getTime() ? "Opened" : "Opens"} ${formatDateUtc(deadlineDate(edition.opens_at), now)}` : "Announced",
         tone: "neutral",
       };
     case "closed":

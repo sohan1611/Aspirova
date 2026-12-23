@@ -23,13 +23,13 @@ test("date-only precision exports the official day and an exclusive next-day end
   assert.equal(dates(deadline), "20270131/20270201");
 });
 
-test("month and unknown precision only export a first-of-month tentative reminder", () => {
-  for (const precision of ["month", "unknown"]) {
+test("month estimates export a tentative reminder and unknown dates have no event", () => {
+  for (const precision of ["month"]) {
     const reminder = { ...event, precision, deadline: "2027-03-31T18:29:59Z", timezone: "Asia/Kolkata" };
     assert.equal(dates(reminder), "20270301/20270302");
     assert.match(buildIcs(reminder), /SUMMARY:Check: Research programme expected deadline \(tentative\)\r\n/);
   }
-  assert.equal(googleCalendarUrl({ ...event, precision: "unknown", deadline: "" }), null);
+  assert.equal(googleCalendarUrl({ ...event, precision: "unknown", deadline: "2027-03-01T15:00:00Z" }), null);
   assert.equal(buildIcs({ ...event, precision: "unknown", deadline: "" }), null);
 });
 
@@ -49,4 +49,28 @@ test("iCalendar folds by UTF-8 octets and escapes text", () => {
   assert.ok(ics.endsWith("\r\n"));
   for (const line of ics.split("\r\n")) assert.ok(Buffer.byteLength(line) <= 75);
   assert.match(ics.replaceAll("\r\n ", ""), /SUMMARY:Deadline: é{40}\\, labs\\; tools\r\n/);
+});
+
+test("date-only and exact midnight exports preserve calendar days, DST and source zone", () => {
+  for (const [zone, localDay, end, midnight, cutoff] of [
+    ["Asia/Kolkata", "20270314", "20270315", "2027-03-14T00:00:00+05:30", "20270313T183000Z"],
+    ["America/New_York", "20270314", "20270315", "2027-03-14T00:00:00-05:00", "20270314T050000Z"],
+    ["Europe/Zurich", "20270328", "20270329", "2027-03-28T00:00:00+01:00", "20270327T230000Z"],
+  ]) {
+    const dayEvent = { ...event, precision: "day", deadline: midnight, timezone: zone };
+    assert.equal(dates(dayEvent), localDay + "/" + end);
+    assert.ok(buildIcs(dayEvent).includes("DTEND;VALUE=DATE:" + end));
+    const exact = { ...dayEvent, precision: "minute" };
+    const google = new URL(googleCalendarUrl(exact)).searchParams;
+    assert.equal(google.get("ctz"), zone);
+    assert.ok(google.get("dates").endsWith("/" + cutoff));
+    assert.ok(buildIcs(exact).includes("X-WR-TIMEZONE:" + zone));
+    assert.ok(buildIcs(exact).includes("DTEND:" + cutoff));
+  }
+});
+
+test("a literal date does not move to the previous day in a western source zone", () => {
+  const deadline = { ...event, precision: "day", deadline: "2027-03-14", timezone: "America/New_York" };
+  assert.equal(dates(deadline), "20270314/20270315");
+  assert.ok(buildIcs(deadline).includes("DTEND;VALUE=DATE:20270315"));
 });

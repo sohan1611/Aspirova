@@ -1202,3 +1202,14 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex (one round, cut off by its usage limit near the end): rules, stored evidence, migration, backfill, review script, ranker, UI, unit tests.
 - Review by Claude, fixed directly while Codex was unavailable: the early-experience filter had started admitting manager and counsel titles; India-tagged remote scope went back to the DISC-06 rule; the conflict filter read JSON on every row and now uses a trigger-kept column; one year of required experience no longer marks a role experienced; a hiring team name such as "University Recruiting" no longer counts as the role.
 - Verified: full backend suite, 558 live listings through the rules, 33 seed roles for similar, migration up and down, pages at 375 px.
+
+## 2026-12-23 IST — Launch PDF order C: calendar sources, dates and exports (Codex, then Claude)
+- Task: F08 and F09 from the launch-readiness PDF.
+- Codex: evidence model, migration, source reviews, zoned exports, review queue; stopped by its usage limit.
+- Claude: an unstated timezone was sent as text the live site cannot parse, now null; restored windows opening on their stated day, which a changed test had hidden; reviewed the four programmes left unnamed; sites closed to crawlers no longer show as unreachable; undated programmes no longer claim an estimated window.
+- Verified: full backend suite, 457 site tests, a refresh against 169 official pages on a local database, the page and exports in a browser.
+
+## 2026-12-23 18:10 — Work order: feed indexes (Claude → Codex)
+- Task: two concurrent indexes so job lists and similar jobs stop unpacking long stored text, with plan tests.
+- Codex: migration `d4e7c2a9b6f1`, model declarations, three tests, a decision row.
+- Review: verified pass. Real migration run on a 1 CPU / 1 GB copy, including recovery from an invalid index (6.6 s); lists timed before and after; full backend suite, ruff and black clean. Only the measured numbers in the decision row were changed.

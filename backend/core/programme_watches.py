@@ -7,12 +7,12 @@ per occurrence, using the calendar's own provenance and status rules.
 
 from datetime import UTC, datetime
 import json
-from zoneinfo import ZoneInfo
 
 from core.hiring_calendar import (
     IST,
     SLUG_BY_ROW_ID,
     calendar_metadata,
+    calendar_zone,
     hard_closing,
     has_rolling_deadline,
     legacy_boundary_precision,
@@ -31,7 +31,7 @@ def _boundary(
         return None
     if precision == "minute":
         return value.astimezone(UTC).isoformat(timespec="minutes")
-    local = value.astimezone(ZoneInfo(timezone) if timezone else IST)
+    local = value.astimezone(calendar_zone(timezone))
     # Month boundaries are storage conventions, not official days to announce.
     return local.strftime("%Y-%m" if precision == "month" else "%Y-%m-%d")
 
@@ -54,7 +54,8 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
     for edition in sorted(editions.values(), key=lambda item: item.year):
         if edition.status == "discontinued":
             continue
-        stored_precision = edition.closes_precision if not rule else None
+        evidence = edition.calendar_evidence or {}
+        stored_precision = edition.closes_precision if not rule else rule["precision"]
         closes_timezone = edition.closes_timezone if not rule else None
         notes = edition.notes or ""
         rolling_deadline = has_rolling_deadline(meta, notes) or (
@@ -71,7 +72,12 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
             status = edition.status
             if rule:
                 status = "announced" if official_rule else "expected"
-            status = official_status(status, opening, hard_closing(closing, stored_precision), now)
+            status = official_status(
+                status,
+                opening,
+                hard_closing(closing, None if rule else stored_precision),
+                now,
+            )
             precision = {}
             for field, boundary in (("opens_at", opening), ("closes_at", closing)):
                 precision[field] = legacy_boundary_precision(
@@ -83,6 +89,9 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
                     rule=rule,
                     official_rule=official_rule,
                 )
+            opens_timezone = None if rule else evidence.get("opens_timezone")
+            if not rule and opening is not None and evidence.get("opens_precision"):
+                precision["opens_at"] = evidence["opens_precision"]
             if closing is not None and stored_precision is not None:
                 precision["closes_at"] = stored_precision
             windows.append(
@@ -92,7 +101,12 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
                     "stored_status": edition.status,
                     "status": status,
                     "basis": "tentative" if status == "expected" else "official",
-                    "opens_at": _boundary(opening, precision["opens_at"]),
+                    "opens_at": _boundary(opening, precision["opens_at"], opens_timezone),
+                    **(
+                        {"opens_timezone": opens_timezone}
+                        if precision["opens_at"] == "minute"
+                        else {}
+                    ),
                     "closes_at": _boundary(closing, precision["closes_at"], closes_timezone),
                     "opens_precision": precision["opens_at"],
                     "closes_precision": precision["closes_at"],

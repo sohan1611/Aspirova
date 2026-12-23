@@ -13,6 +13,7 @@ export interface DeadlineEvent {
 export const DEFAULT_DEADLINE_ZONE = "Asia/Kolkata";
 
 export function deadlineDate(deadline: string | Date, timezone = DEFAULT_DEADLINE_ZONE): string {
+  if (typeof deadline === "string" && /^\d{4}-\d{2}-\d{2}$/.test(deadline)) return deadline;
   return new Intl.DateTimeFormat("sv-SE", {
     timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
   }).format(new Date(deadline));
@@ -48,9 +49,11 @@ function eventFields(event: DeadlineEvent) {
   const end = new Date(event.deadline);
   const reminder = isDeadlineReminder(event);
   const allDay = reminder || event.precision === "day";
-  if (!Number.isFinite(end.getTime())) return null;
+  if (!Number.isFinite(end.getTime()) || event.precision === "unknown") return null;
+  const zone = event.timezone;
+  if (event.precision === "minute" && !zone) return null;
   if (allDay) {
-    const officialDay = deadlineDate(end, event.timezone ?? undefined);
+    const officialDay = deadlineDate(event.deadline, event.timezone ?? undefined);
     const day = reminder ? `${officialDay.slice(0, 7)}-01` : officialDay;
     const next = new Date(`${day}T00:00:00Z`);
     next.setUTCDate(next.getUTCDate() + 1);
@@ -60,14 +63,16 @@ function eventFields(event: DeadlineEvent) {
       summary: reminder ? `Check: ${event.title} expected deadline (tentative)` : `Deadline: ${event.title}`,
       description: ["Check the official cutoff time on the source page", event.url].filter(Boolean).join("\n"),
       allDay,
+      zone: null,
     };
   }
   return {
     start: timestamp(new Date(end.getTime() - 30 * 60 * 1000)),
     end: timestamp(end),
     summary: `${event.estimated ? "Estimated deadline" : "Deadline"}: ${event.title}`,
-    description: event.url,
+    description: [event.precision === "minute" && zone ? `Source timezone: ${zone}` : "", event.url].filter(Boolean).join("\n"),
     allDay,
+    zone: event.precision === "minute" ? zone : null,
   };
 }
 
@@ -78,6 +83,7 @@ export function googleCalendarUrl(event: DeadlineEvent): string | null {
     action: "TEMPLATE", text: fields.summary,
     dates: `${fields.start}/${fields.end}`, details: fields.description,
   });
+  if (fields.zone) params.set("ctz", fields.zone);
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
@@ -107,7 +113,9 @@ export function buildIcs(event: DeadlineEvent): string | null {
   const dateParameter = fields.allDay ? ";VALUE=DATE" : "";
   return [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Aspirova//Deadlines//EN",
-    "CALSCALE:GREGORIAN", "BEGIN:VEVENT",
+    "CALSCALE:GREGORIAN",
+    ...(fields.zone ? [`X-WR-TIMEZONE:${escapeText(fields.zone)}`] : []),
+    "BEGIN:VEVENT",
     `UID:${escapeText(event.slug)}@aspirova.org`, `DTSTAMP:${timestamp(new Date())}`,
     `DTSTART${dateParameter}:${fields.start}`, `DTEND${dateParameter}:${fields.end}`,
     `SUMMARY:${escapeText(fields.summary)}`, `DESCRIPTION:${escapeText(fields.description)}`,

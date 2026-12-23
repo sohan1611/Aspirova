@@ -5,19 +5,25 @@ import { testModuleLoader } from "../scripts/test-module.mjs";
 const {
   addDays, calendarDays, calendarParams, currentCycleYear, monthRange,
   openingInMonth, parseCalendarParams, presetRange, programmeSummaryName, rangeError, shiftMonth, todayIST, validDay, windowText,
-  calendarDeadlineEvent, calendarVerificationText, categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
+  calendarDeadlineEvent, calendarEvidenceText, calendarRefreshOverdue, categoryLabel, clampRange, collapseRecurrences, daysUntilDeadline, eventsOnDay, fetchCalendar,
   filterCalendarItems, howToApply, isClosingSoon, keyDatesText, monthPrecisionItems, monthsInRange,
   officialDeadline, periodRange, registrationEvents, registrationMonths, selectOpenNow, stepPeriod, timelineWindow,
 } = testModuleLoader()("lib/hiringCalendar.ts");
 
 const today = "2026-11-13";
 
-test("official page copy distinguishes recent, stale and missing evidence", () => {
-  const checked = "2026-11-13T00:00:00+05:30";
-  const cutoff = Date.parse(checked) + 14 * 86_400_000;
-  assert.equal(calendarVerificationText(null, cutoff), "Not yet confirmed on the official site");
-  assert.equal(calendarVerificationText(checked, cutoff), "Official page checked 13 Nov 2026");
-  assert.equal(calendarVerificationText(checked, cutoff + 1), "Official page not confirmed since 13 Nov 2026");
+test("source access and manual confirmation are independent", () => {
+  const item = calendarItem({
+    public_status: "source_unreachable",
+    source_issue_since: "2026-12-03",
+    confirmation_method: { method: "manual_review", date: "2026-12-23" },
+  });
+  assert.equal(calendarEvidenceText(item), "We have not been able to open the official page since 3 Dec. Dates were checked by hand on 23 Dec.");
+  assert.equal(calendarEvidenceText(calendarItem({ public_status: "historical_trend" })), "Window estimated from past years.");
+  const undated = calendarItem({ public_status: "historical_trend", edition: { opens_at: null, closes_at: null } });
+  assert.equal(calendarEvidenceText(undated), "No dates for the next cycle are published yet.");
+  assert.equal(calendarRefreshOverdue("2026-12-22", "2026-12-23"), false);
+  assert.equal(calendarRefreshOverdue("2026-12-20", "2026-12-23"), true);
 });
 
 test("compact programme names include the organiser without repeating names or acronyms", () => {
@@ -320,4 +326,18 @@ test("rolling deadlines show the opening window without a synthetic deadline", (
   assert.equal(openingInMonth(item, "2027-07"), false);
   assert.equal(openingInMonth(item, "2027-12"), false);
   assert.equal(openingInMonth(item, "2028-08"), false);
+});
+
+test("date-only relative labels follow the source day across midnight and DST", () => {
+  for (const [zone, deadline, instant] of [
+    ["Asia/Kolkata", "2027-03-14T18:29:59Z", "2027-03-13T19:00:00Z"],
+    ["America/New_York", "2027-03-15T03:59:59Z", "2027-03-14T05:00:00Z"],
+    ["Europe/Zurich", "2027-03-28T21:59:59Z", "2027-03-27T23:00:00Z"],
+  ]) {
+    const item = calendarItem({ edition: { closes_at: deadline, closes_timezone: zone, closes_precision: "day" } });
+    const now = new Date(instant);
+    assert.equal(daysUntilDeadline(item, todayIST(now), now), 0, zone);
+    const beforeMidnight = new Date(now.getTime() - 3_600_000);
+    assert.equal(daysUntilDeadline(item, todayIST(beforeMidnight), beforeMidnight), 1, zone);
+  }
 });

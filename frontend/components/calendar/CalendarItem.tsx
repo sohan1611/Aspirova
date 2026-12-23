@@ -4,7 +4,7 @@ import GatedExternalLink from "@/components/GatedExternalLink";
 import { Badge } from "@/components/ui/badge";
 import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammeWatchButton } from "./ProgrammeWatches";
-import { categoryColour, categoryLabel, howToApply, keyDatesText } from "@/lib/hiringCalendar";
+import { calendarEvidenceText, categoryColour, categoryLabel, howToApply, keyDatesText } from "@/lib/hiringCalendar";
 import type { CalendarItem } from "@/lib/hiringCalendar";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { UNCONFIRMED_ELIGIBILITY } from "@/lib/programmeEligibility";
@@ -27,6 +27,10 @@ export function statusClass(item: CalendarItem): string {
 }
 
 export function StatusBadge({ item }: { item: CalendarItem }) {
+  // An unreachable page is explained in the evidence line; the dates still decide the status.
+  if (item.public_status === "source_closed") {
+    return <Badge className="border-border bg-muted text-muted-foreground">Source link closed</Badge>;
+  }
   return <DeadlineSwitch
     deadline={applicationDeadline(item)}
     expired={<Badge className="border-border bg-muted text-muted-foreground">Closed</Badge>}
@@ -40,7 +44,7 @@ export function applicationDeadline(item: CalendarItem): string | null {
 }
 
 export function OfficialLink({ item }: { item: CalendarItem }) {
-  const url = safeExternalUrl(item.programme.url);
+  const url = safeExternalUrl(item.public_status === "source_closed" ? item.confirmation_method?.source_url : item.programme.url);
   if (!url) return <p className="text-xs text-muted-foreground">Application link awaiting confirmation. See how to apply.</p>;
   return <GatedExternalLink asButton href={url} variant={item.is_open_now ? "default" : "outline"} className="min-h-11">
     <DeadlineSwitch deadline={applicationDeadline(item)} expired="Official site">{item.is_open_now ? "Apply now →" : "Official site"}</DeadlineSwitch><ArrowUpRight aria-hidden="true" />
@@ -66,6 +70,7 @@ export function ItemRow({ item, dateChip, text, onSelect }: {
       </span>
       <span className="mt-0.5 block break-words text-xs leading-5 text-muted-foreground">{item.programme.organiser}</span>
       <span className="mt-1.5 block break-words text-sm leading-6">{text ?? keyDatesText(item)}</span>
+      <span className="mt-1 block text-xs text-muted-foreground">{calendarEvidenceText(item)}</span>
       <span className="mt-2 block"><CategoryBadge item={item} /></span>
     </span>
     </button>

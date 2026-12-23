@@ -1094,7 +1094,7 @@
       "deadline_text": "May / Nov, respective intake",
       "recurrence": {
         "basis": "official",
-        "precision": "day",
+        "precision": "month",
         "windows": [
           {
             "open_month": 7,

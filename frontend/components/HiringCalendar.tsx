@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadedList, failedList, type ListState } from "@/lib/listState";
-import { ListingFailure, ListingEmpty, ListingSnapshotNotice } from "@/components/ListingFeedback";
+import { ListingFailure, ListingEmpty } from "@/components/ListingFeedback";
 import { Skeleton } from "@/components/ui/skeleton";
 import CalendarFilters from "@/components/calendar/Filters";
 import OpenNow from "@/components/calendar/OpenNow";
@@ -12,7 +12,7 @@ import Timeline from "@/components/calendar/Timeline";
 import MonthGrid from "@/components/calendar/MonthGrid";
 import DetailsDrawer from "@/components/calendar/DetailsDrawer";
 import { ProgrammeWatchSummary } from "@/components/calendar/ProgrammeWatches";
-import { calendarParams, collapseRecurrences, fetchCalendar, filterCalendarItems, monthRange, parseCalendarParams, registrationEvents, todayIST } from "@/lib/hiringCalendar";
+import { calendarParams, calendarRefreshOverdue, collapseRecurrences, fetchCalendar, filterCalendarItems, monthRange, parseCalendarParams, registrationEvents, todayIST } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery, CalendarResponse } from "@/lib/hiringCalendar";
 
 export default function HiringCalendar({ initialQuery, initialData, initialNow }: {
@@ -151,7 +151,9 @@ export default function HiringCalendar({ initialQuery, initialData, initialNow }
           ) : !error && data ? <span>{count} {count === 1 ? "programme" : "programmes"}</span> : null}
         </div>
         {error && <ListingFailure retry={() => setRetry(value => value + 1)} loadedAt={data && count > 0 ? state?.loadedAt : null} pending={loading} now={now} />}
-        {state?.loadedAt && !error && <ListingSnapshotNotice loadedAt={state.loadedAt} expiresAt={data?.expiresAt} now={now} />}
+        {!error && calendarRefreshOverdue(data?.last_source_check_on, todayIST(clock)) && (
+          <p className="text-sm text-muted-foreground" role="status">The scheduled calendar refresh is overdue. Showing the latest dates we have.</p>
+        )}
         {!data && loading && (
           <div className="space-y-3" aria-label="Loading calendar">
             <Skeleton className="h-24 motion-reduce:animate-none" />
@@ -191,7 +193,6 @@ export default function HiringCalendar({ initialQuery, initialData, initialNow }
         query={query}
         recurringRule={collapsed.recurring.find(({ item }) => item.programme.slug === selectedItem?.programme.slug)?.rule}
         loading={loading}
-        now={now}
         onClose={() => change({ ...query, item: "" })}
         onRestoreFocus={() => {
           if (lastTrigger.current?.isConnected) lastTrigger.current.focus();
