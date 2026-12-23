@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -30,14 +32,8 @@ APP_BACKUP_KEY = re.compile(
     re.ASCII,
 )
 PUBLIC_COUNT_TABLES = ("opportunities", "companies")
-EMPTY_ALLOWED = frozenset("""
-    ai_usage bookmarks bug_reports crawl_jobs crawl_runs dream_companies email_attempts
-    email_budget_days email_outbox email_suppressions email_webhook_events
-    google_indexing_notifications notifications opportunity_action_counts opportunity_tags
-    opportunity_view_counts programme_editions programme_watches programmes raw_listings
-    resume_profiles saved_searches source_state subscription_upgrades subscriptions tags
-    telegram_posts users
-    """.split())
+# Any other table may be empty: it depends on use, or a pending migration just added it.
+ROWS_REQUIRED = frozenset({"companies", "opportunities", "opportunity_sources", "plans", "sources"})
 
 
 class BackupObject(TypedDict):
@@ -80,6 +76,7 @@ class DrillReport:
     age_hours: float | None = None
     download_seconds: float | None = None
     restore_seconds: float | None = None
+    migrate_seconds: float | None = None
     total_seconds: float = 0.0
     checks: dict[str, bool] = field(default_factory=dict)
     public_counts: dict[str, int] = field(default_factory=dict)
@@ -102,6 +99,7 @@ def render_summary(report: DrillReport) -> str:
             f"- Backup age (RPO evidence) {metric(report.age_hours, 'h')}",
             f"- Download {metric(report.download_seconds, 's')}",
             f"- Restore {metric(report.restore_seconds, 's')}",
+            f"- Pending migrations {metric(report.migrate_seconds, 's')}",
             f"- Total (RTO evidence) {metric(report.total_seconds, 's')}",
             *(
                 [f"- Migrations behind repo head {report.migrations_behind}"]
@@ -151,8 +149,34 @@ def migrations_behind(script: ScriptDirectory, version: object) -> int | None:
         return None
 
 
+def read_revision(target: str) -> object:
+    with psycopg.connect(target) as conn:
+        rows = conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
+    return rows[0][0] if len(rows) == 1 else None
+
+
+def apply_pending_migrations(target: str) -> bool:
+    """Run the step that follows a real restore. Its output may hold private values."""
+    url = target.replace("postgresql://", "postgresql+psycopg://", 1)
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=MIGRATIONS.parent,
+        env={**os.environ, "DATABASE_URL": url, "DB_POOL_MODE": "session"},
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def check_database(target: str, report: DrillReport) -> None:
     script = ScriptDirectory(str(MIGRATIONS))
+    report.migrations_behind = migrations_behind(script, read_revision(target))
+    report.checks[ALEMBIC_CHECK] = report.migrations_behind is not None
+    if report.migrations_behind:
+        migrate_started = monotonic()
+        report.checks["Pending migrations applied"] = apply_pending_migrations(target)
+        report.migrate_seconds = monotonic() - migrate_started
+
     with psycopg.connect(target) as conn, conn.cursor() as cursor:
         cursor.execute("SET TRANSACTION READ ONLY")
         cursor.execute(
@@ -160,14 +184,6 @@ def check_database(target: str, report: DrillReport) -> None:
             "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
         )
         restored_tables = {row[0] for row in cursor}
-
-        report.checks[ALEMBIC_CHECK] = False
-        if "alembic_version" in restored_tables:
-            cursor.execute("SELECT version_num FROM public.alembic_version")
-            rows = cursor.fetchall()
-            if len(rows) == 1:
-                report.migrations_behind = migrations_behind(script, rows[0][0])
-            report.checks[ALEMBIC_CHECK] = report.migrations_behind is not None
 
         expected_tables = {table.name for table in Base.metadata.tables.values()}
         report.checks["All ORM tables exist"] = expected_tables <= restored_tables
@@ -184,7 +200,7 @@ def check_database(target: str, report: DrillReport) -> None:
             else:
                 cursor.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(table))
                 (has_rows,) = cursor.fetchone()
-                report.checks[name] = has_rows or name in EMPTY_ALLOWED
+                report.checks[name] = has_rows or name not in ROWS_REQUIRED
 
         # A deleted account stays as a users row with deleted_at set. Deletion
         # nulls its personal columns and removes the rows it owns, so a restored

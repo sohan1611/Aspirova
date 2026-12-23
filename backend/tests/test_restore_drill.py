@@ -1,3 +1,4 @@
+import os
 import uuid
 from datetime import datetime, timezone
 from subprocess import CompletedProcess
@@ -7,10 +8,11 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.orm import Session
 
 from core import models
-from scripts import restore_from_backup
+from scripts import restore_drill, restore_from_backup
 from scripts.restore_drill import (
     MIGRATIONS,
     DrillReport,
+    check_database,
     local_target,
     migrations_behind,
     newest_daily_backup,
@@ -135,3 +137,32 @@ def test_summary_reports_migration_lag() -> None:
     summary = render_summary(DrillReport(migrations_behind=2))
     assert "- Migrations behind repo head 2" in summary
     assert "Migrations behind" not in render_summary(DrillReport())
+
+
+@pytest.mark.parametrize("behind", [0, 2])
+def test_older_dump_gets_its_pending_migrations(monkeypatch, behind) -> None:
+    """A dump that predates a new table is valid; the drill migrates it as a recovery would."""
+    target = local_target(os.environ["DATABASE_URL"])
+    head = ScriptDirectory(str(MIGRATIONS)).get_current_head()
+    runs = []
+
+    def fake_run(command, **kwargs):
+        runs.append((command[1:], kwargs["env"]["DATABASE_URL"], kwargs["capture_output"]))
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://live.example/app")
+    monkeypatch.setattr(restore_drill.subprocess, "run", fake_run)
+    monkeypatch.setattr(restore_drill, "migrations_behind", lambda _script, _version: behind)
+    assert restore_drill.read_revision(target) == head
+
+    report = DrillReport()
+    check_database(target, report)
+    assert report.checks["All ORM tables exist"]
+    assert report.checks["funnel_daily"]
+    if behind:
+        local_url = target.replace("postgresql://", "postgresql+psycopg://", 1)
+        assert runs == [(["-m", "alembic", "upgrade", "head"], local_url, True)]
+        assert report.checks["Pending migrations applied"]
+    else:
+        assert runs == []
+        assert "Pending migrations applied" not in report.checks
