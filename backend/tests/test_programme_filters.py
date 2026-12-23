@@ -1,7 +1,9 @@
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api import middleware
@@ -190,3 +192,36 @@ def test_programme_facets_return_counted_programme_options(
     assert expected["count"] >= 1
     assert announced is not None
     assert announced["count"] >= 1
+
+
+def test_programme_list_and_facets_use_the_same_effective_status(
+    client, db_session, programme_rows
+):
+    now = datetime.now(UTC)
+    transitions = {
+        "closed": (programme_rows["iit"], None, now - timedelta(days=1)),
+        "announced": (programme_rows["company"], now + timedelta(days=1), None),
+        "open": (programme_rows["open_source"], None, now + timedelta(days=1)),
+    }
+    editions = {}
+    for status, (programme, opens, closes) in transitions.items():
+        edition = db_session.scalar(
+            select(models.ProgrammeEdition).where(
+                models.ProgrammeEdition.programme_id == programme.id
+            )
+        )
+        edition.status, edition.opens_at, edition.closes_at = "open", opens, closes
+        editions[status] = edition
+    db_session.flush()
+
+    categories = [("category", programme.category) for programme, _, _ in transitions.values()]
+    facets = client.get("/facets", params=[("source", "programmes"), *categories]).json()
+    for status, (programme, _, _) in transitions.items():
+        params = [*categories, ("status", status)]
+        listing = client.get("/programmes", params=params).json()
+        option = _facet_by_value(facets["programme_statuses"], status)
+        assert option and option["count"] == listing["total"]
+        sample = client.get("/programmes", params=[*params, ("q", programme_rows["token"])]).json()
+        assert _slugs(sample) == {programme.slug}
+        assert sample["items"][0]["current_edition"]["status"] == status
+        assert editions[status].status == "open"

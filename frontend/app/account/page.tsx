@@ -233,7 +233,7 @@ class AccountSectionErrorBoundary extends Component<
 function AccountLoadingSkeleton() {
   return (
     <main className="mx-auto w-full max-w-6xl px-4 pb-16 pt-6 sm:pt-10" role="status" aria-label="Loading account">
-      <h1 className="sr-only">Account</h1>
+      <p className="sr-only">Account</p>
       <div className="overflow-hidden rounded-2xl border border-border bg-card p-5 shadow-soft sm:p-7" aria-hidden="true">
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_28rem] lg:items-center">
           <div className="flex items-center gap-4">

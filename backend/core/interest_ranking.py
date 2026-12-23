@@ -23,6 +23,7 @@ def rank_profile_query(
     user_skills: list[str] | None = None,
     *,
     tie_breakers: list | None = None,
+    first: list | None = None,
 ) -> Select:
     """Preserve /for-you's skill precedence, rank and default ordering exactly."""
     tail = (
@@ -33,6 +34,7 @@ def rank_profile_query(
             models.Opportunity.id.desc(),
         ]
     )
+    head = first or []
     if user_skills:
         skill_values = cast(
             bindparam("user_skills", value=user_skills, type_=ARRAY(Text())), ARRAY(Text())
@@ -50,9 +52,9 @@ def rank_profile_query(
             .scalar_subquery()
         )
         return query.where(models.Opportunity.skills.op("?|")(skill_values)).order_by(
-            overlap_count.desc(), *tail
+            *head, overlap_count.desc(), *tail
         )
     if keywords:
         matches, rank = fts_ranking(keywords)
-        return query.where(matches).order_by(rank.desc(), *tail)
-    return query.order_by(case((listing_closed(), 1), else_=0).asc(), *tail)
+        return query.where(matches).order_by(*head, rank.desc(), *tail)
+    return query.order_by(*head, case((listing_closed(), 1), else_=0).asc(), *tail)

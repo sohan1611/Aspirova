@@ -61,6 +61,7 @@ function load(filename) {
         default: ({ children, href }) => React.createElement("a", { href, "data-apply": true }, children),
       };
       if (name === "@/components/HoverPrefetchLink") return { default: anchor };
+      if (name === "@/lib/funnel") return { trackingAllowed: () => false };
       if (name === "@/components/ListingCorrections") return load(path.join(frontend, "components/ListingCorrections.tsx"));
       if (name === "@/components/RoleLevelLabel") return load(path.join(frontend, "components/RoleLevelLabel.tsx"));
       if (name === "@/components/EligibilityLabel") return { default: () => null, RemoteLabel: () => null };
@@ -89,6 +90,14 @@ const base = {
   skills: [], summary: null, reopen_estimate: null,
 };
 const props = { params: Promise.resolve({ slug: base.slug }) };
+
+test("collection cards keep the canonical listing URL", () => {
+  const html = renderToStaticMarkup(React.createElement(card, {
+    item: base, collectionOrigin: "machine-learning-roles",
+  }));
+  assert.match(html, /href="\/opportunity\/test-intern"/);
+  assert.doesNotMatch(html, /from_collection/);
+});
 
 test("opportunity pages register for seven-day on-demand ISR", async () => {
   assert.equal(Object.hasOwn(page, "dynamic"), false);

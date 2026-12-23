@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { setEligibilitySession } from "./eligibilityAccountStore";
 import { countFirstSignIn } from "./funnel";
 import { clearAuthPending } from "./authPending";
 import { captureAuthCallback, clearApplyContinuationForAccount, didAuthCallbackSucceed, forgetRecovery, prepareApplyContinuation, readAuthCallback, recallRecovery, rememberRecovery } from "./applyReturn";
@@ -85,6 +86,7 @@ function subscribe(listener: () => void) {
 function publish(session: Session | null, resolved: boolean, callbackState: Partial<Pick<SessionState, "recovery" | "applyReturnFailed">> = {}) {
   clearApplyContinuationForAccount(session?.user.id);
   state = { ...state, session, resolved, ...callbackState };
+  setEligibilitySession(session?.access_token, session?.user.id);
   if (resolved && !session) clearAuthPending();
   for (const listener of listeners) listener();
 }

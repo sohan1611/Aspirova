@@ -1,5 +1,6 @@
 "use client";
 
+import EligibilityDetailsCard from "@/components/account/EligibilityDetailsCard";
 import type { User } from "@supabase/supabase-js";
 import { Check, Compass, Gauge, GraduationCap, Loader2, Lock, Pencil, UserRound } from "lucide-react";
 import Link from "next/link";
@@ -241,6 +242,15 @@ export default function ProfileSection({
           </div>
         )}
       </form>
+
+      <EligibilityDetailsCard account={account} accessToken={accessToken} onSave={(updated, cleared) => {
+        onAccountChange(updated);
+        if (cleared) {
+          setCollege("");
+          setGraduationYear("");
+          setCollegeCountryNotice(false);
+        }
+      }} />
 
       <SettingsCard icon={Compass} title="Fields & interests" action={<Button type="button" variant="outline" size="sm" onClick={requestOnboarding}><Pencil aria-hidden="true" />Edit</Button>}>
         {!fieldProfileHydrated ? (

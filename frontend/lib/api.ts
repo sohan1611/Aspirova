@@ -1,3 +1,5 @@
+import { takeCollectionOrigin } from "@/lib/collectionSlugs";
+import { eligibilitySnapshot, publishEligibility } from "@/lib/eligibilityAccountStore";
 import { funnelSource } from "./funnel";
 import { appendEligibilityParams, assertEligibilityFacts, type EligibilityParams } from "./eligibility";
 import type { HomeDesk } from "./home";
@@ -5,6 +7,7 @@ import { fetchListing, snapshotHeaders, type ListingSnapshot } from "./listingFe
 import { appendRoleSignalParams, type RoleSignalParams } from "./roleSignalQuery";
 import type {
   AccountMe,
+  TrustSummary,
   AccountUpdate,
   BookmarkStage,
   BookmarkUpdate,
@@ -139,6 +142,7 @@ function throwResumeApiError(res: Response, action: string): never {
 }
 
 export interface FeedParams extends RoleSignalParams, EligibilityParams {
+  collection_filter?: "summer_2027" | "paid_remote" | "machine_learning" | "open_hackathon";
   deadline_confidence?: "explicit";
   category?: "internship" | "job" | "hackathon" | "competition" | "scholarship";
   kind?: "roles" | "competitions";
@@ -251,6 +255,7 @@ export async function getFeed(
   cacheScope?: string,
 ): Promise<ListingSnapshot<FeedResponse>> {
   const search = new URLSearchParams();
+  if (params.collection_filter) search.set("collection_filter", params.collection_filter);
   if (params.category) search.set("category", params.category);
   if (params.deadline_confidence) search.set("deadline_confidence", params.deadline_confidence);
   if (params.kind) search.set("kind", params.kind);
@@ -317,7 +322,7 @@ export async function getTrending(
   return data;
 }
 
-export async function getForYou(params: ForYouParams = {}, signal?: AbortSignal): Promise<ListingSnapshot<FeedResponse>> {
+export async function getForYou(params: ForYouParams = {}, signal?: AbortSignal, accessToken?: string): Promise<ListingSnapshot<FeedResponse>> {
   const search = new URLSearchParams();
   if (params.terms?.length) {
     search.set("terms", params.terms.join(","));
@@ -333,9 +338,21 @@ export async function getForYou(params: ForYouParams = {}, signal?: AbortSignal)
   if (params.page) search.set("page", String(params.page));
   if (params.limit) search.set("limit", String(params.limit));
 
-  return fetchListing<FeedResponse>(`${API_URL}/for-you?${search.toString()}`, 300, "page", signal);
+  const url = `${API_URL}/for-you?${search.toString()}`;
+  if (accessToken) {
+    const response = await fetch(url, { cache: "no-store", headers: { Authorization: "Bearer " + accessToken }, signal });
+    if (!response.ok) throw new Error("Could not load Matches");
+    const data: FeedResponse = await response.json();
+    const loadedAt = Date.now();
+    return { ...data, loadedAt, expiresAt: loadedAt + 300_000 };
+  }
+  return fetchListing<FeedResponse>(url, 300, "page", signal);
 }
 // revalidateSeconds caps the calling route's ISR window - see getFeed above.
+export async function getTrustSummary(signal?: AbortSignal): Promise<ListingSnapshot<TrustSummary>> {
+  return fetchListing<TrustSummary>(API_URL + "/trust", 3600, "object", signal);
+}
+
 export async function getStats(revalidateSeconds = 300, signal?: AbortSignal): Promise<ListingSnapshot<StatsResponse>> {
   return fetchListing<StatsResponse>(`${API_URL}/stats`, revalidateSeconds, "object", signal);
 }
@@ -730,13 +747,16 @@ export async function createCheckout(
 }
 
 export async function getAccount(accessToken: string, signal?: AbortSignal): Promise<AccountMe> {
+  const readRevision = eligibilitySnapshot(accessToken)?.revision;
   const res = await fetch(`${API_URL}/account/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
     signal,
   });
   if (!res.ok) throw new Error(`Failed to load account: ${res.status}`);
-  return res.json();
+  const account: AccountMe = await res.json();
+  publishEligibility(accessToken, account, readRevision);
+  return account;
 }
 
 export class DigestPreviewRateLimitError extends Error {}
@@ -764,7 +784,9 @@ export async function updateAccount(
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw new Error(`Failed to update account: ${res.status}`);
-  return res.json();
+  const account: AccountMe = await res.json();
+  publishEligibility(accessToken, account);
+  return account;
 }
 
 export async function cancelSubscription(accessToken: string): Promise<void> {
@@ -815,9 +837,12 @@ export async function submitBugReport(
 export async function pingOpportunityAction(slug: string, action: "apply" | "gate"): Promise<void> {
   const source = funnelSource();
   if (!source) return;
+  const origin = action === "apply" ? takeCollectionOrigin(slug) : undefined;
+  const query = new URLSearchParams({ source });
+  if (origin) query.set("origin", origin);
   try {
     await fetch(
-      `${API_URL}/opportunities/${encodeURIComponent(slug)}/actions/${action}?source=${source}`,
+      `${API_URL}/opportunities/${encodeURIComponent(slug)}/actions/${action}?${query.toString()}`,
       { method: "POST", keepalive: true, credentials: "omit", referrerPolicy: "no-referrer" },
     );
   } catch {

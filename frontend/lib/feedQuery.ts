@@ -66,6 +66,7 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
   const topParam = get("top");
   const location = sp.getAll("location");
   const company = sp.getAll("company");
+  const collection = get("collection_filter");
 
   const page = Math.max(1, Number(get("page") ?? "1") || 1);
   const cols = Math.min(4, Math.max(1, Number(get("cols") ?? String(DEFAULT_COLS)) || DEFAULT_COLS));
@@ -82,7 +83,10 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
 
   const filters: FeedParams = {
     ...parseRoleSignalParams(sp), ...parseEligibilityParams(sp),
-    category: category as "internship" | "job" | undefined,
+    category: category as FeedParams["category"],
+    collection_filter: collection === "summer_2027" || collection === "paid_remote" || collection === "machine_learning" || collection === "open_hackathon" ? collection : undefined,
+    status: get("status") === "open" ? "open" : undefined,
+    prefer_country: get("prefer_country") === "IN" ? "IN" : undefined,
     kind: kindParam as "roles" | "competitions" | undefined,
     source: get("source") as "direct" | "unstop" | "remoteok" | "devpost" | undefined,
     experience: get("experience") as "early" | "new_grad" | undefined,
@@ -99,10 +103,10 @@ export function parseFeedRequest(sp: URLSearchParams): FeedRequest {
   const forYouTerms = splitList(sp.get("terms"));
   const forYouSkills = splitList(sp.get("skills"));
   const isForYou = (view === "foryou" || Boolean(forYouSkills?.length)) && !q &&
-    ![...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS].some((key) => sp.has(key));
+    !collection && ![...ROLE_FILTER_KEYS, ...ELIGIBILITY_FILTER_KEYS].some((key) => sp.has(key));
 
   const hasActiveFilters = Boolean(
-    category ||
+    category || collection || filters.status || filters.prefer_country ||
       kindParam ||
       get("source") ||
       get("experience") ||
@@ -162,6 +166,7 @@ export function loadFeedData(
   request: FeedRequest,
   revalidateSeconds?: number,
   signal?: AbortSignal,
+  accessToken?: string,
 ): Promise<FeedResultData> {
   if (request.q) {
     return searchOpportunities(
@@ -183,7 +188,7 @@ export function loadFeedData(
       scope: request.filters.scope,
       page: request.page,
       limit: request.limit,
-    }, signal);
+    }, signal, accessToken);
   }
 
   return getFeed(

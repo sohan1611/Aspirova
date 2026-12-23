@@ -1,0 +1,347 @@
+{
+  "profile": {
+    "college": "KIIT",
+    "graduation_year": 2028,
+    "stage": "undergraduate",
+    "degree": "bachelor",
+    "country": "IN"
+  },
+  "cases": [
+    {
+      "name": "batch-2028",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "grad_years": {
+          "value": [
+            2028
+          ],
+          "evidence": "2028 batch",
+          "source": "title"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "undergraduate",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "stages": {
+          "value": [
+            "undergraduate"
+          ],
+          "evidence": "Open to undergraduates",
+          "source": "description"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "unstated",
+      "state": "unknown",
+      "facts": null,
+      "details": {}
+    },
+    {
+      "name": "batch-2026",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "grad_years": {
+          "value": [
+            2026
+          ],
+          "evidence": "2026 batch",
+          "source": "title"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "other-campus",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "campuses": {
+          "value": [
+            "IIT Delhi"
+          ],
+          "evidence": "Only open to students at IIT Delhi",
+          "source": "description",
+          "keys": [
+            "iit delhi"
+          ]
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "degree-in-progress",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "bachelor"
+          ],
+          "evidence": "Bachelor's degree required",
+          "source": "description"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "campus-alias",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "campuses": {
+          "value": [
+            "IIT Delhi"
+          ],
+          "evidence": "Only open to students at IIT Delhi",
+          "source": "description",
+          "keys": [
+            "iit delhi"
+          ]
+        }
+      },
+      "details": {
+        "college": "Indian Institute of Technology Delhi"
+      }
+    },
+    {
+      "name": "country-is-not-authorization",
+      "state": "unknown",
+      "facts": {
+        "v": 1,
+        "work_authorization": {
+          "value": [
+            "IN"
+          ],
+          "evidence": "Work authorization in India is required",
+          "source": "description"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "country-is-the-remote-region",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "remote_regions": {
+          "value": [
+            "APAC"
+          ],
+          "evidence": "Remote in APAC",
+          "source": "description"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "remote-region-conflict",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "remote_regions": {
+          "value": [
+            "EUROPE"
+          ],
+          "evidence": "Remote within Europe",
+          "source": "description"
+        }
+      },
+      "details": {}
+    },
+    {
+      "name": "authorization-country-missing",
+      "state": "unknown",
+      "facts": {
+        "v": 1,
+        "work_authorization": {
+          "value": [],
+          "evidence": "Work authorization required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "work_authorization": [
+          "IN"
+        ]
+      }
+    },
+    {
+      "name": "authorized-abroad",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "work_authorization": {
+          "value": [
+            "US"
+          ],
+          "evidence": "US work authorization required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "work_authorization": [
+          "US",
+          "IN"
+        ]
+      }
+    },
+    {
+      "name": "conflict-overrides-match",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "grad_years": {
+          "value": [
+            2028
+          ],
+          "evidence": "2028 batch",
+          "source": "description"
+        },
+        "work_authorization": {
+          "value": [
+            "US"
+          ],
+          "evidence": "US work authorization required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "work_authorization": [
+          "IN"
+        ]
+      }
+    },
+    {
+      "name": "master-covers-bachelor",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "bachelor"
+          ],
+          "evidence": "Bachelor's degree required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "master"
+      }
+    },
+    {
+      "name": "doctorate-covers-master",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "master"
+          ],
+          "evidence": "Master's degree required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "doctorate"
+      }
+    },
+    {
+      "name": "doctorate-covers-bachelor",
+      "state": "match",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "bachelor"
+          ],
+          "evidence": "Bachelor's degree required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "doctorate"
+      }
+    },
+    {
+      "name": "bachelor-does-not-cover-master",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "master"
+          ],
+          "evidence": "Master's degree required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "bachelor"
+      }
+    },
+    {
+      "name": "bachelor-does-not-cover-diploma",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "diploma"
+          ],
+          "evidence": "Diploma required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "bachelor"
+      }
+    },
+    {
+      "name": "diploma-does-not-cover-bachelor",
+      "state": "conflict",
+      "facts": {
+        "v": 1,
+        "degree_levels": {
+          "value": [
+            "bachelor"
+          ],
+          "evidence": "Bachelor's degree required",
+          "source": "description"
+        }
+      },
+      "details": {
+        "degree": "diploma"
+      }
+    }
+  ],
+  "preferred_location_cases": [
+    {
+      "term": "bEnGaLuRu",
+      "location": "Bengaluru, India",
+      "match": true
+    },
+    {
+      "term": "City%_/",
+      "location": "City%_/, India",
+      "match": true
+    },
+    {
+      "term": "City%_/",
+      "location": "CityABC/, India",
+      "match": false
+    },
+    {
+      "term": "Bengaluru",
+      "location": null,
+      "match": false
+    }
+  ]
+}

@@ -23,7 +23,7 @@ from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import OpportunityListItem, TrendingResponse
 from core import models
 from core.config import get_settings
-from core.funnel import Source, increment
+from core.funnel import CollectionSlug, Source, increment
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
 
@@ -95,6 +95,8 @@ def record_opportunity_action(
     action: str = Path(pattern="^(apply|gate)$"),
     db: Session = Depends(get_db),
     source: Source | None = None,
+    origin: CollectionSlug | None = None,
+    request: Request = None,
 ) -> dict[str, bool]:
     try:
         opportunity_id = db.scalar(
@@ -120,8 +122,14 @@ def record_opportunity_action(
         )
         db.execute(statement)
         db.commit()
-        if source is not None:
-            increment(db, "source_click" if action == "apply" else "gate", source)
+        track = request is None or (
+            request.headers.get("DNT") != "1" and request.headers.get("Sec-GPC") != "1"
+        )
+        if track and (source is not None or (action == "apply" and origin is not None)):
+            if source is not None:
+                increment(db, "source_click" if action == "apply" else "gate", source)
+            if action == "apply" and origin is not None:
+                increment(db, "collection_source_click", origin)
             db.commit()
     except HTTPException:
         raise

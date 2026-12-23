@@ -60,7 +60,7 @@ export default function PrivacyPage() {
           email address and display name, whether you sign in with email or a
           social sign-in method. If you sign in with Google or GitHub and the provider
           shares your name, we use it as your starting display name, and you can
-          change it in your account. You can also choose to add your college and graduation year in{" "}
+          change it in your account. You can also choose to add your college, graduation year, study level, degree, work authorization and preferred locations in{" "}
           <Link
             className="font-medium text-foreground underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
             href="/account"
@@ -225,7 +225,7 @@ export default function PrivacyPage() {
           Your choices and rights
         </h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
-          You can edit your profile in{" "}
+          You can clear your eligibility details in Profile settings. You can edit your profile in{" "}
           <Link
             className="font-medium text-foreground underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
             href="/account"

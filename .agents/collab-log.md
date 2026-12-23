@@ -1232,6 +1232,12 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex: all four parts built; reported 470 site tests and an estimate for the calendar size.
 - Review: corrected directly. Calendar rows had lost the evidence line, date chip and watch button and printed "?" for a separator; browse pages went noindex on an API failure; a reloaded reset page lost its verification; desk headings skipped a level. Verified with full suites and a browser run against a local sign-in stand-in.
 
+## 2026-12-23 07:05 — Launch order F, N01 N03 N05 (Claude → Codex)
+- Task: optional eligibility profile with comparisons, Trust Center, five curated collections.
+- Codex: two rounds. The first built all three; the second applied the review.
+- Review: corrections sent. A master's student conflicted with "bachelor's required"; an unused field was collected; Workday's HTTP 429 refusals were ignored; one refused board marked a whole source; collection links created extra listing URLs; the "Open" count could differ from its list. Direct edits: hourly trust page instead of every minute, a 36 hour hackathon sighting window, one test fixture, and a deploy step that waits for the matching API release.
+- Verified: 7,538 backend and 504 site tests, plus a browser run with a KIIT 2028 profile.
+
 ## 2026-12-23 11:20 — Review and fixes for launch order D (Claude → Codex)
 - Task: independent read-only review of the Cloudflare sender, then fix nine of its ten findings here.
 - Codex: a mistyped group no longer stops the API; a late event never settles the wrong email; a Cloudflare-only block no longer stops Resend mail; missing credentials use no budget; short throttles pause minutes, not a day.

@@ -1,13 +1,15 @@
 """Receive small, allowlisted anonymous counters."""
 
+from typing import get_args
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
 from api.trending import enforce_view_rate_limit
-from core.funnel import Event, Source, increment
+from core.funnel import CollectionSlug, Event, Source, increment
 
 router = APIRouter()
 MAX_BODY_BYTES = 128
@@ -17,7 +19,16 @@ class FunnelEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     event: Event
-    source: Source
+    source: Source | CollectionSlug
+
+    @model_validator(mode="after")
+    def check_pair(self):
+        collection_source = self.source in get_args(CollectionSlug)
+        if self.event == "collection_source_click" or collection_source != (
+            self.event == "collection_visit"
+        ):
+            raise ValueError("Invalid event and source")
+        return self
 
 
 async def read_event(request: Request) -> FunnelEvent:

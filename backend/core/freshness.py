@@ -77,6 +77,25 @@ SOURCE_CADENCE = {
 }
 
 
+SLO_EXCLUSIONS = {
+    **dict.fromkeys(ROLLING_FEED_SOURCES, "rolling_window"),
+    "workday": "bounded_workday",
+}
+
+
+def verification_age_hours():
+    """Hours since positive evidence, preserving rows with no evidence."""
+    verified_at = verified_expression()
+    return case(
+        (verified_at.is_(None), None),
+        else_=func.greatest(0, func.extract("epoch", func.now() - verified_at) / 3600.0),
+    )
+
+
+def within_verification_target(hours):
+    return hours <= cadence_value("target_hours")
+
+
 def cadence(source: str | None) -> Cadence:
     return SOURCE_CADENCE.get(source or "", DEFAULT_CADENCE)
 

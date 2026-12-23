@@ -7,6 +7,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import ApplyLink from "@/components/ApplyLink";
 import DestinationLabel from "@/components/DestinationLabel";
+import ListingEligibilityComparison from "@/components/EligibilityComparison";
 import AddToCalendar from "@/components/AddToCalendar";
 import BookmarkButton from "@/components/BookmarkButton";
 import CompanyFavicon from "@/components/CompanyFavicon";
@@ -371,7 +372,11 @@ export default async function OpportunityPage({ params }: PageProps) {
                   {opportunity.company?.slug && <div className="min-w-0 max-w-full [&>div]:mt-0 sm:ml-auto"><FollowCompanyButton slug={opportunity.company.slug} companyName={opportunity.company.name} /></div>}
                 </div>
                 <DestinationLabel facts={opportunity.destination_facts} destination={opportunity.destination} />
-                {confirmation && <p className="text-xs leading-5 text-muted-foreground">{confirmation}</p>}
+                <div className="flex flex-wrap items-center gap-x-2">
+                  {confirmation && <p className="text-xs leading-5 text-muted-foreground">{confirmation}</p>}
+                  <Link href="/trust" className="text-xs underline underline-offset-4">How we check listings</Link>
+                </div>
+                <ListingEligibilityComparison facts={opportunity.eligibility} />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={expiryCaption}>{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</DeadlineSwitch></p>
                   <ReportIssueDialog opportunitySlug={opportunity.slug} />

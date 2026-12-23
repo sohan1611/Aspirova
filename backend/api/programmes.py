@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import Text, and_, any_, bindparam, cast, false, func, literal, select
+from sqlalchemy import Text, and_, any_, bindparam, case, cast, false, func, literal, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
@@ -132,6 +132,15 @@ def _tags_for_divisions(selected_divisions: list[str]) -> list[str]:
     return selected_tags
 
 
+def effective_programme_status(edition):
+    """Apply dated transitions only to editions already marked open."""
+    return case(
+        (and_(edition.status == "open", edition.closes_at <= func.now()), "closed"),
+        (and_(edition.status == "open", edition.opens_at > func.now()), "announced"),
+        else_=edition.status,
+    )
+
+
 @router.get("/programmes", response_model=ProgrammeListResponse)
 def list_programmes(
     category: list[str] | None = Query(None),
@@ -147,6 +156,7 @@ def list_programmes(
     db: Session = Depends(get_db),
 ) -> ProgrammeListResponse:
     current_edition = aliased(models.ProgrammeEdition)
+    effective_status = effective_programme_status(current_edition)
     edition_for_max_year = aliased(models.ProgrammeEdition)
     current_edition_year = (
         select(func.max(edition_for_max_year.year))
@@ -168,7 +178,7 @@ def list_programmes(
         filters.append(func.lower(models.Programme.country) == country.lower())
     selected_statuses = _selected_statuses(status)
     if selected_statuses:
-        filters.append(current_edition.status.in_(selected_statuses))
+        filters.append(effective_status.in_(selected_statuses))
     selected_fields = _selected_fields(field)
     if selected_fields:
         field_values = cast(
@@ -221,7 +231,7 @@ def list_programmes(
         ordering.insert(0, match_count.desc())
 
     query = (
-        select(models.Programme, current_edition, total_count, match_count)
+        select(models.Programme, current_edition, total_count, match_count, effective_status)
         .options(joinedload(models.Programme.company))
         .outerjoin(
             current_edition,
@@ -255,14 +265,14 @@ def list_programmes(
     else:
         rows = db.execute(query.offset((page - 1) * limit).limit(limit)).all()
         total = rows[0].total_count if rows else 0
-    items = [
-        ProgrammeListItem.from_model(
-            programme,
-            current_edition=edition,
-            match_count=match_count,
+    items = []
+    for programme, edition, _total, match_count, status in rows:
+        item = ProgrammeListItem.from_model(
+            programme, current_edition=edition, match_count=match_count
         )
-        for programme, edition, _total, match_count in rows
-    ]
+        if item.current_edition is not None:
+            item.current_edition.status = status
+        items.append(item)
     return ProgrammeListResponse(items=items, total=total, page=page, limit=limit)
 
 
