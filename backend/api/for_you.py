@@ -18,7 +18,7 @@ from core.opportunity_filters import (
     exclude_stale_opportunities,
     location_scope_filters,
 )
-from api.opportunity_loading import opportunity_list_load_options
+from api.opportunity_loading import load_opportunity_page
 from api.schemas import FeedResponse, OpportunityListItem
 from core import models
 from core.interest_ranking import rank_profile_query
@@ -212,15 +212,12 @@ def get_for_you(
     # CSV cleanup leaves no usable terms.
     keywords = _selected_terms(terms) if terms is not None else _selected_keywords(fields)
     total_count = func.count().over().label("total_count")
-    query = (
-        select(models.Opportunity, total_count)
-        .options(*opportunity_list_load_options())
-        .where(*base_filters)
-    )
+    query = select(models.Opportunity.id, total_count).where(*base_filters)
 
     query = rank_profile_query(query, keywords, user_skills)
 
-    rows = db.execute(query.offset((page - 1) * limit).limit(limit)).unique().all()
-    items = [OpportunityListItem.from_model(row.Opportunity) for row in rows]
+    rows = db.execute(query.offset((page - 1) * limit).limit(limit)).all()
+    opportunities = load_opportunity_page(db, [row.id for row in rows])
+    items = [OpportunityListItem.from_model(opportunity) for opportunity in opportunities]
     total = rows[0].total_count if rows else 0
     return FeedResponse(items=items, total=total, page=page, limit=limit)

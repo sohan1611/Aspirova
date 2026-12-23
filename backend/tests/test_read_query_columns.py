@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 from api.company import router as company_router
 from api.feed import get_feed, router
 from api.middleware import _declared_query_param_names
+from api.opportunity_loading import load_opportunity_page
 from api.trending import router as trending_router
 from core import models
 from core.cache import build_cache_key
@@ -27,6 +28,8 @@ class _CaptureSession:
     def execute(self, statement):
         self.statement = statement
         return _CaptureResult()
+
+    scalars = execute
 
 
 def _compiled_sql(statement) -> str:
@@ -102,11 +105,21 @@ def test_feed_list_query_does_not_select_heavy_opportunity_columns(
     assert "description_raw" not in compiled
     assert "search_tsv" not in compiled
     assert "opportunities.embedding" not in compiled
-    assert "opportunities.slug" in compiled
-    assert "opportunities.title" in compiled
-    assert "opportunities.location" in compiled
-    assert "opportunities.destination_facts" in compiled
+    # This query sorts every match, so it carries ids only; the page loader reads the cards.
+    assert "opportunities.slug" not in compiled
     assert ("source_rank" in compiled) is (sort == "student")
+
+
+def test_page_loader_selects_card_columns_without_heavy_ones() -> None:
+    db = _CaptureSession()
+
+    assert load_opportunity_page(db, [1, 2]) == []
+
+    compiled = _compiled_sql(db.statement)
+    for heavy in ("description_raw", "search_tsv", "opportunities.embedding"):
+        assert heavy not in compiled
+    for column in ("slug", "title", "location", "destination_facts"):
+        assert f"opportunities.{column}" in compiled
 
 
 def test_full_opportunity_entity_select_defers_search_tsv_only() -> None:

@@ -1,6 +1,9 @@
 """Shared ORM load profiles for opportunity read endpoints."""
 
-from sqlalchemy.orm import Load, joinedload, load_only
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Load, Session, joinedload, load_only
 
 from core import models
 
@@ -36,3 +39,16 @@ def opportunity_list_load_options() -> tuple[Load, ...]:
         joinedload(models.Opportunity.company),
         load_only(*OPPORTUNITY_LIST_COLUMNS),
     )
+
+
+def load_opportunity_page(db: Session, ids: Sequence[int]) -> list[models.Opportunity]:
+    """Load opportunities in the supplied order, skipping missing ids."""
+    if not ids:
+        return []
+    opportunities = db.scalars(
+        select(models.Opportunity)
+        .options(*opportunity_list_load_options())
+        .where(models.Opportunity.id.in_(ids))
+    ).all()
+    by_id = {opportunity.id: opportunity for opportunity in opportunities}
+    return [by_id[id_] for id_ in ids if id_ in by_id]

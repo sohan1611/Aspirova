@@ -12,7 +12,7 @@ from core.opportunity_filters import (
     exclude_listing_conflicts,
     exclude_stale_opportunities,
 )
-from api.opportunity_loading import opportunity_list_load_options
+from api.opportunity_loading import load_opportunity_page
 from api.landing import famous_company_filter, landing_rows
 from api.schemas import (
     CompanyListItem,
@@ -244,8 +244,7 @@ def get_company_page(
 
     total_count = func.count().over().label("total_count")
     query = (
-        select(models.Opportunity, total_count)
-        .options(*opportunity_list_load_options())
+        select(models.Opportunity.id, total_count)
         .where(
             models.Opportunity.company_id == company.id,
             models.Opportunity.status == "active",
@@ -257,8 +256,9 @@ def get_company_page(
         .order_by(models.Opportunity.first_seen_at.desc(), models.Opportunity.id.desc())
     )
 
-    rows = db.execute(query.offset((page - 1) * limit).limit(limit)).unique().all()
-    items = [OpportunityListItem.from_model(row.Opportunity) for row in rows]
+    rows = db.execute(query.offset((page - 1) * limit).limit(limit)).all()
+    opportunities = load_opportunity_page(db, [row.id for row in rows])
+    items = [OpportunityListItem.from_model(opportunity) for opportunity in opportunities]
     total = rows[0].total_count if rows else 0
 
     return CompanyPage(

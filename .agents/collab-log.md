@@ -1213,3 +1213,9 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Task: two concurrent indexes so job lists and similar jobs stop unpacking long stored text, with plan tests.
 - Codex: migration `d4e7c2a9b6f1`, model declarations, three tests, a decision row.
 - Review: verified pass. Real migration run on a 1 CPU / 1 GB copy, including recovery from an invalid index (6.6 s); lists timed before and after; full backend suite, ruff and black clean. Only the measured numbers in the decision row were changed.
+
+## 2026-12-23 18:40 — Work order: rank ids first (Claude → Codex)
+- Task: `/feed`, `/company/{slug}` and `/for-you` sort narrow rows, then load full rows for the page only. Cause taken from the live query plan.
+- Codex: shared page loader, three endpoints, a test that compares every sort with the old single query.
+- Review: read in full, no logic changes. I gave the wrong base commit, so I moved the change to master and redid `for_you.py` there. One older test now checks both queries.
+- Verified: full backend suite; timed before and after on a copy with live row sizes and server limits.
