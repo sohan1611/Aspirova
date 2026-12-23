@@ -63,7 +63,7 @@ function emptyDesk() {
 }
 
 test("server-rendered hero explains sources and verification without requiring signup", () => {
-  const html = renderToStaticMarkup(React.createElement(Hero, { closing: [], calendar: [], asOf: now }));
+  const html = renderToStaticMarkup(React.createElement(Hero));
   assert.match(html, /Every opportunity\. One place\./);
   assert.match(html, /company career pages and public listing sites/);
   assert.match(html, /Apply always takes you to the original listing/);
@@ -78,15 +78,16 @@ test("server-rendered hero explains sources and verification without requiring s
   }
   assert.match(html, /href="#feed-search"/); // Existing home smoke CTA.
   assert.doesNotMatch(html, /aria-live|role="status"|Create a free account/);
-  assert.ok(html.indexOf("hero-search") < html.indexOf("home-closing-title"));
+  assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
+  assert.doesNotMatch(html, /home-closing-title|home-calendar-title/);
 });
 
-test("the home loading boundary shows pending previews rather than failed reads", () => {
+test("the home loading boundary announces loading without repeating the page heading", () => {
   const Loading = load("app/(feed)/loading.tsx").default;
   const html = renderToStaticMarkup(React.createElement(Loading));
   assert.match(html, /aria-busy="true"/);
-  assert.match(html, /Loading closing deadlines/);
-  assert.match(html, /Loading calendar preview/);
+  assert.match(html, /Loading opportunities/);
+  assert.doesNotMatch(html, /<h1\b/);
   assert.doesNotMatch(html, /temporarily unavailable|No upcoming explicit deadlines|No dated windows/);
 });
 
@@ -116,12 +117,13 @@ for (const env of [
     const pageLoad = testModuleLoader({
       ...overrides,
       ...Object.fromEntries([
-        "HomeDesk", "StatsBar", "RecentlyViewed", "FeedResults", "MostViewed", "TopCompanies", "FeedGrid",
+        "HomeDesk", "StatsBar", "RecentlyViewed", "MostViewed", "TopCompanies", "FeedGrid",
       ].map(name => ["@/components/" + name, hidden])),
-      "@/components/SignedOutHero": component(props => {
+      "@/components/HomePreviews": component(props => {
         previewProps = props;
-        return React.createElement(Hero, props);
+        return React.createElement(Preview, props);
       }),
+      "@/components/FeedResults": component(() => React.createElement("div", { id: "real-feed" }, "First opportunity")),
       "@/components/FeedNavigation": { FeedNavigationProvider: ({ children }) => children },
     }, {
       process: { env: { ...env, NEXT_PUBLIC_API_URL: "http://127.0.0.1:9999" } },
@@ -144,6 +146,9 @@ for (const env of [
     assert.equal(previewProps.calendar.length, 1);
     assert.match(html, /Role successful-closing-preview/);
     assert.match(html, /Successful calendar preview/);
+    assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
+    assert.ok(html.includes('id="real-feed"'));
+    assert.ok(html.indexOf("real-feed") < html.indexOf("home-closing-title"));
     assert.doesNotMatch(html, /temporarily unavailable|Loading closing deadlines|Loading calendar preview/);
     assert.equal(reads.length, 5);
     assert.ok(reads.every(read => read.signal instanceof AbortSignal && !read.signal.aborted));
@@ -170,9 +175,9 @@ for (const phase of [PHASE_PRODUCTION_BUILD, "phase-production-server"]) {
       ...Object.fromEntries([
         "HomeDesk", "StatsBar", "RecentlyViewed", "FeedResults", "MostViewed", "TopCompanies", "FeedGrid",
       ].map(name => ["@/components/" + name, hidden])),
-      "@/components/SignedOutHero": component(props => {
+      "@/components/HomePreviews": component(props => {
         previewProps = props;
-        return React.createElement(Hero, props);
+        return React.createElement(Preview, props);
       }),
       "@/components/FeedNavigation": { FeedNavigationProvider: ({ children }) => children },
       "next/cache": { unstable_cache(callback, keys) {

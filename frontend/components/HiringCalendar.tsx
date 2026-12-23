@@ -15,8 +15,8 @@ import { ProgrammeWatchSummary } from "@/components/calendar/ProgrammeWatches";
 import { calendarParams, calendarRefreshOverdue, collapseRecurrences, fetchCalendar, filterCalendarItems, monthRange, parseCalendarParams, registrationEvents, todayIST } from "@/lib/hiringCalendar";
 import type { CalendarItem, CalendarQuery, CalendarResponse } from "@/lib/hiringCalendar";
 
-export default function HiringCalendar({ initialQuery, initialData, initialNow }: {
-  initialQuery: CalendarQuery; initialData: CalendarResponse | null; initialNow: number;
+export default function HiringCalendar({ initialQuery, initialData, initialNow, overview = false }: {
+  initialQuery: CalendarQuery; initialData: CalendarResponse | null; initialNow: number; overview?: boolean;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState<ListState<CalendarResponse> | null>(() => initialData ? loadedList(initialData, initialData.items.length + initialData.rolling.length, initialData.loadedAt ?? initialNow) : failedList<CalendarResponse>(null));
@@ -28,6 +28,9 @@ export default function HiringCalendar({ initialQuery, initialData, initialNow }
   const [search, setSearch] = useState(initialQuery.q);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [fullOverview, setFullOverview] = useState<CalendarResponse | null>(null);
+  const [detailError, setDetailError] = useState(false);
+  const [detailRetry, setDetailRetry] = useState(0);
   const queryRef = useRef(query);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTrigger = useRef<HTMLElement | null>(null);
@@ -123,7 +126,21 @@ export default function HiringCalendar({ initialQuery, initialData, initialNow }
   const count = collapsed.dated.length + collapsed.recurring.length + undated.length;
   const range = data ? { from: data.from, to: data.to } : query;
   const previousPeriod = range.from !== query.from || range.to !== query.to;
-  const selectedItem = all.find((item) => item.id === query.item) ?? null;
+  const selectedSummary = all.find((item) => item.id === query.item) ?? null;
+  const needsDetails = overview && data === initialData && !previousPeriod && !!selectedSummary;
+  const selectedItem = needsDetails
+    ? fullOverview?.items.find(item => item.id === query.item) ??
+      fullOverview?.rolling.find(item => item.id === query.item) ?? null
+    : previousPeriod ? null : selectedSummary;
+
+  useEffect(() => {
+    if (!needsDetails || fullOverview) return;
+    const controller = new AbortController();
+    void fetchCalendar(initialQuery, { signal: controller.signal, cache: "default" }, 21600)
+      .then(result => { if (!controller.signal.aborted) setFullOverview(result); })
+      .catch(() => { if (!controller.signal.aborted) setDetailError(true); });
+    return () => controller.abort();
+  }, [detailRetry, fullOverview, initialQuery, needsDetails]);
 
   return (
     <div className="mt-4 min-w-0 space-y-5">
@@ -187,18 +204,22 @@ export default function HiringCalendar({ initialQuery, initialData, initialNow }
           </section>
         )}
       </div>
-      <DetailsDrawer
+      {query.item && <DetailsDrawer
         key={query.item}
         item={selectedItem}
         query={query}
         recurringRule={collapsed.recurring.find(({ item }) => item.programme.slug === selectedItem?.programme.slug)?.rule}
-        loading={loading}
+        loading={loading || previousPeriod && !error || (needsDetails && !fullOverview && !detailError)}
+        onRetry={needsDetails && detailError && !fullOverview ? () => {
+          setDetailError(false);
+          setDetailRetry(value => value + 1);
+        } : undefined}
         onClose={() => change({ ...query, item: "" })}
         onRestoreFocus={() => {
           if (lastTrigger.current?.isConnected) lastTrigger.current.focus();
           else fallbackFocus.current?.focus();
         }}
-      />
+      />}
     </div>
   );
 }

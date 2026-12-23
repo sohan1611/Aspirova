@@ -1,15 +1,20 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-let browserAuthClient: SupabaseClient | undefined;
-const listeners = new Set<(client: SupabaseClient) => void>();
+type CallbackAccount = Promise<string | null>;
+type ReadyListener = (client: SupabaseClient, callbackAccount?: CallbackAccount) => void;
 
-export function registerBrowserAuthClient(client: SupabaseClient) {
+let browserAuthClient: SupabaseClient | undefined;
+let initialCallbackAccount: CallbackAccount | undefined;
+const listeners = new Set<ReadyListener>();
+
+export function registerBrowserAuthClient(client: SupabaseClient, callbackAccount?: CallbackAccount) {
   browserAuthClient = client;
-  for (const listener of listeners) listener(client);
+  initialCallbackAccount = callbackAccount;
+  for (const listener of listeners) listener(client, callbackAccount);
   listeners.clear();
 }
 
-export function whenBrowserAuthClientReady(listener: (client: SupabaseClient) => void) {
-  if (browserAuthClient) listener(browserAuthClient);
+export function whenBrowserAuthClientReady(listener: ReadyListener) {
+  if (browserAuthClient) listener(browserAuthClient, initialCallbackAccount);
   else listeners.add(listener);
 }

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { countFunnel } from "@/lib/funnel";
 import { joinWaitlist } from "@/lib/api";
 
 export default function WaitlistForm({
@@ -23,10 +24,9 @@ export default function WaitlistForm({
     setLoading(true);
     try {
       await joinWaitlist(email);
+      countFunnel("waitlist");
       setJoined(true);
-      toast(`You're on the ${planLabel} waitlist`, {
-        description: "We'll email you when checkout opens.",
-      });
+      toast(`Thanks for joining the ${planLabel} waitlist`);
     } catch {
       toast.error("Something went wrong. Please try again.");
     } finally {

@@ -289,6 +289,17 @@ class OpportunityViewCount(Base):
     )
 
 
+class FunnelDaily(Base):
+    """Daily totals without individual event records."""
+
+    __tablename__ = "funnel_daily"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    event: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class OpportunityActionCount(Base):
     """Anonymous daily action totals kept off the opportunities row."""
 

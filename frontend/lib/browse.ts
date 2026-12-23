@@ -20,6 +20,12 @@ export const BROWSE_PLACES = [
 ];
 export const BROWSE_ROLES = ROLE_OPTIONS;
 export const BROWSE_LIMIT = 20;
+export const BROWSE_INDEX_MINIMUM = 5;
+
+// A failed read says nothing about the page, so only a known low count removes it.
+export function isIndexableBrowsePage(total: number | undefined): boolean {
+  return total === undefined || total >= BROWSE_INDEX_MINIMUM;
+}
 // Browse pages use the six-hour cache window, so they need no crawl revalidation push.
 export const BROWSE_REVALIDATE = 21600;
 
@@ -131,6 +137,6 @@ export async function browseMetadata(config: BrowseConfig): Promise<Metadata> {
     title: config.title,
     description: config.description,
     alternates: { canonical: config.path },
-    ...(data && data.total < 5 ? { robots: { index: false } } : {}),
+    ...(!isIndexableBrowsePage(data?.total) ? { robots: { index: false } } : {}),
   };
 }

@@ -9,7 +9,7 @@ export const FEATURE_LABELS: Array<[string, (value: unknown) => string | null]> 
           ? "Follow unlimited companies"
           : null,
   ],
-  ["daily_digest", (value) => (value === true ? "Daily digest email" : null)],
+  ["daily_digest", (value) => (value === true ? "Opportunity digest email" : null)],
   [
     "instant_alerts",
     (value) =>

@@ -4,6 +4,7 @@ import { getOpportunity } from "@/lib/api";
 import { formatCompensation } from "@/lib/compensation";
 import { formatPrizePool } from "@/lib/competition";
 import { formatDate } from "@/lib/date";
+import { listingMayHaveClosed } from "@/lib/freshness";
 import { isDeadlinePast } from "@/lib/deadline";
 import type { OpportunityDetail } from "@/lib/types";
 
@@ -39,9 +40,9 @@ export default async function Image({ params }: { params: Promise<{ slug: string
   // The bundled OG font does not guarantee a rupee glyph.
   const pay = (isRole ? formatCompensation(opportunity.meta) : formatPrizePool(opportunity.meta))
     ?.replaceAll("₹", "INR ");
-  const open = !opportunity.is_stale && opportunity.freshness !== "stale" &&
-    !opportunity.is_hidden && !opportunity.closed_at &&
-    (!opportunity.deadline || !isDeadlinePast(opportunity.deadline));
+  const open = opportunity.status === "active" && !opportunity.is_stale &&
+    !listingMayHaveClosed(opportunity) && !opportunity.safety && !opportunity.quality_notice &&
+    !opportunity.is_hidden && !opportunity.closed_at;
   const title = opportunity.title.length > 150
     ? `${opportunity.title.slice(0, 147).trimEnd()}...`
     : opportunity.title;
@@ -114,7 +115,7 @@ export default async function Image({ params }: { params: Promise<{ slug: string
               {pay}
             </div>
           )}
-          {open && opportunity.deadline && (
+          {open && opportunity.deadline && opportunity.deadline_confidence === "explicit" && !isDeadlinePast(opportunity.deadline) && (
             <div style={{ display: "flex", color: "#64748b" }}>
               Apply by {formatDate(opportunity.deadline)}
             </div>

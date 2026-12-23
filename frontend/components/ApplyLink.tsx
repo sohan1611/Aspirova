@@ -123,7 +123,8 @@ export default function ApplyLink({ slug, href, children, size, variant, classNa
         variant={variant}
         className={className}
         asButton
-        description="It's free and takes a few seconds. We'll bring you straight back to this job."
+        returnToApply
+        description="Sign in for free. You'll return here to continue."
         continueDescription="Continue to the original listing to apply."
         signInExtra={<DigestSample />}
         onGate={() => { void pingOpportunityAction(slug, "gate"); }}

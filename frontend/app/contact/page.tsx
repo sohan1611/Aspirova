@@ -4,6 +4,7 @@ import Link from "next/link";
 import { HAS_PLACEHOLDER, LEGAL } from "@/lib/legal";
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/contact" },
   title: "Contact | Aspirova",
   description: "How to contact Aspirova for support, billing, and privacy questions.",
 };

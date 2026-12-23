@@ -1,5 +1,6 @@
 "use client";
 
+import { countFunnel } from "@/lib/funnel";
 import {
   createContext,
   useCallback,
@@ -163,7 +164,10 @@ export function BookmarksProvider({ children }: { children: React.ReactNode }) {
               },
             });
           }
-        } else await addBookmark(slug, accessToken);
+        } else {
+          await addBookmark(slug, accessToken);
+          countFunnel("save");
+        }
       } catch {
         setBookmarkState((current) => {
           if (current.accessToken !== accessToken) return current;

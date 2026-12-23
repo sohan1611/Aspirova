@@ -1,5 +1,6 @@
 "use client";
 
+import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
 import { useEffect, useState } from "react";
 import { categoryCounts, getDigestSample, type DigestSample as Sample } from "@/lib/digest";
 
@@ -17,15 +18,16 @@ function sampleDate(value: string): string {
 export function DigestSampleContent({ sample }: { sample: Sample | null }) {
   if (!sample || sample.empty || !sample.items.length) return null;
   return (
-    <aside aria-label="Example from today's digest" className="mt-4 rounded-lg border border-border p-3 text-sm">
-      <p className="font-medium">Example from today&apos;s digest</p>
+    <aside aria-label="Digest example" className="mt-4 rounded-lg border border-border p-3 text-sm">
+      <p className="font-medium">Digest example</p>
+      <p className="mt-1 text-xs text-muted-foreground">{EMAIL_CAPACITY_NOTICE}</p>
       <p className="mt-1 text-xs text-muted-foreground"><time dateTime={sample.date}>{sampleDate(sample.date)}</time> · {categoryCounts(sample.counts_by_category)}</p>
       <ul className="mt-2 list-disc space-y-1 pl-5">
         {sample.items.slice(0, 6).map((item) => (
           <li key={item.slug}>{item.title}{item.company_name ? <span className="text-muted-foreground"> · {item.company_name}</span> : null}</li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-muted-foreground">Sign in above to get picks like these by email each day.</p>
+      <p className="mt-2 text-xs text-muted-foreground">Sign in to get picks like these by email.</p>
     </aside>
   );
 }

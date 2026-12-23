@@ -11,17 +11,20 @@ export const blocks: Record<DeskKey, { title: string; empty: string; href: strin
   warnings: { title: "Verification warnings", empty: "No closure or safety warnings on your tracked listings. Check saved targets before applying.", href: "/saved", action: "Review saved listings" },
 };
 
-export default function HomeDeskFrame({ data, loading, error, renderBlock }: {
+export default function HomeDeskFrame({ data, loading, error, renderBlock, signedIn = true }: {
   data?: Partial<HomeDesk> | null;
   loading: boolean;
+  signedIn?: boolean;
   error?: boolean;
   renderBlock?: (key: DeskKey, block: DeskBlock<unknown> | null) => ReactNode;
 }) {
+  const Heading = signedIn ? "h1" : "h2";
+  const BlockHeading = signedIn ? "h2" : "h3";
   return <>
     <div className="flex flex-wrap items-center justify-between gap-x-4">
       <div>
         <p className="eyebrow text-primary">Your almanac</p>
-        <h1 id="home-desk-title" className="mt-2 font-serif text-3xl font-bold">Your action desk</h1>
+        <Heading id="home-desk-title" className="mt-2 font-serif text-3xl font-bold">Your action desk</Heading>
       </div>
       <Link href="#feed-search" className={linkClass}>Browse the full feed ↓</Link>
     </div>
@@ -32,7 +35,7 @@ export default function HomeDeskFrame({ data, loading, error, renderBlock }: {
         const block = data?.[blockKey];
         const valid = validDeskBlock(block);
         return <section key={blockKey} aria-labelledby={`desk-${blockKey}`} aria-busy={loading} className="flex h-80 min-w-0 flex-col rounded-lg border border-border bg-card p-4">
-          <h2 id={`desk-${blockKey}`} className="font-serif text-xl font-bold">{blocks[blockKey].title}{valid && !loading ? ` (${block.count})` : ""}</h2>
+          <BlockHeading id={`desk-${blockKey}`} className="font-serif text-xl font-bold">{blocks[blockKey].title}{valid && !loading ? ` (${block.count})` : ""}</BlockHeading>
           <div className="mt-2 min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
             {loading ? <div aria-hidden="true" className="animate-pulse space-y-4 pt-2"><div className="h-5 w-4/5 rounded bg-muted" /><div className="h-4 w-1/2 rounded bg-muted" /><div className="h-5 w-3/4 rounded bg-muted" /></div> : renderBlock?.(blockKey, valid ? block : null)}
           </div>

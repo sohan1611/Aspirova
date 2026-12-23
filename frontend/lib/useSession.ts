@@ -2,7 +2,9 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { countFirstSignIn } from "./funnel";
 import { clearAuthPending } from "./authPending";
+import { captureAuthCallback, clearApplyContinuationForAccount, didAuthCallbackSucceed, forgetRecovery, prepareApplyContinuation, readAuthCallback, recallRecovery, rememberRecovery } from "./applyReturn";
 import { clearLegacyPendingApply } from "./pendingApply";
 import { whenBrowserAuthClientReady } from "./supabase/browserAuthClient";
 
@@ -15,15 +17,21 @@ const AUTH_HASH_PARAMS = [
   "expires_at",
   "token_type",
   "type",
+  "error",
+  "error_code",
+  "error_description",
+  "sb",
 ];
 
 function getUrlWithoutAuthArtifacts(href: string): string | null {
   const url = new URL(href);
   let changed = false;
 
-  if (url.searchParams.has("code")) {
-    url.searchParams.delete("code");
-    changed = true;
+  for (const param of ["code", "error", "error_code", "error_description"]) {
+    if (url.searchParams.has(param)) {
+      url.searchParams.delete(param);
+      changed = true;
+    }
   }
 
   const hashParams = new URLSearchParams(url.hash.slice(1));
@@ -58,6 +66,8 @@ export type SessionState = {
    * needs this; `useSession` alone reports both as null.
    */
   resolved: boolean;
+  recovery?: { verified: boolean; target: string | null; userId?: string };
+  applyReturnFailed?: boolean;
 };
 
 const INITIAL_SESSION: SessionState = { session: null, resolved: false };
@@ -72,8 +82,9 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function publish(session: Session | null, resolved: boolean) {
-  state = { session, resolved };
+function publish(session: Session | null, resolved: boolean, callbackState: Partial<Pick<SessionState, "recovery" | "applyReturnFailed">> = {}) {
+  clearApplyContinuationForAccount(session?.user.id);
+  state = { ...state, session, resolved, ...callbackState };
   if (resolved && !session) clearAuthPending();
   for (const listener of listeners) listener();
 }
@@ -91,20 +102,49 @@ function needsAuthClient() {
   }
 }
 
-function loadAuthClient() {
+function loadAuthClient(onFailure = () => publish(null, true)) {
   if (loadingClient) return;
   loadingClient = true;
   void import("./supabase/client")
     .then(({ createClient }) => createClient())
     .catch(() => {
       loadingClient = false;
-      publish(null, true);
+      onFailure();
     });
 }
 
 function watchSession() {
   if (watching) return;
   watching = true;
+  const callback = captureAuthCallback();
+
+  function settle(session: Session | null, exchangedUserId?: string | null) {
+    const verified = !!(session && callback && (exchangedUserId === undefined
+      ? !callback.target && !callback.recovery &&
+        didAuthCallbackSucceed(callback, readAuthCallback(window.location.href))
+      : session.user.id === exchangedUserId));
+    if (callback?.recovery) {
+      scrubAuthArtifactsFromUrl();
+      // A new or failed link never inherits an earlier verification.
+      const saved = session && !callback.code && !callback.implicit && !callback.rejected
+        ? recallRecovery(session.user.id) : null;
+      const target = callback.target ?? saved?.target ?? null;
+      if (verified && session) rememberRecovery(session.user.id, target);
+      else if (!saved) forgetRecovery();
+      publish(session, true, { recovery: { verified: verified || !!saved, target, userId: session?.user.id } });
+    } else if (callback?.target) {
+      window.history.replaceState(window.history.state, "", callback.target);
+      if (verified && session) {
+        countFirstSignIn(session.user);
+        prepareApplyContinuation(callback.target, session.user.id);
+      }
+      publish(session, true, { applyReturnFailed: !verified });
+    } else {
+      scrubAuthArtifactsFromUrl();
+      if (verified && session) countFirstSignIn(session.user);
+      publish(session, true);
+    }
+  }
 
   // A signed-out tab still picks up a sign-in in another tab before it has
   // loaded Supabase's own cross-tab listener.
@@ -112,21 +152,20 @@ function watchSession() {
     if (event.key && authStorageKey.test(event.key) && event.newValue) loadAuthClient();
   }
   window.addEventListener("storage", onStorage);
-  whenBrowserAuthClientReady((supabase) => {
+  whenBrowserAuthClientReady((supabase, callbackAccount) => {
     loadingClient = true;
     window.removeEventListener("storage", onStorage);
-    supabase.auth.getSession().then(({ data }) => {
-      publish(data.session, true);
-      // Supabase needs the PKCE code until the initial exchange settles.
-      scrubAuthArtifactsFromUrl();
-    }).catch(() => publish(null, true));
+    void Promise.resolve(callbackAccount).then(async exchangedUserId => {
+      const { data } = await supabase.auth.getSession();
+      settle(data.session, exchangedUserId);
+    }).catch(() => settle(null));
     supabase.auth.onAuthStateChange((_event, session) => publish(session, state.resolved));
   });
 
-  if (needsAuthClient()) loadAuthClient();
+  if (needsAuthClient()) loadAuthClient(() => settle(null));
   else if (!loadingClient) {
     clearLegacyPendingApply();
-    publish(null, true);
+    settle(null);
   }
 }
 

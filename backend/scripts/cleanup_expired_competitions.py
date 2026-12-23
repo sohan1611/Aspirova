@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.db import make_engine
+from core.funnel import RETENTION_DAYS
 from core.listing_safety import without_manual_override, without_safety_flag
 from pipeline.revalidate import notify_changed
 
@@ -169,6 +170,9 @@ def main() -> None:
     with Session(engine) as session:
         session.execute(text(f"SET statement_timeout = '{MAINTENANCE_STATEMENT_TIMEOUT}'"))
         deleted_count = cleanup_expired_competitions(session, commit_each_batch=True)
+        cutoff = datetime.now(timezone.utc).date() - timedelta(days=RETENTION_DAYS)
+        session.execute(delete(models.FunnelDaily).where(models.FunnelDaily.day < cutoff))
+        session.commit()
 
     print(f"closed/expired opportunities deleted: {deleted_count}", flush=True)
 

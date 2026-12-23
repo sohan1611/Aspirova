@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
+import { countFunnelVisit } from "@/lib/funnel";
 import { claimReferral } from "@/lib/api";
 import { useSession } from "@/lib/useSession";
 
@@ -11,6 +12,13 @@ export default function ReferralCapture() {
   const searchParams = useSearchParams();
   const session = useSession();
   const claimStartedRef = useRef(false);
+  const countedVisit = useRef(false);
+
+  useEffect(() => {
+    if (countedVisit.current) return;
+    countedVisit.current = true;
+    countFunnelVisit(new URLSearchParams(window.location.search));
+  }, []);
 
   useEffect(() => {
     const code = searchParams.get("ref")?.trim();

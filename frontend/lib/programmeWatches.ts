@@ -9,7 +9,7 @@ export interface ProgrammeWatch {
   notified_at: string | null;
 }
 
-export const WATCH_UPDATES_COPY = "Get notified when a window becomes official, opens, changes its deadline or closes. Email updates join your daily digest when enabled.";
+export const WATCH_UPDATES_COPY = "Get notified when a window becomes official, opens, changes its deadline or closes. Email updates join your email digest when enabled.";
 export const WATCH_LIMIT_COPY = "You can watch up to 50 programmes. Stop watching one to add another.";
 
 async function watchRequest(path: string, accessToken: string, method = "GET", signal?: AbortSignal): Promise<Response> {

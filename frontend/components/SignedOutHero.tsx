@@ -1,25 +1,18 @@
 import Link from "next/link";
 import SignedOutHeroVisibility from "@/components/SignedOutHeroVisibility";
-import HomePreviews from "@/components/HomePreviews";
 import { HOME_CATEGORIES } from "@/lib/home";
-import type { CalendarItem } from "@/lib/hiringCalendar";
-import type { OpportunityListItem } from "@/lib/types";
 
-export default function SignedOutHero({ closing = null, calendar = null, asOf, loading = false }: {
-  closing?: OpportunityListItem[] | null;
-  calendar?: CalendarItem[] | null;
-  asOf: number;
-  loading?: boolean;
-}) {
+export default function SignedOutHero({ loading = false }: { loading?: boolean }) {
+  const Heading = loading ? "p" : "h1";
   return (
     <SignedOutHeroVisibility>
       <section aria-labelledby="signed-out-hero-title" className="auth-collapse-while-pending border-b border-border py-5 sm:py-8">
-        <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr] lg:gap-10">
+        <div className="max-w-2xl">
           <div className="min-w-0">
             <p className="eyebrow text-primary">The Opportunity Almanac</p>
-            <h1 id="signed-out-hero-title" tabIndex={-1} className="mt-2 font-serif text-3xl font-bold leading-tight sm:text-4xl">
+            <Heading id="signed-out-hero-title" tabIndex={-1} className="mt-2 font-serif text-3xl font-bold leading-tight sm:text-4xl">
               Every opportunity. One place.
-            </h1>
+            </Heading>
             <p className="mt-3 max-w-xl text-sm leading-5 text-muted-foreground">
               Openings from company career pages and public listing sites. Apply always takes you to the original listing.
             </p>
@@ -41,7 +34,6 @@ export default function SignedOutHero({ closing = null, calendar = null, asOf, l
             </p>
             <a href="#feed-search" className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Browse below ↓</a>
           </div>
-          <HomePreviews closing={closing} calendar={calendar} asOf={asOf} loading={loading} />
         </div>
       </section>
     </SignedOutHeroVisibility>

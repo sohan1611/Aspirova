@@ -10,10 +10,14 @@ export function snapshotHeaders(): HeadersInit | undefined {
 }
 
 /** Cache parsed successes only: malformed 200 bodies must not poison ISR. */
-export async function fetchListing<T>(url: string, seconds = 300, shape: Shape = "page", signal?: AbortSignal, cacheScope?: string): Promise<ListingSnapshot<T>> {
+export async function fetchListing<T>(url: string, seconds = 300, shape: Shape = "page", signal?: AbortSignal, cacheScope?: string, clientCache: RequestCache = "no-store"): Promise<ListingSnapshot<T>> {
   const load = async () => {
     const timeout = AbortSignal.timeout(20_000);
-    const response = await fetch(url, { cache: "no-store", headers: snapshotHeaders(), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const response = await fetch(url, {
+      cache: typeof window === "undefined" ? "no-store" : clientCache,
+      headers: snapshotHeaders(),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
     if (shape === "company" && response.status === 404) return { data: null, loadedAt: Date.now() };
     const data = await listJson<T>(response);
     if (!data || (shape === "array" ? !Array.isArray(data) : typeof data !== "object")) throw new Error("Invalid listing response");

@@ -1,4 +1,5 @@
 import { descriptionBlocksToHtml, type DescriptionBlock } from "./descriptionBlocks";
+import { listingMayHaveClosed } from "./freshness";
 import { isListingClosed } from "./deadline";
 import { isPublicationKind, listingAgeInDays, listingTimestamp } from "./listingDates";
 import type { OpportunityDetail } from "./types";
@@ -23,7 +24,8 @@ export function buildJobPostingJsonLd(
     opportunity.status !== "active" ||
     !!opportunity.safety ||
     opportunity.is_stale ||
-    opportunity.freshness === "stale" ||
+    listingMayHaveClosed(opportunity) ||
+    !!opportunity.quality_notice ||
     opportunity.is_hidden ||
     !isPublicationKind(opportunity.posted_at_kind) ||
     opportunity.is_remote === null
@@ -71,7 +73,7 @@ export function buildJobPostingJsonLd(
     jsonLd.employmentType = "INTERN";
   }
 
-  if (opportunity.deadline && opportunity.deadline_confidence === "explicit") {
+  if (opportunity.deadline && opportunity.deadline_confidence === "explicit" && Date.parse(opportunity.deadline) > Date.now()) {
     jsonLd.validThrough = opportunity.deadline;
   }
 

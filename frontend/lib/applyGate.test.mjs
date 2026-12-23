@@ -40,6 +40,7 @@ test("the head gate still blocks a link while a different link is hydrated", () 
 
 test("a signed-out click blocks navigation and opens the dialog before sign-in code is ready", () => {
   let open = false;
+  let stateIndex = 0;
   let prevented = false;
   let applied = false;
   const container = ({ children }) => children;
@@ -49,7 +50,7 @@ test("a signed-out click blocks navigation and opens the dialog before sign-in c
       useEffectEvent: callback => callback,
       useId: () => "gate",
       useRef: () => ({ current: null }),
-      useState: () => [open, next => { open = next; }],
+      useState: () => stateIndex++ % 2 === 0 ? [open, next => { open = next; }] : [undefined, () => {}],
     },
     "@/components/LazyAuthWidget": { __esModule: true, default: () => React.createElement("p", { role: "status" }, "Loading sign-in") },
     "@/components/ui/button": { Button: container },

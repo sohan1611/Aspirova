@@ -4,6 +4,7 @@ import Link from "next/link";
 import { HAS_PLACEHOLDER, LEGAL } from "@/lib/legal";
 
 export const metadata: Metadata = {
+  alternates: { canonical: "/privacy" },
   title: "Privacy Policy | Aspirova",
   description:
     "How Aspirova collects, uses, and protects the information needed to provide opportunity discovery and alerts.",
@@ -78,6 +79,12 @@ export default function PrivacyPage() {
         <ul className="mt-3 list-disc space-y-2 pl-5 text-base leading-7 text-muted-foreground marker:text-primary">
           <li>Your bookmarks and their application stage.</li>
           <li>Your notification preferences.</li>
+          <li>
+            We keep daily totals for actions like sign-ups and saves, grouped by broad source,
+            for up to 400 days. The counts use no visitor ID or cookie. Your browser keeps the
+            broad source for the tab and the date of your last visit, and we skip all of this
+            when your browser sends Do Not Track or Global Privacy Control.
+          </li>
           <li>
             Per-opportunity counts of views and Apply button taps. These are
             aggregate counters, not a record of your individual browsing history.
@@ -172,7 +179,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong className="font-semibold text-foreground">Cloudflare and Resend</strong> for sending our email, including
-            deadline alerts, daily digests, company alerts, and weekly reports
+            deadline alerts, opportunity digests, company alerts, and weekly reports
             that are controlled by your notification preferences.
           </li>
           <li>

@@ -112,3 +112,19 @@ test("route scopes are isolated and a seeded default keeps its timestamp", async
   assert.equal(store.view("data", fail, null, "/jobs").data, rows);
   assert.equal(store.view("data", fail, null, "/internships").data, null);
 });
+
+test("Back and Forward recover the exact cached query, filters and result state", async () => {
+  const store = createStore();
+  const first = "q=desgin&location=Delhi&company=Acme&company=Example&page=2";
+  const corrected = "q=design&location=Delhi&company=Acme&company=Example";
+  let reads = 0;
+  const loadFirst = async () => { reads++; return { ...empty, suggestion: "design" }; };
+  const loadCorrected = async () => { reads++; return rows; };
+  store.view(first, loadFirst);
+  await flush();
+  store.view(corrected, loadCorrected);
+  await flush();
+  assert.equal(store.view(first, loadFirst).data.suggestion, "design");
+  assert.equal(store.view(corrected, loadCorrected).data, rows);
+  assert.equal(reads, 2);
+});

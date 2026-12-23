@@ -16,7 +16,7 @@ export default function Loading() {
       <BrandLoading />
 
       {/* The route fallback has pending reads; show the hero's loading state. */}
-      <SignedOutHero asOf={0} loading />
+      <SignedOutHero loading />
 
       <div className="mb-6 scroll-mt-20 pt-10" aria-hidden="true">
         <div className="flex flex-col gap-3">
