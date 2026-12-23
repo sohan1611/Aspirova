@@ -1,4 +1,4 @@
-# F15: public page checks on the live site, 23 December 2026
+# F15: public pages and backup restore, 23 December 2026
 
 Headless Chrome, signed out, 24 pages at 390 x 844 and 1280 x 900: home, jobs, a job search,
 internships, competitions, scholarships, remote, the Hiring Calendar, companies, one company, one
@@ -18,5 +18,9 @@ its reports before axe runs, because axe fetches the stylesheets itself and trig
 
 The contact and privacy pages named Aspirova twice in their titles; both are fixed.
 
+**Backup restore.** The backup of 22 December restored into a throwaway database on GitHub in 82 s: 8 s
+to download, 59 s to restore and 15 s for the four migrations it was missing. The target is 30 minutes.
+Every check passed, including that deleted accounts hold no personal data. No email can be sent from it.
+
 **Not covered yet:** signed-in pages, a screen reader, sign-in return, resume upload, data export and
-deletion, opt-out, the Razorpay sandbox, and the restore drill. Most need the staging accounts.
+deletion, opt-out, and the Razorpay sandbox. Most need the staging accounts.
