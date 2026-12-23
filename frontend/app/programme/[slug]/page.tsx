@@ -11,7 +11,7 @@ import ProgrammeEligibility from "@/components/ProgrammeEligibility";
 import { ProgrammePageWatch } from "@/components/calendar/ProgrammeWatches";
 import { Badge } from "@/components/ui/badge";
 import { getProgramme } from "@/lib/api";
-import { formatDate, formatDateUtc } from "@/lib/date";
+import { formatDateUtc } from "@/lib/date";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
@@ -74,7 +74,7 @@ function statusClass(tone: "primary" | "neutral"): string {
 }
 
 function dateRangeLabel(edition: ProgrammeEditionItem) {
-  const opens = edition.opens_at ? `Opens ${formatDate(edition.opens_at)}` : null;
+  const opens = edition.opens_at ? `Opens ${formatDateUtc(deadlineDate(edition.opens_at))}` : null;
   const precision = programmeClosingPrecision(edition);
   const cutoff = edition.closes_at;
   if (!cutoff || !precision) return opens;

@@ -18,7 +18,7 @@ const CONFIRMED_DATE = new Intl.DateTimeFormat("en-GB", {
 function confirmedDateRange(programme: ProgrammeListItem): string {
   const edition = programme.current_edition;
   if (!edition?.opens_at) return "";
-  const opens = CONFIRMED_DATE.format(new Date(edition.opens_at));
+  const opens = CONFIRMED_DATE.format(new Date(deadlineDate(edition.opens_at)));
   const precision = programmeClosingPrecision(edition);
   if (!edition.closes_at || (precision !== "day" && precision !== "minute")) {
     return `${opens} · Check the official page for the cutoff`;

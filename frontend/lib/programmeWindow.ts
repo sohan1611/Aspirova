@@ -32,10 +32,11 @@ export function programmeWindow(programme: Pick<ProgrammeListItem, "current_edit
     const opens = new Date(edition.opens_at);
     const closes = edition.closes_at ? new Date(edition.closes_at) : opens;
     if (!Number.isFinite(opens.getTime()) || !Number.isFinite(closes.getTime()) || closes < opens) return null;
-    const start = opens.getUTCMonth() + 1;
-    const end = edition.closes_timezone
-      ? Number(deadlineDate(closes, edition.closes_timezone).slice(5, 7)) : closes.getUTCMonth() + 1;
-    const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(opens);
+    // An opening day is stored as midnight in India, which is still the day before in UTC.
+    const openDay = deadlineDate(opens);
+    const start = Number(openDay.slice(5, 7));
+    const end = Number(deadlineDate(closes, edition.closes_timezone ?? undefined).slice(5, 7));
+    const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(openDay));
     return {
       kind: edition.status === "expected" ? "typical" : "confirmed",
       segments: segments(start, end),

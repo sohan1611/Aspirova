@@ -28,3 +28,13 @@ for (const { typical_window, expected } of EXAMPLES) {
     assert.deepEqual(actual === null ? null : JSON.parse(JSON.stringify(actual)), expected);
   });
 }
+
+// Production stores an opening day as midnight in India, which is the evening before in UTC.
+test("an opening day keeps its own date and month", () => {
+  const edition = (opens_at, status) => ({ current_edition: { opens_at, closes_at: "2027-01-24T18:29:59.999999Z", status }, typical_window: null });
+  const now = new Date("2026-11-20T00:00:00Z");
+  assert.equal(programmeWindow(edition("2026-12-01T18:30:00Z", "announced"), now).label, "Opens 2 Dec");
+  assert.deepEqual(JSON.parse(JSON.stringify(programmeWindow(edition("2026-12-31T18:30:00Z", "announced"), now).segments)), [[1, 1]]);
+  const { getProgrammeStatusDisplay } = testModuleLoader({})("lib/programmes.ts");
+  assert.equal(getProgrammeStatusDisplay(edition("2026-12-01T18:30:00Z", "announced").current_edition, null, now).text, "Opens 2 Dec");
+});
