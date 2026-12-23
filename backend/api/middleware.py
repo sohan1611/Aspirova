@@ -364,6 +364,9 @@ class PrivateCacheMiddleware(BaseHTTPMiddleware):
         if _private_request(request):
             response.headers["Cache-Control"] = _PRIVATE_CACHE_CONTROL
             path = request.url.path.rstrip("/")
+            if path == "/career-calendar/feed" or path.startswith("/career-calendar/feed/"):
+                response.headers["X-Robots-Tag"] = "noindex, nofollow"
+                response.headers["Referrer-Policy"] = "no-referrer"
             if (
                 _is_cacheable(path)
                 or path == "/reports"

@@ -47,7 +47,8 @@ function EntryRow({ entry, busy, onDone, onChecklist }: { entry: CareerEntry; bu
 }
 
 function PrivateLink({ createdAt, token, onChange }: { createdAt: string | null; token: string; onChange: (createdAt: string | null) => void }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const [link, setLink] = useState<{ created_at: string; url: string } | null>(null);
+  const url = link?.created_at === createdAt ? link.url : null;
   const [pending, setPending] = useState<"create" | "revoke" | null>(null);
   const [confirm, setConfirm] = useState<"replace" | "revoke" | null>(null);
   const [copied, setCopied] = useState("");
@@ -55,8 +56,8 @@ function PrivateLink({ createdAt, token, onChange }: { createdAt: string | null;
   async function create() {
     setPending("create");
     try {
-      const feed = await createFeed(token);
-      setUrl(feed.url);
+      const feed = await createFeed(token, createdAt);
+      setLink(feed);
       setCopied("");
       onChange(feed.created_at);
     } catch (error) {
@@ -71,7 +72,7 @@ function PrivateLink({ createdAt, token, onChange }: { createdAt: string | null;
     setPending("revoke");
     try {
       await revokeFeed(token);
-      setUrl(null);
+      setLink(null);
       onChange(null);
       toast.success("Your calendar link is turned off");
     } catch (error) {
@@ -93,7 +94,7 @@ function PrivateLink({ createdAt, token, onChange }: { createdAt: string | null;
   }
 
   return <SettingsCard icon={Link2} title="Private calendar link"
-    description="See these dates in Google Calendar, Apple Calendar or Outlook. New and changed dates follow by themselves, usually within a day.">
+    description="Subscribe in your calendar app. Your app decides how often to check for changes.">
     <div className="space-y-3 text-sm">
       {url ? <>
         <label htmlFor="career-feed-url" className="font-medium">Copy your link now. We can&apos;t show it again.</label>
@@ -129,10 +130,13 @@ export default function CareerCalendar({ token }: { token: string }) {
   const [checklist, setChecklist] = useState<{ slug: string; year: number; name: string } | null>(null);
   const [savingReminders, setSavingReminders] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
+  const calendarRegion = useRef<HTMLDivElement | null>(null);
+  const read = useRef<AbortController | null>(null);
   const reload = useCallback(() => setVersion((value) => value + 1), []);
 
   useEffect(() => {
     const controller = new AbortController();
+    read.current = controller;
     getCareerCalendar(token, controller.signal).then((next) => {
       if (controller.signal.aborted) return;
       setCalendar(next);
@@ -144,9 +148,12 @@ export default function CareerCalendar({ token }: { token: string }) {
 
   async function finish(entry: CareerEntry) {
     if (busy || entry.task_id === null) return;
+    const trigger = document.activeElement;
     setBusy(true);
     try {
-      await setTaskDone(entry.task_id, true, token);
+      await setTaskDone(entry, true, token);
+      read.current?.abort();
+      if (document.activeElement === trigger || document.activeElement === document.body) calendarRegion.current?.focus();
       setCalendar((current) => current && { ...current, items: current.items.filter((item) => item.id !== entry.id) });
       toast.success("Task done");
     } catch (error) {
@@ -158,13 +165,13 @@ export default function CareerCalendar({ token }: { token: string }) {
 
   async function toggleReminders(next: boolean) {
     setSavingReminders(true);
-    setCalendar((current) => current && { ...current, reminders_enabled: next });
     try {
       await updateAccount(token, { notification_prefs: { career_reminders: next } });
+      read.current?.abort();
+      setCalendar((current) => current && { ...current, reminders_enabled: next });
       toast.success(next ? "Email reminders are on" : "Email reminders are off");
     } catch {
-      setCalendar((current) => current && { ...current, reminders_enabled: !next });
-      toast.error("Couldn't save that setting. It was put back.");
+      toast.error("Couldn't save your email reminder setting.");
     } finally {
       setSavingReminders(false);
     }
@@ -185,7 +192,7 @@ export default function CareerCalendar({ token }: { token: string }) {
       setChecklist({ slug: entry.programme_slug, year: entry.edition_year, name: entry.kind === "task" ? entry.context ?? "Programme" : entry.title });
     }} />;
 
-  return <div className="mt-8 grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
+  return <div ref={calendarRegion} tabIndex={-1} role="region" aria-label="Your calendar dates" className="mt-8 grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
     <div className="min-w-0 space-y-8">
       {failed && <ListingFailure retry={reload} loadedAt={loadedAt} />}
       {empty && <section className="rounded-xl border border-border bg-card px-5 py-12 text-center shadow-soft">
@@ -215,11 +222,17 @@ export default function CareerCalendar({ token }: { token: string }) {
     <aside className="min-w-0 space-y-6" aria-label="Calendar settings">
       <SettingsCard icon={AlarmClock} title="Email reminders" action={<Switch checked={calendar.reminders_enabled} disabled={savingReminders} aria-label="Email reminders for career calendar dates" onCheckedChange={(next) => void toggleReminders(next)} />}
         description="One email within 3 days of your own task dates and the confirmed closing dates of programmes you watch. Off unless you turn it on." />
-      <PrivateLink createdAt={calendar.feed.created_at} token={token} onChange={(created_at) => setCalendar((current) => current && { ...current, feed: { created_at } })} />
+      <PrivateLink createdAt={calendar.feed.created_at} token={token} onChange={(created_at) => {
+        read.current?.abort();
+        setCalendar((current) => current && { ...current, feed: { created_at } });
+      }} />
       <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground"><CalendarDays className="mt-0.5 size-4 shrink-0" aria-hidden="true" />Dates come from the sources and can change. Check the official page before you rely on one.</p>
     </aside>
     <Dialog open={checklist !== null} onOpenChange={(open) => { if (!open) setChecklist(null); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl" onCloseAutoFocus={(event) => { event.preventDefault(); opener.current?.focus(); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl" onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        (opener.current?.isConnected ? opener.current : calendarRegion.current)?.focus();
+      }}>
         <DialogHeader><DialogTitle className="break-words pr-6">{checklist?.name}</DialogTitle><DialogDescription>Your checklist for the {checklist?.year} edition</DialogDescription></DialogHeader>
         {checklist && <Preparation slug={checklist.slug} year={checklist.year} onChange={reload} />}
       </DialogContent>

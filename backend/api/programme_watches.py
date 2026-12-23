@@ -85,7 +85,9 @@ def watch_programme(
     response.headers["Cache-Control"] = "no-store"
     # Serialize all watch writes for this user so concurrent creates cannot
     # both pass the cap, and a retried PUT cannot reset an existing baseline.
-    db.scalar(select(models.User.id).where(models.User.id == user.id).with_for_update())
+    db.scalar(
+        select(models.User.id).where(models.User.id == user.id).with_for_update(key_share=True)
+    )
     programme = db.scalar(
         select(models.Programme)
         .options(selectinload(models.Programme.editions))
@@ -113,9 +115,10 @@ def watch_programme(
             notified_signature=programme_signature(programme, now=datetime.now(IST)),
         )
         db.add(watch)
+    db.flush()
+    item = _item(watch, programme)
     db.commit()
-    db.refresh(watch)
-    return _item(watch, programme)
+    return item
 
 
 @router.delete("/calendar/{programme_slug}/watch", status_code=204)
@@ -124,7 +127,9 @@ def unwatch_programme(
     db: Session = Depends(get_db),
     user: models.User = Depends(enforce_programme_watch_write_limit),
 ) -> Response:
-    db.scalar(select(models.User.id).where(models.User.id == user.id).with_for_update())
+    db.scalar(
+        select(models.User.id).where(models.User.id == user.id).with_for_update(key_share=True)
+    )
     programme_id = db.scalar(
         select(models.Programme.id).where(models.Programme.slug == programme_slug)
     )

@@ -103,7 +103,7 @@ def test_legacy_preferences_clear_export_and_tombstone(monkeypatch):
 
     account.update_account_me(AccountUpdate(field_profile=DETAILS), db, user)
     user.college, user.graduation_year = "KIIT", 2028
-    db.scalar.side_effect = [user, None]
+    db.scalar.side_effect = [user, None, True]
     tombstone_account(db, user.id)
     assert user.field_profile is user.college is user.graduation_year is None
 

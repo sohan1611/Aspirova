@@ -3,11 +3,14 @@
 import json
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from threading import Barrier
 
 import pytest
+from fastapi import Depends
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
 from api import career_calendar as api
@@ -251,6 +254,29 @@ def test_clearing_a_source_task_leaves_no_row(client, db_session, user, programm
     )
 
 
+def test_dated_source_task_uses_latest_label_but_keeps_reader_fields(
+    client, programme, now, monkeypatch
+):
+    use_requirement(monkeypatch, programme)
+    due = now.date().isoformat()
+    client.put(tasks_path(programme, "/cv"), json={"note": "Draft", "due_on": due})
+    use_requirement(monkeypatch, programme, label="CV of one page")
+    (entry,) = client.get("/career-calendar").json()["items"]
+    assert (entry["title"], entry["date"]) == ("CV of one page", due)
+    assert client.get(tasks_path(programme)).json()["tasks"][0]["note"] == "Draft"
+
+
+def test_inactive_programme_keeps_reader_checklist_editable(client, db_session, programme):
+    path = tasks_path(programme, "/check-eligibility")
+    assert client.put(path, json={"note": "My note"}).status_code == 200
+    programme.is_active = False
+    db_session.flush()
+    (task,) = client.get(tasks_path(programme)).json()["tasks"]
+    assert task["note"] == "My note" and task["withdrawn"]
+    assert client.put(path, json={"note": "Edited"}).json()["note"] == "Edited"
+    assert client.get(f"/programme/{programme.slug}/preparation?year={YEAR}").status_code == 404
+
+
 # --- Own tasks and isolation ----------------------------------------------
 
 
@@ -270,15 +296,26 @@ def test_own_task_lifecycle(client, programme):
 
 @pytest.mark.parametrize(
     "body",
-    [{"title": " "}, {"title": "x" * 161}, {"title": "x", "note": "x" * 2001}, {"note": "x"}],
+    [
+        {"title": " "},
+        {"title": "x" * 161},
+        {"title": "x", "note": "x" * 2001},
+        {"note": "x"},
+        {"title": "Essay\x00"},
+        {"title": "Essay", "note": "Draft\x00"},
+    ],
 )
 def test_invalid_own_tasks_are_refused(client, programme, body):
     assert client.post(tasks_path(programme), json=body).status_code == 422
 
 
 def test_another_reader_cannot_see_or_change_tasks(client, signed_in, other, programme):
+    owner = signed_in["user"]
     task = client.post(tasks_path(programme), json={"title": "Mine", "note": "secret"}).json()
-    client.put(tasks_path(programme, "/check-eligibility"), json={"note": "secret"})
+    source = tasks_path(programme, "/check-eligibility")
+    client.put(source, json={"note": "secret"})
+    feed = feed_path(client)
+    created_at = client.get("/career-calendar").json()["feed"]["created_at"]
     signed_in["user"] = other
     assert "secret" not in client.get(tasks_path(programme)).text
     assert "Mine" not in client.get(tasks_path(programme)).text
@@ -286,6 +323,13 @@ def test_another_reader_cannot_see_or_change_tasks(client, signed_in, other, pro
     assert client.patch(path, json={"done": True}).status_code == 404
     assert client.delete(path).status_code == 404
     assert client.get("/career-calendar").json()["items"] == []
+    assert client.put(source, json={"note": "other"}).json()["note"] == "other"
+    assert client.post("/career-calendar/feed", json={"created_at": created_at}).status_code == 409
+    assert client.delete("/career-calendar/feed").status_code == 204
+    assert client.get(feed).status_code == 200
+    signed_in["user"] = owner
+    items = client.get(tasks_path(programme)).json()["tasks"]
+    assert next(item for item in items if item["key"] == "check-eligibility")["note"] == "secret"
 
 
 @pytest.mark.parametrize(
@@ -386,6 +430,15 @@ def test_minute_deadline_uses_the_source_zone(db_session, user, now):
     assert entry.on == cutoff.date() - timedelta(days=1)
 
 
+def test_passed_estimate_does_not_hide_an_active_saved_listing(db_session, user, now):
+    listing = make_listing(db_session, now - timedelta(days=45), deadline_confidence="inferred")
+    save(db_session, user, listing)
+    collected = career_calendar.collect(db_session, user.id, now)
+    assert not collected.entries
+    (undated,) = collected.undated
+    assert undated.reason == "estimate" and undated.month is None
+
+
 # --- iCalendar -------------------------------------------------------------
 
 
@@ -463,6 +516,9 @@ def test_feed_lifecycle(client, db_session, user, programme, now):
         assert private not in unfolded
     etag = {"If-None-Match": response.headers["etag"]}
     assert client.get(first, headers=etag).status_code == 304
+    strong_etag = {"If-None-Match": response.headers["etag"][2:]}
+    assert client.get(first, headers=strong_etag).status_code == 304
+    assert client.get(first, headers={"If-None-Match": "*"}).status_code == 304
     # The page and the export say a link exists, never what it is.
     assert token not in client.get("/career-calendar").text
     exported = client.get("/account/export").json()
@@ -470,7 +526,13 @@ def test_feed_lifecycle(client, db_session, user, programme, now):
     assert exported["preparation_tasks"][0]["note"] == "private note"
     assert token not in json.dumps(exported) and stored not in json.dumps(exported)
 
-    second = feed_path(client)
+    created_at = client.get("/career-calendar").json()["feed"]["created_at"]
+    assert client.post("/career-calendar/feed").status_code == 409
+    assert client.get(first).status_code == 200
+    replaced = client.post("/career-calendar/feed", json={"created_at": created_at})
+    assert replaced.status_code == 200
+    second = replaced.json()["url"].partition(".com")[2]
+    assert client.post("/career-calendar/feed", json={"created_at": created_at}).status_code == 409
     assert client.get(second).status_code == 200
     unknown = client.get(f"/career-calendar/feed/{'x' * 43}.ics")
     for dead in (first, "/career-calendar/feed/short.ics"):
@@ -496,11 +558,14 @@ def test_withdrawn_dates_are_cancelled_and_unsaved_ones_disappear(
     save(db_session, user, listing)
     watch(db_session, user, programme)
     path = feed_path(client)
-    assert "STATUS:CANCELLED" not in client.get(path).text
+    before = client.get(path)
+    assert "STATUS:CANCELLED" not in before.text
     listing.status = "withdrawn"
     programme.editions[0].status = "discontinued"
     db_session.flush()
-    assert client.get(path).text.count("STATUS:CANCELLED") == 2
+    after = client.get(path, headers={"If-None-Match": before.headers["etag"]})
+    assert after.status_code == 200
+    assert after.text.count("STATUS:CANCELLED") == 2
     db_session.delete(db_session.get(models.Bookmark, (user.id, listing.id)))
     client.delete(f"/calendar/{programme.slug}/watch")
     db_session.flush()
@@ -518,8 +583,32 @@ def test_feed_never_contains_an_unconfirmed_date(client, db_session, user, now):
     assert "VEVENT" not in client.get(feed_path(client)).text
 
 
+def test_confirmed_deadline_redate_keeps_uid_and_changes_etag(client, db_session, user, now):
+    programme = make_programme(db_session, now + timedelta(days=2), status="expected")
+    watch(db_session, user, programme)
+    path = feed_path(client)
+    assert "VEVENT" not in client.get(path).text
+    edition = programme.editions[0]
+    edition.status = "open"
+    db_session.flush()
+    day_feed = client.get(path)
+    uid = f"UID:{programme.slug}-{YEAR}-0@aspirova.org"
+    assert uid in day_feed.text.replace("\r\n ", "")
+    assert "DTSTART;VALUE=DATE:" in day_feed.text
+    edition.closes_at = now + timedelta(days=3)
+    edition.closes_precision = "minute"
+    edition.closes_timezone = "Asia/Kolkata"
+    programme.name = "Renamed fellowship"
+    db_session.flush()
+    timed_feed = client.get(path, headers={"If-None-Match": day_feed.headers["etag"]})
+    assert timed_feed.status_code == 200
+    assert uid in timed_feed.text.replace("\r\n ", "")
+    assert "DTSTART;VALUE=DATE:" not in timed_feed.text
+
+
 @pytest.mark.parametrize("name", ["uvicorn.access", "uvicorn.error"])
-def test_the_link_is_redacted_from_server_logs(name):
+@pytest.mark.parametrize("prefix", ["/career-calendar/feed/", "/career%2Dcalendar/%66eed/%2F%20"])
+def test_the_link_is_redacted_from_server_logs(name, prefix):
     logger, records = logging.getLogger(name), []
     handler = logging.Handler()
     handler.emit = lambda record: records.append(record.getMessage())
@@ -532,11 +621,11 @@ def test_the_link_is_redacted_from_server_logs(name):
             '%s - "%s %s HTTP/%s" %d',
             "127.0.0.1:1",
             "GET",
-            f"/career-calendar/feed/{token}.ics?x=1",
+            f"{prefix}{token}.ics?x=1",
             "1.1",
             200,
         )
-        logger.info(f"failed /career-calendar/feed/{token}.ics")
+        logger.info(f"failed {prefix}{token}.ics")
         logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/health", "1.1", 200)
     finally:
         logger.removeHandler(handler)
@@ -550,6 +639,98 @@ def test_feed_rate_limit(client, monkeypatch):
     monkeypatch.setattr(api, "FEED_REQUESTS_PER_TOKEN", 1)
     path = feed_path(client)
     assert [client.get(path).status_code for _ in range(2)] == [200, 429]
+
+
+def test_bad_feed_paths_get_private_404_without_redirect(client):
+    for path in ("x.ics/", "other/path.ics", "no-extension"):
+        response = client.get(f"/career-calendar/feed/{path}", follow_redirects=False)
+        assert response.status_code == 404
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_etag_changes_for_edited_title_with_unicode_separator(client, programme, now):
+    task = client.post(
+        tasks_path(programme),
+        json={"title": "Draft\u2028DTSTAMP:first", "due_on": now.date().isoformat()},
+    ).json()
+    path = feed_path(client)
+    before = client.get(path)
+    task_path = f"/career-calendar/tasks/{task['id']}"
+    client.patch(task_path, json={"title": "Draft\u2028DTSTAMP:second"})
+    after = client.get(path, headers={"If-None-Match": before.headers["etag"]})
+    assert after.status_code == 200
+    assert "DTSTAMP:second" in after.text
+
+
+def test_feed_escapes_line_breaks_and_omits_ical_control_bytes():
+    feed = build_feed([Entry("x@aspirova.org", "task", "One\x01\r\nTwo", date(2027, 1, 1))])
+    assert "SUMMARY:To do: One\\nTwo\r\n" in feed
+
+
+def test_two_authenticated_writes_do_not_deadlock_or_exceed_caps(engine, monkeypatch):
+    barrier = Barrier(2, timeout=5)
+    user_id = uuid.uuid4()
+    with Session(engine) as session:
+        session.add(models.User(id=user_id, email=f"{user_id}@example.com"))
+        programme = make_programme(session, datetime.now(IST) + timedelta(days=2))
+        programme_id, slug = programme.id, programme.slug
+        session.commit()
+    monkeypatch.setattr(api, "MAX_OWN_TASKS_PER_EDITION", 1)
+    monkeypatch.setattr(api, "MAX_ITEMS_PER_USER", 2)
+    monkeypatch.setattr(api, "get_redis", lambda: None)
+
+    def get_session():
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+            yield session
+
+    def sign_in(db=Depends(get_db)):
+        user = db.get(models.User, user_id, with_for_update={"read": True, "key_share": True})
+        barrier.wait()
+        return user
+
+    app.dependency_overrides.update({get_db: get_session, get_current_user: sign_in})
+    path = f"/career-calendar/programmes/{slug}/{YEAR}"
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            with TestClient(app) as client:
+
+                def create_task(_):
+                    return client.post(path, json={"title": "Essay"}).status_code
+
+                def tick(_):
+                    return client.put(f"{path}/check-eligibility", json={"done": True}).status_code
+
+                def create_link(_):
+                    return client.post("/career-calendar/feed").status_code
+
+                assert sorted(executor.map(create_task, range(2))) == [201, 409]
+                assert list(executor.map(tick, range(2))) == [200, 200]
+                assert sorted(executor.map(create_link, range(2))) == [200, 409]
+        with Session(engine) as session:
+            items = session.scalars(
+                select(models.PreparationItem).where(models.PreparationItem.user_id == user_id)
+            ).all()
+            assert len(items) == 2
+            assert sum(item.source_key == "check-eligibility" for item in items) == 1
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
+        with Session(engine) as session:
+            session.execute(delete(models.User).where(models.User.id == user_id))
+            session.execute(delete(models.Programme).where(models.Programme.id == programme_id))
+            session.commit()
+
+
+def test_existing_account_routes_work_before_calendar_migration(client, db_session, other):
+    db_session.execute(text("ALTER TABLE preparation_items RENAME TO preparation_items_after"))
+    db_session.execute(text("ALTER TABLE calendar_feeds RENAME TO calendar_feeds_after"))
+    response = client.get("/account/export")
+    assert response.status_code == 200
+    assert response.json()["preparation_tasks"] == []
+    assert tombstone_account(db_session, other.id) is not None
+    assert client.get("/career-calendar").status_code == 503
 
 
 # --- Reminders -------------------------------------------------------------
@@ -653,6 +834,140 @@ def test_tasks_are_reminded_unless_done_or_far_away(client, db_session, user, pr
     (message,) = mine(mail, user)
     assert "Due" in message["text"]
     assert "Done" not in message["text"] and "Later" not in message["text"]
+
+
+def test_source_day_reminders_at_ist_midnight_and_aoe_cutoff(db_session, user):
+    opt_in(db_session, user)
+    zone = career_calendar.calendar_zone("Etc/GMT+12")
+    exact = datetime(2027, 1, 1, 23, 59, tzinfo=zone)
+    all_day = datetime(2027, 1, 1, 23, 59, 59, tzinfo=zone)
+    watch(db_session, user, make_programme(db_session, exact, precision="minute", zone=zone.key))
+    watch(db_session, user, make_programme(db_session, all_day, zone=zone.key))
+    start = datetime(2026, 12, 29, tzinfo=zone)
+    assert not career_calendar.reminder_entries(db_session, user, start - timedelta(minutes=1))
+    assert len(career_calendar.reminder_entries(db_session, user, start)) == 2
+    just_before = exact - timedelta(minutes=1)
+    assert len(career_calendar.reminder_entries(db_session, user, just_before)) == 2
+    (entry,) = career_calendar.reminder_entries(db_session, user, exact)
+    assert entry.on == date(2027, 1, 1) and entry.at is None
+    assert not career_calendar.reminder_entries(db_session, user, exact + timedelta(minutes=1))
+
+
+def test_open_programme_without_stated_deadline_is_not_rolling(db_session, user, now):
+    watch(db_session, user, make_programme(db_session, None, precision=None))
+    (item,) = career_calendar.collect(db_session, user.id, now).undated
+    assert item.reason == "not_announced"
+
+
+def test_discontinued_standing_edition_cancels_every_occurrence():
+    now = datetime(2027, 1, 1, tzinfo=IST)
+    edition = models.ProgrammeEdition(year=2027, status="open", verified_at=now)
+    programme = models.Programme(
+        slug="niti-aayog-internship",
+        name="NITI Aayog Internship",
+        organiser="NITI Aayog",
+        is_active=True,
+        updated_at=now,
+        editions=[edition],
+    )
+    before, _ = career_calendar._programme_entries(programme, now)
+    expected = {entry.uid for entry in before if entry.edition_year == 2027}
+    assert len(expected) == 24
+    edition.status = "discontinued"
+    edition.verified_at = now + timedelta(days=1)
+    after, _ = career_calendar._programme_entries(programme, now + timedelta(days=1))
+    assert {entry.uid for entry in after if entry.cancelled} == expected
+    assert "LAST-MODIFIED:20270101T183000Z" in build_feed(after)
+
+
+def test_only_a_closure_before_the_cutoff_is_a_cancellation(db_session, user, now):
+    programme = make_programme(db_session, now + timedelta(days=2), status="closed")
+    # The refresh stores "closed" after a cutoff without a newer page check.
+    programme.editions[0].verified_at = now
+    watch(db_session, user, programme)
+    (before,) = career_calendar.collect(db_session, user.id, now).entries
+    (after,) = career_calendar.collect(db_session, user.id, now + timedelta(days=3)).entries
+    assert before.uid == after.uid and before.cancelled and not after.cancelled
+
+
+def test_cancellation_retention_uses_the_source_day(db_session, user):
+    zone = career_calendar.calendar_zone("Etc/GMT+12")
+    cutoff = datetime(2027, 1, 1, 23, 59, tzinfo=zone)
+    programme = make_programme(db_session, cutoff, status="discontinued", zone=zone.key)
+    watch(db_session, user, programme)
+    (entry,) = career_calendar.collect(db_session, user.id, cutoff + timedelta(days=30)).entries
+    assert entry.cancelled
+    assert not career_calendar.collect(db_session, user.id, cutoff + timedelta(days=31)).entries
+
+
+def test_source_task_can_be_completed_via_its_calendar_entry(client, programme, now):
+    path = tasks_path(programme, "/check-eligibility")
+    client.put(path, json={"due_on": now.date().isoformat()})
+    (item,) = client.get("/career-calendar").json()["items"]
+    assert not item["past"]
+    assert item["source_key"] == "check-eligibility"
+    response = client.put(tasks_path(programme, f"/{item['source_key']}"), json={"done": True})
+    assert response.json()["done"]
+    assert not client.get("/career-calendar").json()["items"]
+
+
+def test_notification_patch_merges_with_concurrent_opt_out(client, db_session, user):
+    opt_in(db_session, user, closing_soon=True)
+    db_session.execute(
+        update(models.User)
+        .where(models.User.id == user.id)
+        .values(notification_prefs={"closing_soon": False, "career_reminders": True})
+        .execution_options(synchronize_session=False)
+    )
+    response = client.patch("/account/me", json={"notification_prefs": {"career_reminders": False}})
+    assert response.status_code == 200
+    assert response.json()["notification_prefs"] == {
+        "closing_soon": False,
+        "career_reminders": False,
+    }
+
+
+def test_closing_soon_waits_for_unsubscribe_key(
+    db_session, user, programme, now, mail, monkeypatch
+):
+    from core.unsubscribe import _signing_key
+
+    opt_in(db_session, user)
+    watch(db_session, user, programme)
+    monkeypatch.setattr("core.unsubscribe._signing_key", lambda: b"")
+    send_closing_soon_alerts(db_session, now=now)
+    assert not mine(mail, user)
+    outbox = select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id)
+    assert db_session.scalar(outbox) is None
+    monkeypatch.setattr("core.unsubscribe._signing_key", _signing_key)
+    send_closing_soon_alerts(db_session, now=now)
+    assert len(mine(mail, user)) == 1
+
+
+def test_reminder_withdrawn_after_lease_can_be_sent_if_restored(
+    client, db_session, user, programme, now, mail, monkeypatch
+):
+    from core import email_outbox
+
+    opt_in(db_session, user)
+    watch(db_session, user, programme)
+    original_commit = email_outbox._commit_lease
+
+    def unwatch_after_lease(*args):
+        lease = original_commit(*args)
+        assert client.delete(f"/calendar/{programme.slug}/watch").status_code == 204
+        return lease
+
+    monkeypatch.setattr(email_outbox, "_commit_lease", unwatch_after_lease)
+    send_closing_soon_alerts(db_session, now=now)
+    assert not mine(mail, user)
+    row = db_session.scalar(select(models.EmailOutbox).where(models.EmailOutbox.user_id == user.id))
+    assert row.status == "suppressed" and row.uncertain_since is None
+
+    monkeypatch.setattr(email_outbox, "_commit_lease", original_commit)
+    watch(db_session, user, programme)
+    send_closing_soon_alerts(db_session, now=now)
+    assert len(mine(mail, user)) == 1
 
 
 @pytest.mark.parametrize("change", ["unwatch", "off", "moved", "withdrawn", "tick", "delete"])

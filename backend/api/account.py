@@ -31,8 +31,9 @@ from core.account_deletion import (
     finish_external_cleanup,
     tombstone_account,
 )
-from core.eligibility_profile import merge_field_profile
+from core.career_calendar import tables_ready
 from core.email_client import send_email
+from core.eligibility_profile import merge_field_profile
 from core.gating import active_subscription_filters, get_features
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
@@ -265,16 +266,18 @@ def export_account(
         .where(models.ProgrammeWatch.user_id == user.id)
         .order_by(models.ProgrammeWatch.created_at, models.ProgrammeWatch.id)
     ).all()
-    preparation = db.execute(
-        select(models.PreparationItem, models.Programme.slug)
-        .join(models.Programme, models.Programme.id == models.PreparationItem.programme_id)
-        .where(models.PreparationItem.user_id == user.id)
-        .order_by(models.PreparationItem.created_at, models.PreparationItem.id)
-    ).all()
-    # The link itself is a secret and is never stored, so only its existence is exported.
-    calendar_link_created_at = db.scalar(
-        select(models.CalendarFeed.created_at).where(models.CalendarFeed.user_id == user.id)
-    )
+    preparation = []
+    calendar_link_created_at = None
+    if tables_ready(db):
+        preparation = db.execute(
+            select(models.PreparationItem, models.Programme.slug)
+            .join(models.Programme, models.Programme.id == models.PreparationItem.programme_id)
+            .where(models.PreparationItem.user_id == user.id)
+            .order_by(models.PreparationItem.created_at, models.PreparationItem.id)
+        ).all()
+        calendar_link_created_at = db.scalar(
+            select(models.CalendarFeed.created_at).where(models.CalendarFeed.user_id == user.id)
+        )
     subscription = db.execute(
         select(models.Subscription, models.Plan.key)
         .join(models.Plan, models.Plan.id == models.Subscription.plan_id)
@@ -463,10 +466,11 @@ def update_account_me(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> AccountMe:
-    if "field_profile" in request.model_fields_set:
+    json_fields = request.model_fields_set & {"field_profile", "notification_prefs"}
+    if json_fields:
         # Serialize concurrent JSON patches without conflicting with the auth
         # dependency's key-share lock. Read the current JSON after acquiring it.
-        db.refresh(user, attribute_names=["field_profile"], with_for_update={"key_share": True})
+        db.refresh(user, attribute_names=list(json_fields), with_for_update={"key_share": True})
     for field in ("display_name", "college", "graduation_year"):
         if field in request.model_fields_set:
             setattr(user, field, getattr(request, field))

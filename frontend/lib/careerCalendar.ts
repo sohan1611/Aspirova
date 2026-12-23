@@ -15,6 +15,7 @@ export interface CareerEntry {
   edition_year: number | null;
   opportunity_slug: string | null;
   task_id: number | null;
+  source_key: string | null;
 }
 
 export interface UndatedEntry {
@@ -104,7 +105,7 @@ export async function getPreparation(slug: string, year: number, token: string |
   return data;
 }
 
-export async function saveTask(slug: string, year: number, task: PreparationTask, changes: TaskChanges, token: string): Promise<PreparationTask> {
+export async function saveTask(slug: string, year: number, task: Pick<PreparationTask, "id" | "key">, changes: TaskChanges, token: string): Promise<PreparationTask> {
   const response = task.key === null
     ? await request(`/career-calendar/tasks/${task.id}`, token, { method: "PATCH", body: changes })
     : await request(`${preparationPath(slug, year)}/${encodeURIComponent(task.key)}`, token, { method: "PUT", body: changes });
@@ -115,16 +116,17 @@ export async function addTask(slug: string, year: number, title: string, dueOn: 
   return (await request(preparationPath(slug, year), token, { method: "POST", body: { title, due_on: dueOn } })).json();
 }
 
-export async function setTaskDone(id: number, done: boolean, token: string): Promise<void> {
-  await request(`/career-calendar/tasks/${id}`, token, { method: "PATCH", body: { done } });
+export async function setTaskDone(entry: CareerEntry, done: boolean, token: string): Promise<void> {
+  if (entry.programme_slug === null || entry.edition_year === null) return;
+  await saveTask(entry.programme_slug, entry.edition_year, { id: entry.task_id, key: entry.source_key }, { done }, token);
 }
 
 export async function deleteTask(id: number, token: string): Promise<void> {
   await request(`/career-calendar/tasks/${id}`, token, { method: "DELETE" });
 }
 
-export async function createFeed(token: string): Promise<{ created_at: string; url: string }> {
-  return (await request("/career-calendar/feed", token, { method: "POST" })).json();
+export async function createFeed(token: string, createdAt: string | null): Promise<{ created_at: string; url: string }> {
+  return (await request("/career-calendar/feed", token, { method: "POST", body: createdAt === null ? undefined : { created_at: createdAt } })).json();
 }
 
 export async function revokeFeed(token: string): Promise<void> {
@@ -163,7 +165,7 @@ export function undatedReason(item: UndatedEntry): string {
       ? `Estimated${month ? ` around ${month}` : ""}. The listing doesn't confirm a deadline`
       : month ? `Usually around ${month}, going by past years. Not official yet` : "Estimated date. Not confirmed by the source";
     case "rolling": return "Rolling applications with no fixed deadline";
-    case "not_announced": return "Dates not announced yet";
-    case "no_deadline": return "The listing states no deadline";
+    case "not_announced": return "No confirmed dates yet";
+    case "no_deadline": return "No confirmed deadline in the listing";
   }
 }

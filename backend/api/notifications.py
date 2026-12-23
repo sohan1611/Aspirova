@@ -18,6 +18,7 @@ from api.auth import get_current_user
 from api.deps import get_db
 from api.schemas import MarkNotificationsReadRequest, NotificationItem, NotificationsResponse
 from core import digest_consent, models
+from core.career_calendar import REMINDER_PREFERENCE
 from core.unsubscribe import verify_token
 from pipeline.career_reminders import REMINDER_TYPE, reminder_copy
 from pipeline.programme_watch_notifications import programme_watch_copy
@@ -270,7 +271,7 @@ def _unsub_page(
 
 
 def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
-    """Turn off exactly the one preference the token names and report the outcome."""
+    """Turn off the preferences the token names and report the outcome."""
     verified = verify_token(token)
     if verified is None:
         return "invalid"
@@ -289,10 +290,15 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
             return "invalid"
 
     try:
-        user = db.get(models.User, uuid.UUID(user_id))
+        user = db.get(
+            models.User,
+            uuid.UUID(user_id),
+            populate_existing=True,
+            with_for_update={"key_share": True},
+        )
     except (ValueError, AttributeError, TypeError):
         return "invalid"
-    if user is None:
+    if user is None or user.deleted_at is not None:
         return "no_user"
 
     if saved_search_id is not None:
@@ -307,10 +313,12 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
             db.commit()
         return "unsubscribed"
 
-    # Merge rather than replace: this turns off exactly the one list the reader
-    # clicked from, and leaves every other preference untouched.
-    # An email that carried two lists names both, joined by "+".
-    turned_off = dict.fromkeys(preference_key.split("+"), False)
+    keys = (
+        ("closing_soon", REMINDER_PREFERENCE)
+        if preference_key == f"closing_soon+{REMINDER_PREFERENCE}"
+        else (preference_key,)
+    )
+    turned_off = dict.fromkeys(keys, False)
     user.notification_prefs = {**(user.notification_prefs or {}), **turned_off}
     db.commit()
     return "unsubscribed"

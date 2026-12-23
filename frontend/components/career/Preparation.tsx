@@ -88,37 +88,47 @@ function TaskRow({ task, signedIn, busy, onSave, onDelete }: {
 /** What to get ready for one programme edition: the source's list, our suggestions, the reader's own. */
 export default function Preparation({ slug, year, onChange }: { slug: string; year: number; onChange?: () => void }) {
   const { session, resolved } = useSessionState();
-  const token = session?.access_token ?? null;
-  // Another account, edition or programme must never see this list's notes.
-  const owner = `${session?.user.id ?? "guest"}:${slug}:${year}`;
-  const [state, setState] = useState<{ owner: string; tasks: PreparationTask[] | null; error: number | null }>({ owner: "", tasks: null, error: null });
+  return <PreparationList key={`${session?.user.id ?? "guest"}:${slug}:${year}`} slug={slug} year={year}
+    onChange={onChange} token={session?.access_token ?? null} resolved={resolved} />;
+}
+
+function PreparationList({ slug, year, onChange, token, resolved }: {
+  slug: string; year: number; onChange?: () => void; token: string | null; resolved: boolean;
+}) {
+  const [state, setState] = useState<{ tasks: PreparationTask[] | null; error: number | null }>({ tasks: null, error: null });
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [due, setDue] = useState("");
-  const current = useRef(owner);
+  const read = useRef<AbortController | null>(null);
+  const active = useRef(false);
   const fieldId = useId();
 
   useEffect(() => {
-    current.current = owner;
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  useEffect(() => {
     if (!resolved) return;
     const controller = new AbortController();
+    read.current = controller;
     getPreparation(slug, year, token, controller.signal)
-      .then((list) => { if (!controller.signal.aborted) setState({ owner, tasks: list.tasks, error: null }); })
+      .then((list) => { if (!controller.signal.aborted) setState({ tasks: list.tasks, error: null }); })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setState((previous) => ({
-          owner, tasks: previous.owner === owner ? previous.tasks : null,
+          tasks: previous.tasks,
           error: error instanceof CareerCalendarError ? error.status : 0,
         }));
       });
     return () => controller.abort();
-  }, [owner, slug, year, token, resolved, retry]);
+  }, [slug, year, token, resolved, retry]);
 
-  const tasks = state.owner === owner ? state.tasks : null;
-  const failed = state.owner === owner && state.error !== null && tasks === null;
+  const { tasks } = state;
+  const failed = state.error !== null && tasks === null;
 
   function replace(id: string, next: PreparationTask | null) {
-    setState((previous) => previous.owner !== owner || !previous.tasks ? previous : {
+    setState((previous) => !previous.tasks ? previous : {
       ...previous,
       tasks: previous.tasks.flatMap((task) => taskId(task) === id ? (next ? [next] : []) : [task]),
     });
@@ -129,12 +139,13 @@ export default function Preparation({ slug, year, onChange }: { slug: string; ye
     setBusy(id);
     try {
       const next = await work();
-      if (current.current !== owner) return false;
-      replace(id, next);
+      if (!active.current) return false;
+      read.current?.abort();
+      replace(id, next?.withdrawn && next.id === null ? null : next);
       onChange?.();
       return true;
     } catch (error) {
-      if (current.current === owner) toast.error(`${failure} ${why(error)}`);
+      if (active.current) toast.error(`${failure} ${why(error)}`);
       return false;
     } finally {
       setBusy(null);
@@ -146,13 +157,14 @@ export default function Preparation({ slug, year, onChange }: { slug: string; ye
     setBusy("new");
     try {
       const task = await addTask(slug, year, title.trim(), due || null, token);
-      if (current.current !== owner) return;
-      setState((previous) => previous.owner !== owner || !previous.tasks ? previous : { ...previous, tasks: [...previous.tasks, task] });
+      if (!active.current) return;
+      read.current?.abort();
+      setState((previous) => !previous.tasks ? previous : { ...previous, tasks: [...previous.tasks, task] });
       setTitle("");
       setDue("");
       onChange?.();
     } catch (error) {
-      if (current.current === owner) toast.error(`Couldn't add your task. ${why(error)}`);
+      if (active.current) toast.error(`Couldn't add your task. ${why(error)}`);
     } finally {
       setBusy(null);
     }

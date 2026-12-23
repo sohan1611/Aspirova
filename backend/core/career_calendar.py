@@ -6,17 +6,18 @@ watch notices use. A date is only ever placed on a day when its source states on
 """
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from core import models
 from core.config import get_settings
 from core.hiring_calendar import IST, calendar_zone
+from core.programme_requirements import source_tasks
 from core.programme_watches import programme_state
 from core.timeutil import as_utc
 
@@ -29,6 +30,7 @@ MAX_FEED_EVENTS = 500
 REMINDER_DAYS = 3
 REMINDER_PREFERENCE = "career_reminders"
 UID_DOMAIN = "aspirova.org"
+_ICAL_CONTROLS = dict.fromkeys([*range(9), 11, 12, *range(14, 32), 127])
 
 Kind = Literal["opens", "closes", "listing", "task"]
 Reason = Literal["estimate", "month", "rolling", "not_announced", "no_deadline"]
@@ -51,6 +53,7 @@ class Entry:
     calendar_item: str | None = None
     opportunity_slug: str | None = None
     task_id: int | None = None
+    source_key: str | None = None
     context: str | None = None
 
     @property
@@ -85,6 +88,11 @@ class CareerCalendar:
     undated: list[Undated] = field(default_factory=list)
 
 
+def tables_ready(session: Session) -> bool:
+    # The migration creates both tables in the same transaction.
+    return session.scalar(select(func.to_regclass("calendar_feeds").is_not(None))) is True
+
+
 def _uid(name: str) -> str:
     # The same identity the single-event export writes, so importing both gives one event.
     return f"{name}@{UID_DOMAIN}"
@@ -106,7 +114,8 @@ def _organiser(programme: models.Programme) -> str | None:
 
 
 def _programme_entries(programme: models.Programme, now: datetime) -> tuple[list[Entry], list]:
-    entries, windows = [], programme_state(programme, now=now)["windows"]
+    entries = []
+    windows = programme_state(programme, now=now, include_cancelled=True)["windows"]
     changed = {edition.year: edition.verified_at for edition in programme.editions}
     for window in windows:
         if window["basis"] != "official":
@@ -121,56 +130,32 @@ def _programme_entries(programme: models.Programme, now: datetime) -> tuple[list
             on, at = stated
             year, occurrence = window["key"].split(":")
             name = f"{programme.slug}-{year}-{occurrence}"
-            entries.append(
-                Entry(
-                    uid=_uid(name if kind == "closes" else f"{name}-opens"),
-                    kind=kind,
-                    title=programme.name,
-                    on=on,
-                    at=at,
-                    timezone=zone,
-                    # The call ended before its published cutoff.
-                    cancelled=(
-                        kind == "closes"
-                        and window["status"] == "closed"
-                        and (at > now if at else on > now.astimezone(IST).date())
-                    ),
-                    changed_at=changed.get(window["year"]),
-                    programme_slug=programme.slug,
-                    edition_year=window["year"],
-                    calendar_item=f"{programme.slug}:{window['key']}",
-                    context=_organiser(programme),
-                )
-            )
-    return entries, windows
-
-
-def _discontinued_entries(programme: models.Programme) -> list[Entry]:
-    entries = []
-    for edition in programme.editions:
-        withdrawn = edition.status == "discontinued" or not programme.is_active
-        if not withdrawn or edition.closes_precision not in CONFIRMED_PRECISIONS:
-            continue
-        if edition.closes_at is None:
-            continue
-        minute = edition.closes_precision == "minute"
-        entries.append(
-            Entry(
-                uid=_uid(f"{programme.slug}-{edition.year}-0"),
-                kind="closes",
+            entry = Entry(
+                uid=_uid(name if kind == "closes" else f"{name}-opens"),
+                kind=kind,
                 title=programme.name,
-                on=edition.closes_at.astimezone(calendar_zone(edition.closes_timezone)).date(),
-                at=as_utc(edition.closes_at) if minute else None,
-                timezone=edition.closes_timezone,
-                cancelled=True,
-                changed_at=edition.verified_at,
+                on=on,
+                at=at,
+                timezone=zone,
+                changed_at=changed.get(window["year"]),
                 programme_slug=programme.slug,
-                edition_year=edition.year,
-                calendar_item=f"{programme.slug}:{edition.year}:0",
+                edition_year=window["year"],
+                calendar_item=f"{programme.slug}:{window['key']}",
                 context=_organiser(programme),
             )
-        )
-    return entries
+            withdrawn = window["stored_status"] == "discontinued" or not programme.is_active
+            # Only while the cutoff is still ahead. The daily refresh also stores "closed"
+            # once a cutoff passes, even when the page could not be checked again.
+            closed_early = (
+                kind == "closes" and window["status"] == "closed" and not is_past(entry, now)
+            )
+            if withdrawn or closed_early:
+                stamp = entry.changed_at or programme.updated_at
+                if withdrawn:
+                    stamp = max(stamp, programme.updated_at)
+                entry = replace(entry, cancelled=True, changed_at=stamp)
+            entries.append(entry)
+    return entries, windows
 
 
 def _undated_programme(programme: models.Programme, windows: list[dict], today: date) -> Undated:
@@ -178,13 +163,15 @@ def _undated_programme(programme: models.Programme, windows: list[dict], today: 
     reason, month = "not_announced", None
     this_month = today.isoformat()[:7]
     for window in windows:
-        if window["status"] == "open" and window["closes_at"] is None:
+        if window["status"] == "open" and window.get("rolling"):
             reason, month = "rolling", None
             break
         months = sorted(
-            value[:7]
-            for value in (window["opens_at"], window["closes_at"])
-            if value and value[:7] >= this_month
+            window[f"{kind}_at"][:7]
+            for kind in ("opens", "closes")
+            if window[f"{kind}_at"]
+            and window[f"{kind}_at"][:7] >= this_month
+            and (window["basis"] != "official" or window[f"{kind}_precision"] == "month")
         )
         if months and (month is None or months[0] < month):
             month = months[0]
@@ -214,7 +201,6 @@ def _listing_date(opportunity: models.Opportunity) -> tuple[date, datetime | Non
 def _collect_programmes(
     session: Session, user_id: uuid.UUID, now: datetime, result: CareerCalendar
 ) -> None:
-    today = now.astimezone(IST).date()
     for programme in session.scalars(
         select(models.Programme)
         .join(models.ProgrammeWatch, models.ProgrammeWatch.programme_id == models.Programme.id)
@@ -222,13 +208,20 @@ def _collect_programmes(
         .where(models.ProgrammeWatch.user_id == user_id)
         .order_by(models.Programme.name, models.Programme.id)
     ):
-        result.entries += _discontinued_entries(programme)
-        if not programme.is_active:
-            continue
         entries, windows = _programme_entries(programme, now)
         result.entries += entries
-        if not any(entry.on >= today and not entry.cancelled for entry in entries):
-            result.undated.append(_undated_programme(programme, windows, today))
+        if not programme.is_active:
+            continue
+        if not any(not is_past(entry, now) and not entry.cancelled for entry in entries):
+            active_windows = [
+                window
+                for window in windows
+                if window["stored_status"] != "discontinued" and window["status"] != "closed"
+            ]
+            if active_windows or not windows:
+                result.undated.append(
+                    _undated_programme(programme, active_windows, now.astimezone(IST).date())
+                )
 
 
 def _collect_listings(
@@ -236,7 +229,11 @@ def _collect_listings(
 ) -> None:
     listing = models.Opportunity
     live = and_(listing.status == "active", listing.closed_at.is_(None))
-    recent = listing.deadline >= now - timedelta(days=PAST_DAYS + 1)
+    stated = listing.deadline_confidence == "explicit"
+    recent = and_(stated, listing.deadline >= now - timedelta(days=PAST_DAYS + 1))
+    undated = or_(
+        listing.deadline.is_(None), listing.deadline_confidence.is_distinct_from("explicit")
+    )
     for opportunity in session.scalars(
         select(listing)
         .join(models.Bookmark, models.Bookmark.opportunity_id == listing.id)
@@ -244,9 +241,9 @@ def _collect_listings(
         .where(
             models.Bookmark.user_id == user_id,
             models.Bookmark.status.not_in(INACTIVE_BOOKMARKS),
-            or_(recent, and_(live, listing.deadline.is_(None))),
+            or_(recent, and_(live, undated)),
         )
-        .order_by(listing.deadline.asc().nulls_last(), listing.id)
+        .order_by(case((stated, listing.deadline)).asc().nulls_last(), listing.id)
         .limit(MAX_LISTINGS)
     ):
         company = opportunity.company.name if opportunity.company else None
@@ -254,24 +251,27 @@ def _collect_listings(
         uid = _uid(opportunity.slug)
         if opportunity.deadline is None or opportunity.deadline_confidence != "explicit":
             passed = opportunity.deadline is not None and as_utc(opportunity.deadline) <= now
-            if is_live and not passed:
+            if is_live:
                 estimated = opportunity.deadline is not None
+                month = opportunity.deadline.strftime("%Y-%m") if estimated and not passed else None
                 result.undated.append(
                     Undated(
                         uid=uid,
                         kind="listing",
                         title=opportunity.title,
                         reason="estimate" if estimated else "no_deadline",
-                        month=opportunity.deadline.strftime("%Y-%m") if estimated else None,
+                        month=month,
                         opportunity_slug=opportunity.slug,
                         context=company,
                     )
                 )
             continue
         on, at, zone = _listing_date(opportunity)
-        closed_early = opportunity.closed_at is not None and as_utc(opportunity.closed_at) < as_utc(
-            opportunity.deadline
+        closed = as_utc(opportunity.closed_at) if opportunity.closed_at is not None else None
+        closed_early = closed is not None and (
+            closed < at if at else closed.astimezone(calendar_zone(zone)).date() < on
         )
+        changed_at = max(opportunity.updated_at, closed) if closed else opportunity.updated_at
         result.entries.append(
             Entry(
                 uid=uid,
@@ -281,7 +281,7 @@ def _collect_listings(
                 at=at,
                 timezone=zone,
                 cancelled=opportunity.status == "withdrawn" or closed_early,
-                changed_at=opportunity.updated_at,
+                changed_at=changed_at,
                 opportunity_slug=opportunity.slug,
                 context=company,
             )
@@ -289,6 +289,7 @@ def _collect_listings(
 
 
 def _collect_tasks(session: Session, user_id: uuid.UUID, result: CareerCalendar) -> None:
+    labels: dict[tuple[int, int], dict[str, str]] = {}
     for item in session.scalars(
         select(models.PreparationItem)
         .options(joinedload(models.PreparationItem.programme))
@@ -299,16 +300,25 @@ def _collect_tasks(session: Session, user_id: uuid.UUID, result: CareerCalendar)
         )
         .order_by(models.PreparationItem.due_on, models.PreparationItem.id)
     ):
+        title = item.title
+        if item.source_key is not None and item.programme.is_active:
+            edition = (item.programme_id, item.edition_year)
+            if edition not in labels:
+                labels[edition] = {
+                    task.key: task.label for task in source_tasks(item.programme, item.edition_year)
+                }
+            title = labels[edition].get(item.source_key, title)
         result.entries.append(
             Entry(
                 uid=_uid(f"task-{item.id}"),
                 kind="task",
-                title=item.title,
+                title=title,
                 on=item.due_on,
                 changed_at=item.updated_at,
                 programme_slug=item.programme.slug,
                 edition_year=item.edition_year,
                 task_id=item.id,
+                source_key=item.source_key,
                 context=item.programme.name,
             )
         )
@@ -320,15 +330,21 @@ def collect(session: Session, user_id: uuid.UUID, now: datetime) -> CareerCalend
     _collect_programmes(session, user_id, now, result)
     _collect_listings(session, user_id, now, result)
     _collect_tasks(session, user_id, result)
-    today = now.astimezone(IST).date()
-    first, last = today - timedelta(days=PAST_DAYS), today + timedelta(days=HORIZON_DAYS)
-    unique = {entry.uid: entry for entry in result.entries if first <= entry.on <= last}
+    unique = {
+        entry.uid: entry
+        for entry in result.entries
+        if -PAST_DAYS <= (entry.on - _local_day(entry, now)).days <= HORIZON_DAYS
+    }
     result.entries = sorted(unique.values(), key=lambda entry: (entry.on, entry.title, entry.uid))
     return result
 
 
 def is_past(entry: Entry, now: datetime) -> bool:
-    return entry.at <= now if entry.at else entry.on < now.astimezone(IST).date()
+    return entry.at <= now if entry.at else entry.on < _local_day(entry, now)
+
+
+def _local_day(entry: Entry, now: datetime) -> date:
+    return now.astimezone(calendar_zone(entry.timezone)).date()
 
 
 def reminders_enabled(user: models.User | None) -> bool:
@@ -341,14 +357,16 @@ def reminder_entries(session: Session, user: models.User, now: datetime) -> list
     """Tasks due and watched programmes closing soon. Saved listings have their own email."""
     if not reminders_enabled(user):
         return []
-    last = now.astimezone(IST).date() + timedelta(days=REMINDER_DAYS)
+    calendar = CareerCalendar()
+    _collect_programmes(session, user.id, now, calendar)
+    _collect_tasks(session, user.id, calendar)
     return [
         entry
-        for entry in collect(session, user.id, now).entries
+        for entry in calendar.entries
         if entry.kind in {"task", "closes"}
         and not entry.cancelled
         and not is_past(entry, now)
-        and entry.on <= last
+        and entry.on <= _local_day(entry, now) + timedelta(days=REMINDER_DAYS)
     ]
 
 
@@ -356,6 +374,7 @@ def reminder_entries(session: Session, user: models.User, now: datetime) -> list
 
 
 def _escape(value: str) -> str:
+    value = value.translate(_ICAL_CONTROLS)
     value = value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
     return value.replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
 
@@ -382,9 +401,8 @@ SUMMARY = {"opens": "Opens", "closes": "Deadline", "listing": "Deadline", "task"
 
 def _event_lines(entry: Entry) -> list[str]:
     url = f"{get_settings().site_url.rstrip('/')}{entry.path}"
-    summary = f"{SUMMARY[entry.kind]}: {entry.title}"
-    if entry.context:
-        summary += f" ({entry.context})"
+    context = f" ({entry.context})" if entry.context else ""
+    summary = f"{SUMMARY[entry.kind]}: {entry.title}{context}"
     if entry.at is None:
         day = entry.on
         dates = [

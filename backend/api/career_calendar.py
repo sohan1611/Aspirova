@@ -9,13 +9,17 @@ import hashlib
 import logging
 import re
 import secrets
+import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session, selectinload
 
 from api.auth import get_current_user
@@ -29,14 +33,44 @@ from core.programme_watches import programme_state
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
 
-router = APIRouter()
+
+class CareerCalendarRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except ProgrammingError as exc:
+                if getattr(exc.orig, "sqlstate", None) != "42P01":
+                    raise
+                raise HTTPException(
+                    status_code=503, detail="Calendar temporarily unavailable"
+                ) from None
+
+        return handle
+
+
+router = APIRouter(route_class=CareerCalendarRoute)
 
 MAX_OWN_TASKS_PER_EDITION = 30
 MAX_ITEMS_PER_USER = 300
 FEED_REQUESTS_PER_TOKEN = 30
 FEED_REQUESTS_PER_IP = 300
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-_FEED_PATH = re.compile(r"(/career-calendar/feed/)[^/?\s\"']+", re.IGNORECASE)
+_FEED_PATH = re.compile(r"/career-calendar/feed/", re.IGNORECASE)
+_LOG_WORD = re.compile(r"[^\s\"']+")
+
+
+def _redact_feed_path(value: str) -> str:
+    # Recognize both the decoded ASGI path and percent-encoded request targets.
+    def redact(match: re.Match[str]) -> str:
+        word = match[0]
+        decoded = unquote(word)
+        path = _FEED_PATH.search(decoded)
+        return f"{decoded[:path.end()]}[redacted]" if path else word
+
+    return _LOG_WORD.sub(redact, value)
 
 
 class FeedTokenFilter(logging.Filter):
@@ -45,11 +79,11 @@ class FeedTokenFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
             record.args = tuple(
-                _FEED_PATH.sub(r"\1[redacted]", value) if isinstance(value, str) else value
+                _redact_feed_path(value) if isinstance(value, str) else value
                 for value in record.args
             )
         if isinstance(record.msg, str):
-            record.msg = _FEED_PATH.sub(r"\1[redacted]", record.msg)
+            record.msg = _redact_feed_path(record.msg)
         return True
 
 
@@ -77,6 +111,7 @@ class CalendarEntry(BaseModel):
     edition_year: int | None
     opportunity_slug: str | None
     task_id: int | None
+    source_key: str | None
 
 
 class UndatedEntry(BaseModel):
@@ -97,6 +132,10 @@ class FeedStatus(BaseModel):
 class CreatedFeed(BaseModel):
     created_at: datetime
     url: str
+
+
+class ReplaceFeed(BaseModel):
+    created_at: datetime
 
 
 class CareerCalendarResponse(BaseModel):
@@ -139,14 +178,23 @@ class TaskChanges(BaseModel):
     @field_validator("note")
     @classmethod
     def _blank_note(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Note contains a null character")
         return (value or "").strip() or None
 
 
 class NewTask(TaskChanges):
     title: Title
 
+    @field_validator("title")
+    @classmethod
+    def _valid_title(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Title contains a null character")
+        return value
 
-class OwnTaskChanges(TaskChanges):
+
+class OwnTaskChanges(NewTask):
     title: Title | None = None
 
 
@@ -173,24 +221,45 @@ async def enforce_planning_write_limit(
 
 
 def _lock_user(db: Session, user: models.User) -> None:
-    # Serialize this reader's writes so two tabs cannot both pass a cap.
-    db.scalar(select(models.User.id).where(models.User.id == user.id).with_for_update())
+    # NO KEY UPDATE serializes writes without conflicting with auth's KEY SHARE.
+    locked = db.scalar(
+        select(models.User.id)
+        .where(models.User.id == user.id, models.User.deleted_at.is_(None))
+        .with_for_update(key_share=True)
+    )
+    if locked is None:
+        raise HTTPException(status_code=401, detail="account_deleted")
 
 
-def _programme_edition(db: Session, slug: str, year: int) -> models.Programme:
+def _programme_edition(
+    db: Session, slug: str, year: int, *, owner_id: uuid.UUID | None = None
+) -> models.Programme:
     programme = db.scalar(
         select(models.Programme)
         .options(selectinload(models.Programme.editions))
-        .where(models.Programme.slug == slug, models.Programme.is_active.is_(True))
+        .where(models.Programme.slug == slug)
     )
-    if programme is None:
+    if programme is None or (not programme.is_active and owner_id is None):
         raise HTTPException(status_code=404, detail="Programme not found")
-    # Standing rules publish cycles that have no stored edition yet.
-    state = programme_state(programme, now=datetime.now(IST))
-    years = {edition.year for edition in programme.editions}
-    if year not in years | {window["year"] for window in state["windows"]}:
-        raise HTTPException(status_code=404, detail="Programme edition not found")
-    return programme
+    if programme.is_active:
+        # Standing rules publish cycles that have no stored edition yet.
+        state = programme_state(programme, now=datetime.now(IST))
+        years = {edition.year for edition in programme.editions}
+        if year in years | {window["year"] for window in state["windows"]}:
+            return programme
+    if owner_id is not None and 2000 <= year <= 2100:
+        saved = db.scalar(
+            select(models.PreparationItem.id)
+            .where(
+                models.PreparationItem.user_id == owner_id,
+                models.PreparationItem.programme_id == programme.id,
+                models.PreparationItem.edition_year == year,
+            )
+            .limit(1)
+        )
+        if saved is not None:
+            return programme
+    raise HTTPException(status_code=404, detail="Programme edition not found")
 
 
 def _source_task(source: SourceTask | None, item: models.PreparationItem | None) -> PreparationTask:
@@ -303,6 +372,7 @@ def get_career_calendar(
                 edition_year=entry.edition_year,
                 opportunity_slug=entry.opportunity_slug,
                 task_id=entry.task_id,
+                source_key=entry.source_key,
             )
             for entry in calendar.entries
             # Past windows and deadlines need no action; an overdue task still does.
@@ -357,7 +427,7 @@ def get_preparation(
     user: models.User = Depends(get_current_user),
 ) -> PreparationList:
     _private(response)
-    programme = _programme_edition(db, slug, year)
+    programme = _programme_edition(db, slug, year, owner_id=user.id)
     items = db.scalars(
         select(models.PreparationItem)
         .where(
@@ -368,7 +438,7 @@ def get_preparation(
         .order_by(models.PreparationItem.created_at, models.PreparationItem.id)
     ).all()
     by_key = {item.source_key: item for item in items if item.source_key is not None}
-    sources = source_tasks(programme, year)
+    sources = source_tasks(programme, year) if programme.is_active else []
     known = {task.key for task in sources}
     return PreparationList(
         programme_slug=programme.slug,
@@ -394,9 +464,10 @@ def update_source_task(
 ) -> PreparationTask:
     """Save the reader's tick, note or date on one source task."""
     _private(response)
-    programme = _programme_edition(db, slug, year)
-    source = next((task for task in source_tasks(programme, year) if task.key == key), None)
     _lock_user(db, user)
+    programme = _programme_edition(db, slug, year, owner_id=user.id)
+    sources = source_tasks(programme, year) if programme.is_active else []
+    source = next((task for task in sources if task.key == key), None)
     item = db.scalar(
         select(models.PreparationItem).where(
             models.PreparationItem.user_id == user.id,
@@ -433,9 +504,10 @@ def update_source_task(
                 key=key, kind="document", label=item.title, basis="suggested", withdrawn=True
             )
         return _source_task(source, None)
+    db.flush()
+    task = _source_task(source, item)
     db.commit()
-    db.refresh(item)
-    return _source_task(source, item)
+    return task
 
 
 @router.post(
@@ -473,9 +545,10 @@ def add_own_task(
     )
     _apply(item, task, datetime.now(UTC))
     db.add(item)
+    db.flush()
+    result = _own_task(item)
     db.commit()
-    db.refresh(item)
-    return _own_task(item)
+    return result
 
 
 def _own_item(db: Session, user: models.User, task_id: int) -> models.PreparationItem:
@@ -507,9 +580,9 @@ def update_own_task(
     if changes.title is not None:
         item.title = changes.title
     _apply(item, changes, datetime.now(UTC))
+    task = _own_task(item)
     db.commit()
-    db.refresh(item)
-    return _own_task(item)
+    return task
 
 
 @router.delete("/career-calendar/tasks/{task_id}", status_code=204)
@@ -536,6 +609,7 @@ def _token_hash(token: str) -> str:
 @router.post("/career-calendar/feed", response_model=CreatedFeed)
 def create_feed(
     response: Response,
+    replace: ReplaceFeed | None = None,
     db: Session = Depends(get_db),
     user: models.User = Depends(enforce_planning_write_limit),
 ) -> CreatedFeed:
@@ -543,11 +617,23 @@ def create_feed(
     _private(response)
     token, now = secrets.token_urlsafe(32), datetime.now(UTC)
     values = {"token_hash": _token_hash(token), "created_at": now}
-    db.execute(
-        insert(models.CalendarFeed)
-        .values(user_id=user.id, **values)
-        .on_conflict_do_update(index_elements=["user_id"], set_=values)
-    )
+    if replace is None:
+        statement = (
+            insert(models.CalendarFeed)
+            .values(user_id=user.id, **values)
+            .on_conflict_do_nothing(index_elements=["user_id"])
+        )
+    else:
+        statement = (
+            update(models.CalendarFeed)
+            .where(
+                models.CalendarFeed.user_id == user.id,
+                models.CalendarFeed.created_at == replace.created_at,
+            )
+            .values(**values)
+        )
+    if db.scalar(statement.returning(models.CalendarFeed.user_id)) is None:
+        raise HTTPException(status_code=409, detail="Your calendar link changed. Reload the page")
     db.commit()
     base = get_settings().api_base_url.rstrip("/")
     return CreatedFeed(created_at=now, url=f"{base}/career-calendar/feed/{token}.ics")
@@ -595,6 +681,7 @@ def read_feed(token: str, request: Request, db: Session = Depends(get_db)) -> Re
                 models.CalendarFeed.token_hash == _token_hash(token),
                 models.User.deleted_at.is_(None),
             )
+            .with_for_update(read=True, key_share=True, of=models.User)
         )
     if user_id is None:
         # One answer for unknown, malformed, replaced and turned-off links.
@@ -602,8 +689,8 @@ def read_feed(token: str, request: Request, db: Session = Depends(get_db)) -> Re
     calendar = career_calendar.collect(db, user_id, datetime.now(UTC))
     body = career_calendar.build_feed(calendar.entries)
     # Revision stamps move on every crawl; only what the reader sees is identity.
-    visible = "\n".join(
-        line for line in body.splitlines() if not line.startswith(("DTSTAMP:", "LAST-MODIFIED:"))
+    visible = "\r\n".join(
+        line for line in body.split("\r\n") if not line.startswith(("DTSTAMP:", "LAST-MODIFIED:"))
     )
     etag = f'W/"{hashlib.sha256(visible.encode()).hexdigest()[:32]}"'
     headers = {
@@ -612,10 +699,19 @@ def read_feed(token: str, request: Request, db: Session = Depends(get_db)) -> Re
         "X-Robots-Tag": "noindex, nofollow",
         "Referrer-Policy": "no-referrer",
     }
-    if etag in {value.strip() for value in request.headers.get("if-none-match", "").split(",")}:
+    validators = {
+        value.strip().removeprefix("W/")
+        for value in request.headers.get("if-none-match", "").split(",")
+    }
+    if "*" in validators or etag.removeprefix("W/") in validators:
         return Response(status_code=304, headers=headers)
     return Response(
         content=body,
         media_type="text/calendar",
         headers={**headers, "Content-Disposition": 'inline; filename="aspirova.ics"'},
     )
+
+
+@router.get("/career-calendar/feed/{token:path}", dependencies=[Depends(enforce_feed_limit)])
+def invalid_feed() -> None:
+    raise HTTPException(status_code=404, detail="Not found")

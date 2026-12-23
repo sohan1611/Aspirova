@@ -1243,6 +1243,12 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Codex: reached its usage limit before changing anything, and the founder asked Claude to continue instead.
 - Verified: full backend and site suites, a phone and desktop browser run signed in and signed out, a revoked link returning 404, the link missing from the API log, and the combined email rendered locally.
 
+## 2026-12-23 10:45 — Review of launch order G (Claude → Codex)
+- Task: find and fix provable bugs in the career calendar and checklists.
+- Codex: fixed about a dozen, including a lock clash between tabs, a late reminder after unwatching, tokens in logs for malformed links, and "Mark done" on official items.
+- Review: corrected one fix that marked passed deadlines as cancelled, and one older test that counted database calls.
+- Verified: all backend and 511 site tests, build, and a signed-in browser run covering mark done, link create, replace and refusal, the reminder switch and failed saves.
+
 ## 2026-12-23 11:20 — Review and fixes for launch order D (Claude → Codex)
 - Task: independent read-only review of the Cloudflare sender, then fix nine of its ten findings here.
 - Codex: a mistyped group no longer stops the API; a late event never settles the wrong email; a Cloudflare-only block no longer stops Resend mail; missing credentials use no budget; short throttles pause minutes, not a day.

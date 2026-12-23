@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from core import email_outbox, models
-from core.career_calendar import REMINDER_PREFERENCE, Entry
+from core.career_calendar import REMINDER_PREFERENCE, Entry, tables_ready
 from core.alert_identity import already_notified, announcement_meta, collapse_duplicates
 from core.config import get_settings
 from core.email_budget import EmailBudget
@@ -238,6 +238,7 @@ def send_closing_soon_alerts(
     cutoff = now + timedelta(days=within_days)
     result = {"users_notified": 0, "opportunities": 0, "failed": 0, "deferred": 0}
     breaker = load_closure_notice_breaker(session, now)
+    calendar_available = tables_ready(session)
 
     for user_id in _candidate_ids(session, now, cutoff):
         metrics.recipients_processed += 1
@@ -258,11 +259,15 @@ def send_closing_soon_alerts(
             pending = collect_saved_listing_changes(session, user, now, breaker=breaker)
             reserved = email_outbox.reserved_notification_ids(session, user.id)
             pending = [(row, o) for row, o in pending if row.id not in reserved]
-            reminders = [
-                (row, entry)
-                for row, entry in collect_career_reminders(session, user, now)
-                if row.id not in reserved
-            ]
+            reminders = (
+                [
+                    (row, entry)
+                    for row, entry in collect_career_reminders(session, user, now)
+                    if row.id not in reserved
+                ]
+                if calendar_available
+                else []
+            )
             wants_saved = wants(user, "closing_soon")
             if not wants_saved and not reminders:
                 continue
@@ -299,6 +304,10 @@ def send_closing_soon_alerts(
             preference = "closing_soon" if has_saved else REMINDER_PREFERENCE
             unsubscribe_key = SAVED_AND_CAREER if has_saved and career else preference
             unsub_url = unsubscribe_url(user.id, unsubscribe_key)
+            if career and not unsub_url:
+                metrics.selector_errors += 1
+                result["failed"] += 1
+                continue
             subject, html = render_closing_soon(
                 opportunities,
                 now,

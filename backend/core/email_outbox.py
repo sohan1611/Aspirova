@@ -232,11 +232,14 @@ def enqueue(
             return existing
         if email_policy.is_expired(existing, now):
             _expire_row(session, existing, now, metrics)
-        if existing.status != "suppressed" or existing.delivery_status != "expired":
+        if existing.status != "suppressed" or existing.delivery_status not in {
+            "expired",
+            "cancelled",
+        }:
             return existing
-        # A still-eligible alert can reuse its listing identity, with new content
-        # and a fresh provider key. Concurrent selectors follow the same chain.
-        key = dedupe_key(address, kind, [key, "after_expiry", existing.id])
+        # A still-eligible alert can be composed again after a definite expiry or cancellation.
+        reason = "after_expiry" if existing.delivery_status == "expired" else "after_cancellation"
+        key = dedupe_key(address, kind, [key, reason, existing.id])
     if policy.supersedes:
         candidates = select(Outbox.id, literal("superseded").label("reason")).where(
             Outbox.recipient == address,
@@ -534,6 +537,14 @@ def _recipient_withdrew(
     return bool(user is None or user.deleted_at is not None or opted_out or search_removed)
 
 
+def _cancel_notice(session: Session, row: models.EmailOutbox, now: datetime) -> None:
+    row.status = "suppressed"
+    row.delivery_status = "cancelled"
+    row.updated_at = now
+    row.last_error = "Cancelled because a notice was withdrawn or unwatched"
+    _receipt_status(session, row, "suppressed")
+
+
 def _settle_without_sending(
     session: Session,
     row: models.EmailOutbox,
@@ -561,10 +572,7 @@ def _settle_without_sending(
     if row.next_attempt_at > now:
         return False
     if _notices_cancelled(session, row, now):
-        row.status = "suppressed"
-        row.updated_at = now
-        row.last_error = "Cancelled because a notice was withdrawn or unwatched"
-        _receipt_status(session, row, "suppressed")
+        _cancel_notice(session, row, now)
         return False
     if session.get(models.EmailSuppression, address):
         row.status = "suppressed"
@@ -734,7 +742,7 @@ def _commit_lease(
 
 
 def _relock_leased(
-    session: Session, row_id: int, address: str, lease: _Lease
+    session: Session, row_id: int, address: str, lease: _Lease, now: datetime
 ) -> models.EmailOutbox | None:
     """Lock the recipient and row again, or end the transaction and return None.
 
@@ -742,12 +750,15 @@ def _relock_leased(
     after the lease committed.
     """
     _address_lock(session, address)
+    user = None
     # Deletion waits for this lock through the HTTP call and acceptance commit.
     if lease.user_id is not None:
         user = session.scalar(
             select(models.User)
             .where(models.User.id == lease.user_id)
-            .with_for_update(read=True, key_share=True)
+            # Closing-soon payloads must also serialize with opt-out, unwatch
+            # and checklist changes through submission. Auth KEY SHARE still fits.
+            .with_for_update(read=True, key_share=lease.kind != "closing_soon")
             .execution_options(populate_existing=True)
         )
         if user is None or (user.deleted_at is not None and lease.kind != "account_deleted"):
@@ -765,6 +776,18 @@ def _relock_leased(
     if session.get(models.EmailSuppression, address):
         row.status = "suppressed"
         _receipt_status(session, row, "suppressed")
+        session.commit()
+        return None
+    if row.kind == "closing_soon" and (
+        _recipient_withdrew(row, user, None) or _notices_cancelled(session, row, now)
+    ):
+        _cancel_notice(session, row, now)
+        row.uncertain_since = lease.prior_uncertainty
+        row.lease_token = None
+        row.lease_until = None
+        attempt = session.get(models.EmailAttempt, (row.id, lease.number))
+        attempt.outcome = "cancelled"
+        attempt.finished_at = now
         session.commit()
         return None
     return row
@@ -990,8 +1013,11 @@ def attempt_delivery(
         search_id = row.effects.get("saved_search_id")
         search = session.get(models.SavedSearch, search_id) if search_id else None
         if _recipient_withdrew(row, user, search):
-            row.status = "suppressed"
-            _receipt_status(session, row, "suppressed")
+            if row.kind == "closing_soon":
+                _cancel_notice(session, row, now)
+            else:
+                row.status = "suppressed"
+                _receipt_status(session, row, "suppressed")
             session.commit()
             return False
     _close_lost_attempt(session, row, now)
@@ -1049,7 +1075,7 @@ def attempt_delivery(
         return False
     lease = _commit_lease(session, row, settings, now, provider)
 
-    row = _relock_leased(session, row_id, address, lease)
+    row = _relock_leased(session, row_id, address, lease, delivery_now or utcnow())
     if row is None:
         return False
     result = _call_provider(sender or send_email, lease, metrics)

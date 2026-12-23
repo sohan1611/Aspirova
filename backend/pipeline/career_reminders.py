@@ -9,7 +9,7 @@ is a new row. Saved listings are left to the closing-soon selection itself.
 from datetime import datetime
 from html import escape
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from core import models
@@ -27,16 +27,22 @@ def collect_career_reminders(
     """Record each reminder once and return those whose email is still owed."""
     if not reminders_enabled(user):
         return []
+    live = {(entry.uid, entry.date_key): entry for entry in reminder_entries(session, user, now)}
+    if not live:
+        return []
     existing = {
         ((row.meta or {}).get("uid"), (row.meta or {}).get("date")): row
         for row in session.scalars(
             select(models.Notification).where(
                 models.Notification.user_id == user.id,
                 models.Notification.type == REMINDER_TYPE,
+                tuple_(
+                    models.Notification.meta["uid"].as_string(),
+                    models.Notification.meta["date"].as_string(),
+                ).in_(list(live)),
             )
         )
     }
-    live = {(entry.uid, entry.date_key): entry for entry in reminder_entries(session, user, now)}
     pending = []
     for key, entry in live.items():
         row = existing.get(key)
@@ -64,9 +70,6 @@ def collect_career_reminders(
             row.meta = {**(row.meta or {}), "email_pending": True}
         if row.meta.get("email_pending"):
             pending.append((row, entry))
-    for key, row in existing.items():
-        if key not in live and (row.meta or {}).get("email_pending"):
-            row.meta = {**row.meta, "email_pending": False}
     session.flush()
     return pending
 
