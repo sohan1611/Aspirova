@@ -40,7 +40,7 @@ from core.opportunity_filters import (
     role_signal_filters,
     student_rank_expression,
 )
-from api.opportunity_loading import opportunity_list_load_options
+from api.opportunity_loading import load_opportunity_page
 from api.schemas import OpportunityListItem, SearchResponse
 from api.search_suggestions import corrected_query
 from core import models
@@ -81,8 +81,9 @@ def _match_strength(q: str):
     }
     # The search vector gives title and company weight A. plainto_tsquery uses
     # the same English normalization as search and requires every surviving term.
-    title_company = func.ts_filter(
-        models.Opportunity.search_tsv, literal_column("'{A}'::\"char\"[]")
+    title_company = func.coalesce(
+        models.Opportunity.heading_tsv,
+        func.ts_filter(models.Opportunity.search_tsv, literal_column("'{A}'::\"char\"[]")),
     )
     all_terms_match = title_company.op("@@")(func.plainto_tsquery("english", q))
     if categories:
@@ -135,6 +136,44 @@ def _search_ordering(sort: str, relevance, student_first: bool = False, *, q: st
             ordering.append(competition_prize_expression().desc().nullslast())
     ordering.extend([relevance.desc(), models.Opportunity.id.desc()])
     return ordering
+
+
+def _page_ids(
+    db: Session, filters: list, ordering: list, relevance, offset: int, limit: int
+) -> list[int]:
+    """One page of `ordering`, which ends with text relevance and then the id.
+
+    Relevance reads a listing's whole search text, and a common word matches thousands
+    of listings. So place every match by the cheap keys first, then compute relevance
+    only for ties that reach into the page.
+    """
+    keys = ordering[:-2]
+    placed = (
+        select(
+            models.Opportunity.id,
+            func.rank().over(order_by=keys).label("first"),
+            # The default window frame counts every row up to and including the ties.
+            func.count().over(order_by=keys).label("last"),
+        )
+        .where(*filters)
+        .subquery()
+    )
+    tied = func.row_number().over(
+        partition_by=placed.c.first, order_by=[relevance.desc(), placed.c.id.desc()]
+    )
+    page = (
+        select(placed.c.id, (placed.c.first - 1 + tied).label("position"))
+        .join(models.Opportunity, models.Opportunity.id == placed.c.id)
+        .where(placed.c.first <= offset + limit, placed.c.last > offset)
+        .subquery()
+    )
+    return list(
+        db.scalars(
+            select(page.c.id)
+            .where(page.c.position > offset, page.c.position <= offset + limit)
+            .order_by(page.c.position)
+        )
+    )
 
 
 def search_base_filters(
@@ -339,14 +378,7 @@ def search_opportunities(
     # at rank 0, or share an identical trigram score) and Postgres gives no
     # ordering guarantee among tied rows across separate paginated queries
     # (same class of bug as api/feed.py's pagination - verified there).
-    query = (
-        select(models.Opportunity)
-        .options(*opportunity_list_load_options())
-        .where(*base_filters, predicate)
-        .order_by(*_search_ordering(sort, relevance, student_first, q=q))
-        .offset(offset)
-        .limit(limit)
-    )
-    opportunities = db.execute(query).unique().scalars().all()
-    items = [OpportunityListItem.from_model(opportunity) for opportunity in opportunities]
+    ordering = _search_ordering(sort, relevance, student_first, q=q)
+    ids = _page_ids(db, [*base_filters, predicate], ordering, relevance, offset, limit)
+    items = [OpportunityListItem.from_model(row) for row in load_opportunity_page(db, ids)]
     return SearchResponse(items=items, total=total, query=q)

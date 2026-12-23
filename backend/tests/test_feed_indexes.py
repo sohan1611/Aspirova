@@ -31,7 +31,7 @@ def plan_connection(engine):
         yield connection
 
 
-def test_open_opportunity_filters_use_student_visible_index(plan_connection):
+def test_open_opportunity_filters_use_searchable_index(plan_connection):
     # On a small table these cost about the same, so leave one candidate. Rolled back on exit.
     plan_connection.execute(text("SET LOCAL lock_timeout = '10s'"))
     # A bitmap scan would also print the index predicate, as its recheck condition.
@@ -41,7 +41,7 @@ def test_open_opportunity_filters_use_student_visible_index(plan_connection):
     query = select(Opportunity.id).where(*open_opportunity_filters(), Opportunity.category == "job")
     plan = "\n".join(plan_connection.scalars(_Explain(query)))
 
-    assert "ix_opportunities_student_visible" in plan, plan
+    assert "ix_opportunities_searchable" in plan, plan
     assert "eligible_experienced_only" not in plan, plan
     assert "School Students" not in plan, plan
 
@@ -80,7 +80,7 @@ def test_feed_indexes_are_valid(engine):
                       AND c.relname IN (:visibility_index, :title_index)
                 """),
                 {
-                    "visibility_index": "ix_opportunities_student_visible",
+                    "visibility_index": "ix_opportunities_searchable",
                     "title_index": "ix_opportunities_title_simple",
                 },
             )
@@ -89,6 +89,6 @@ def test_feed_indexes_are_valid(engine):
         )
 
     assert indexes == {
-        "ix_opportunities_student_visible": True,
+        "ix_opportunities_searchable": True,
         "ix_opportunities_title_simple": True,
     }
