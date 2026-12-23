@@ -3,11 +3,15 @@ locally). Every secret and tunable comes through ``get_settings()``; nothing
 is hard-coded (Doc 08 sec 2).
 """
 
+import logging
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+CLOUDFLARE_GROUPS = {"alerts", "account", "digest"}
 
 
 class Settings(BaseSettings):
@@ -151,6 +155,7 @@ class Settings(BaseSettings):
     email_from_name: str = ""
     email_digest_from_address: str = ""
     email_cloudflare_groups: str = ""
+    _unknown_cloudflare_groups: tuple[str, ...] = PrivateAttr(default=())
     # Free-plan application cap; leave headroom for external Auth SMTP.
     email_daily_budget: int = Field(default=85, ge=0)
     email_digest_reserve: int = Field(default=10, ge=0)
@@ -167,19 +172,34 @@ class Settings(BaseSettings):
     # a public marketing page) but logged instead of emailed.
     waitlist_notify_email: str = ""
 
-    @field_validator("email_cloudflare_groups")
-    @classmethod
-    def validate_cloudflare_groups(cls, value: str) -> str:
-        groups = {part.strip() for part in value.split(",") if part.strip()}
-        if groups - {"alerts", "account", "digest"}:
-            raise ValueError("EMAIL_CLOUDFLARE_GROUPS must contain only alerts, account, digest")
-        return ",".join(sorted(groups))
+    @model_validator(mode="after")
+    def validate_cloudflare_groups(self) -> "Settings":
+        groups = {part.strip() for part in self.email_cloudflare_groups.split(",") if part.strip()}
+        self._unknown_cloudflare_groups = tuple(sorted(groups - CLOUDFLARE_GROUPS))
+        if self._unknown_cloudflare_groups:
+            logger.error(
+                "Ignoring unknown EMAIL_CLOUDFLARE_GROUPS names: %r",
+                self._unknown_cloudflare_groups,
+            )
+        self.email_cloudflare_groups = ",".join(sorted(groups & CLOUDFLARE_GROUPS))
+        return self
+
+    @property
+    def unknown_cloudflare_groups(self) -> tuple[str, ...]:
+        return self._unknown_cloudflare_groups
 
     @field_validator(
-        "email_daily_budget", "email_digest_reserve", "email_alert_reserve", mode="before"
+        "email_daily_budget",
+        "email_digest_reserve",
+        "email_alert_reserve",
+        "email_max_attempts",
+        "email_lease_seconds",
+        mode="before",
     )
     @classmethod
-    def blank_email_budget_default(cls, value, info: ValidationInfo):
+    def parse_email_number(cls, value, info: ValidationInfo):
+        if isinstance(value, str):
+            value = value.strip()
         return cls.model_fields[info.field_name].default if value == "" else value
 
     @property

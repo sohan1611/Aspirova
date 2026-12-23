@@ -7,6 +7,7 @@ Receipts and cursor effects commit with acceptance, including on crash recovery.
 
 import hashlib
 import json
+import logging
 import math
 import random
 import uuid
@@ -27,6 +28,9 @@ from core.email_budget import sent_today, utc_midnight
 
 SAFE_RETRY_WINDOW = timedelta(hours=23)  # Resend expires keys at 24 h; allow clock margin.
 CLOUDFLARE_ACCOUNT_RETRY_DELAY = timedelta(minutes=15)
+CLOUDFLARE_MAX_SHORT_THROTTLE_SECONDS = 15 * 60
+CLOUDFLARE_CONFIGURATION_ERROR = "Cloudflare email credentials or sender are missing"
+logger = logging.getLogger(__name__)
 Sender = Callable[..., bool]
 TERMINAL_FAILURES = ("failed", "dead")
 Outbox = models.EmailOutbox
@@ -48,6 +52,16 @@ class DeliveryMetrics:
     cloudflare_throttled: int = 0
     cloudflare_auth_failures: int = 0
     cloudflare_uncertain: int = 0
+    cloudflare_configuration_errors: int = 0
+
+    def __post_init__(self) -> None:
+        self.cloudflare_digest_pause_until: datetime | None = None
+
+    def counts(self) -> dict[str, int]:
+        counts = asdict(self)
+        if not self.cloudflare_configuration_errors:
+            counts.pop("cloudflare_configuration_errors")
+        return counts
 
     def systemic_failure(self) -> bool:
         return (
@@ -433,8 +447,7 @@ def _accepted(session: Session, row: models.EmailOutbox, provider_id: str, now: 
             search.last_alerted_at = max(search.last_alerted_at or cutoff, cutoff)
 
 
-def backoff(number: int, retry_after: str | None, now: datetime) -> timedelta:
-    seconds = min(3600, 30 * 2 ** min(number - 1, 8)) + random.uniform(0, 15)
+def _retry_after_seconds(retry_after: str | None, now: datetime) -> float | None:
     if retry_after:
         try:
             delay = float(retry_after)
@@ -442,8 +455,17 @@ def backoff(number: int, retry_after: str | None, now: datetime) -> timedelta:
             try:
                 delay = (parsedate_to_datetime(retry_after) - now).total_seconds()
             except (ValueError, TypeError, OverflowError):
-                delay = 0
-        seconds = max(seconds, delay) if math.isfinite(delay) else seconds
+                return None
+        if math.isfinite(delay):
+            return delay
+    return None
+
+
+def backoff(number: int, retry_after: str | None, now: datetime) -> timedelta:
+    seconds = min(3600, 30 * 2 ** min(number - 1, 8)) + random.uniform(0, 15)
+    delay = _retry_after_seconds(retry_after, now)
+    if delay is not None:
+        seconds = max(seconds, delay)
     return timedelta(seconds=seconds)
 
 
@@ -597,7 +619,12 @@ def _settle_cloudflare_uncertainty(session: Session, row: Outbox, now: datetime)
 
 
 def _defer_budget(
-    session: Session, row: Outbox, now: datetime, metrics: DeliveryMetrics | None
+    session: Session,
+    row: Outbox,
+    now: datetime,
+    metrics: DeliveryMetrics | None,
+    *,
+    retry_at: datetime | None = None,
 ) -> None:
     if row.kind == "delivery_test":
         row.status = "failed"
@@ -606,7 +633,7 @@ def _defer_budget(
         row.updated_at = now
         return
     row.status = "queued"
-    row.next_attempt_at = utc_midnight(now) + timedelta(days=1)
+    row.next_attempt_at = retry_at if retry_at is not None else _next_utc_day(now)
     row.updated_at = now
     # Keep the historical deferral marker used by digest fairness ranking.
     for receipt in session.scalars(
@@ -620,6 +647,10 @@ def _defer_budget(
         }
     if metrics is not None:
         metrics.deferred_budget += 1
+
+
+def _next_utc_day(now: datetime) -> datetime:
+    return utc_midnight(now) + timedelta(days=1)
 
 
 def _reserve_budget(
@@ -770,6 +801,19 @@ def _record_result(
     row.updated_at = now
     row.lease_token = None
     row.lease_until = None
+    if result.hard_bounced:
+        attempt.outcome = "permanent"
+        attempt.message = row.last_error = result.message
+        row.provider_id = result.provider_id
+        row.uncertain_since = None
+        row.status = "failed"
+        row.delivery_status = "bounced"
+        row.retryable = False
+        _receipt_status(session, row, "failed")
+        suppress_address(session, row.recipient, "bounced", now)
+        if metrics is not None:
+            metrics.failed_permanent += 1
+        return
     if result.provider_id:
         if metrics is not None:
             metrics.sent += 1
@@ -777,12 +821,6 @@ def _record_result(
         _accepted(session, row, result.provider_id, now)
         if lease.provider == "cloudflare":
             row.uncertain_since = None
-        if result.hard_bounced:
-            row.status = "failed"
-            row.delivery_status = "bounced"
-            row.retryable = False
-            row.last_error = "Provider reported a hard bounce"
-            suppress_address(session, row.recipient, "bounced", now)
         return
     if lease.provider == "cloudflare":
         _record_cloudflare_failure(
@@ -839,8 +877,8 @@ def _record_cloudflare_failure(
         row.delivery_status = "suppressed"
         row.retryable = False
         _receipt_status(session, row, "suppressed")
-        suppress_address(session, row.recipient, "suppressed", now)
         return
+    retry_at = None
     if code == 429:
         # Cloudflare uses 429 for its unpublished daily limit too. Waiting it out
         # must not use up the message's own attempts.
@@ -850,9 +888,20 @@ def _record_cloudflare_failure(
             "cloudflare_throttled_attempts": row.effects.get("cloudflare_throttled_attempts", 0)
             + 1,
         }
+        retry_seconds = _retry_after_seconds(result.retry_after, now)
+        if (
+            retry_seconds is not None
+            and 0 <= retry_seconds <= CLOUDFLARE_MAX_SHORT_THROTTLE_SECONDS
+        ):
+            retry_at = now + timedelta(seconds=retry_seconds)
+        digest_pause_until = retry_at if retry_at is not None else _next_utc_day(now)
+        if metrics is not None:
+            metrics.cloudflare_digest_pause_until = max(
+                metrics.cloudflare_digest_pause_until or now, digest_pause_until
+            )
         if email_policy.provider_group(row.kind) == "digest":
             attempt.outcome = "transient"
-            _defer_budget(session, row, now, metrics)
+            _defer_budget(session, row, now, metrics, retry_at=retry_at)
             return
     transient = (
         code is None
@@ -865,7 +914,11 @@ def _record_cloudflare_failure(
     if metrics is not None:
         metrics.failed_transient += int(transient)
         metrics.failed_permanent += int(not transient)
-    if row.uncertain_since is not None:
+    if lease.prior_uncertainty is not None and transient and not result.uncertain:
+        # The recovery request was refused before acceptance. Keep waiting for
+        # an event from the original attempt while allowing another safe try.
+        row.effects = {**row.effects, "cloudflare_recovery_used": False}
+    elif row.uncertain_since is not None:
         _settle_cloudflare_uncertainty(session, row, now)
         return
     # A rejected token or unready account says nothing about the message. Park it
@@ -877,7 +930,9 @@ def _record_cloudflare_failure(
         if not row.retryable
         else "dead" if setup_failure or lease.number >= attempt_limit else "queued"
     )
-    row.next_attempt_at = now + backoff(lease.number, result.retry_after, now)
+    row.next_attempt_at = (
+        retry_at if retry_at is not None else now + backoff(lease.number, result.retry_after, now)
+    )
     _receipt_status(session, row, "failed")
 
 
@@ -890,7 +945,7 @@ def attempt_delivery(
     metrics: DeliveryMetrics | None = None,
 ) -> bool:
     """One attempt, no sleeping. A committed lease counts even if the process dies."""
-    from core.email_client import send_email
+    from core.email_client import _configured_cloudflare_payload, send_email
 
     delivery_now = now
     settings = get_settings()
@@ -942,6 +997,21 @@ def attempt_delivery(
     if _retire_if_exhausted(session, row, attempt_limit, now):
         session.commit()
         return False
+    if (
+        provider == "cloudflare"
+        and _configured_cloudflare_payload(row.payload, settings, row.kind) is None
+    ):
+        row.status = "queued"
+        row.lease_token = None
+        row.lease_until = None
+        row.last_error = CLOUDFLARE_CONFIGURATION_ERROR
+        row.updated_at = now
+        if metrics is not None:
+            metrics.cloudflare_configuration_errors += 1
+        else:
+            logger.error(CLOUDFLARE_CONFIGURATION_ERROR)
+        session.commit()
+        return False
     # Serialize the cap across every worker AND API process. Recompute under
     # this lock; a per-step budget snapshot alone cannot enforce a global cap.
     session.execute(text("SELECT pg_advisory_xact_lock(702, 85)"))
@@ -953,10 +1023,11 @@ def attempt_delivery(
     if (
         provider == "cloudflare"
         and metrics is not None
-        and metrics.cloudflare_throttled
+        and metrics.cloudflare_digest_pause_until is not None
+        and now < metrics.cloudflare_digest_pause_until
         and email_policy.provider_group(row.kind) == "digest"
     ):
-        _defer_budget(session, row, now, metrics)
+        _defer_budget(session, row, now, metrics, retry_at=metrics.cloudflare_digest_pause_until)
         session.commit()
         return False
     if not _reserve_budget(session, row, settings, now, metrics):
@@ -967,11 +1038,13 @@ def attempt_delivery(
     if row is None:
         return False
     result = _call_provider(sender or send_email, lease, metrics)
+    if delivery_now is None and lease.provider == "cloudflare" and result.code == 429:
+        now = utcnow()
     _record_result(
         session, row, lease, result, attempt_limit=attempt_limit, now=now, metrics=metrics
     )
     session.commit()
-    return result.provider_id is not None
+    return result.provider_id is not None and not result.hard_bounced
 
 
 def send(
@@ -1064,7 +1137,7 @@ def drain(
         if deadline is not None and monotonic() >= deadline:
             break
         attempt_delivery(session, row_id, now=delivery_now, sender=sender, metrics=metrics)
-    return asdict(metrics)
+    return metrics.counts()
 
 
 def queue_health(session: Session, *, now: datetime | None = None) -> tuple[dict, int]:

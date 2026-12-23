@@ -7,6 +7,7 @@ from dataclasses import asdict
 from sqlalchemy.orm import Session
 
 from core.cloudflare_email_events import pull_events
+from core.config import get_settings
 from core.db import make_engine
 
 
@@ -14,6 +15,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pull", action="store_true", required=True)
     parser.parse_args()
+    if not get_settings().cloudflare_email_queue_id.strip():
+        return
     try:
         with Session(make_engine()) as session:
             counts = pull_events(session)

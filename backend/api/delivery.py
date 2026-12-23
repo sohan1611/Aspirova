@@ -73,6 +73,11 @@ def delivery_health(db: Session = Depends(get_db)) -> dict:
         "errors": errors,
         "delivery": delivery,
         "providers": provider_health(db, now),
+        **(
+            {"unknown_cloudflare_groups": settings.unknown_cloudflare_groups}
+            if settings.unknown_cloudflare_groups
+            else {}
+        ),
         "suppression_count": db.scalar(select(func.count()).select_from(models.EmailSuppression)),
         "budget_used_today": sent_today(db, now),
         "budget": settings.email_daily_budget,
@@ -134,6 +139,7 @@ border-bottom:1px solid #ddd}input,button{font:inherit;padding:.5rem}pre{white-s
 <h1>Email delivery health</h1><p>Last 7 days. Delivery and error counts.</p>
 <form id="login"><label>Admin token <input id="token" type="password" autocomplete="off" required></label>
 <button>Load / refresh</button></form><p id="summary" role="status"></p>
+<p id="config-warning"></p>
 <h2>Status by kind</h2><table><thead><tr><th>Kind</th><th>Status</th><th>Count</th></tr></thead>
 <tbody id="counts"></tbody></table><h2>Errors by code</h2>
 <table><thead><tr><th>Kind</th><th>Vendor code</th><th>Count</th></tr></thead>
@@ -145,11 +151,14 @@ for(const value of valuesRow){const td=document.createElement('td');td.textConte
 tr.append(td)}body.append(tr)}}
 document.getElementById('login').addEventListener('submit',async event=>{event.preventDefault();
 const status=document.getElementById('summary');
+const warning=document.getElementById('config-warning');warning.textContent='';
 try{const response=await fetch('/admin/delivery',{cache:'no-store',headers:{
 Authorization:'Bearer '+document.getElementById('token').value}});
 if(!response.ok)throw new Error('Request failed ('+response.status+')');const data=await response.json();
 status.textContent='Budget today: '+data.budget_used_today+' / '+data.budget+
 '; digest reserve: '+data.digest_reserve+'; suppressed addresses: '+data.suppression_count;
+const unknown=data.unknown_cloudflare_groups;
+if(unknown?.length)warning.textContent=`Ignored Cloudflare email groups: ${unknown.join(', ')}`;
 rows('counts',data.counts.map(r=>[r.kind,r.status,r.count]));
 rows('errors',data.errors.map(r=>[r.kind,r.code,r.count]));
 document.getElementById('delivery').textContent=JSON.stringify(data.providers,null,2);

@@ -1215,6 +1215,12 @@ RESULT (source expansion, live): SmartRecruiters seeded to production and the Ti
 - Claude: reviewed it line by line; a token or permission problem now parks mail for recovery instead of losing it; throttling no longer uses up an email's retries; the worker collects events before sending; added workflow settings, the drill, tests and docs.
 - Verified: fake HTTP only, two broken-rule checks caught by the tests. No real email sent.
 
+## 2026-12-23 11:20 — Review and fixes for launch order D (Claude → Codex)
+- Task: independent read-only review of the Cloudflare sender, then fix nine of its ten findings here.
+- Codex: a mistyped group no longer stops the API; a late event never settles the wrong email; a Cloudflare-only block no longer stops Resend mail; missing credentials use no budget; short throttles pause minutes, not a day.
+- Review: read in full, no corrections. The tenth finding came from order G and is fixed there.
+- Verified: full backend suite. No live Cloudflare send yet.
+
 ## 2026-12-23 18:10 — Work order: feed indexes (Claude → Codex)
 - Task: two concurrent indexes so job lists and similar jobs stop unpacking long stored text, with plan tests.
 - Codex: migration `d4e7c2a9b6f1`, model declarations, three tests, a decision row.

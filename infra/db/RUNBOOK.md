@@ -557,7 +557,14 @@ Set the same values in GitHub Actions and on Render, because both send email:
 | `EMAIL_CLOUDFLARE_GROUPS` | variable | `alerts`, then `alerts,account`, then `alerts,account,digest` |
 
 `EMAIL_DAILY_BUDGET`, `EMAIL_DIGEST_RESERVE` and `EMAIL_ALERT_RESERVE` are GitHub
-variables too. Unset means 85, 10 and 3. Render needs the same numbers if they change.
+variables too. Unset or blank means 85, 10 and 3. Render needs the same numbers if
+they change. Unknown group names are ignored and shown on the delivery page and
+in `delivery_health counts`. Valid groups still take effect.
+
+Missing credentials or sender settings leave mail queued without using a budget
+slot or a send attempt. Fix the settings and let the next run pick up the mail.
+Scheduled senders, including the overdue report reminder, collect events before
+sending when the queue ID is set.
 
 ```text
 uv run python -m scripts.send_test_email --to <address> --provider cloudflare          # dry run

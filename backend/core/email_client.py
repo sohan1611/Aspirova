@@ -1,5 +1,6 @@
 """Public mail seam: durable outbox by default, transport only with a lease."""
 
+import logging
 import uuid
 from email.utils import parseaddr
 
@@ -10,7 +11,9 @@ from core import email_policy
 from core.config import Settings, get_settings
 from core.email_outbox import ProviderResult
 
+logger = logging.getLogger(__name__)
 CLOUDFLARE_API = "https://api.cloudflare.com/client/v4/accounts"
+CLOUDFLARE_RECIPIENT_LISTS = ("delivered", "queued", "permanent_bounces", "suppressed_recipients")
 CLOUDFLARE_HEADERS = {
     "auto-submitted",
     "list-id",
@@ -97,7 +100,7 @@ def send_email(
             engine.dispose()
 
     active.result = _transport(active.payload, active.key, active.provider, active.kind)
-    return active.result.provider_id is not None
+    return active.result.provider_id is not None and not active.result.hard_bounced
 
 
 def _transport(
@@ -178,20 +181,27 @@ def _has_recipient(result: dict, field: str, recipient: str) -> bool:
     )
 
 
-def _send_cloudflare(payload: dict, settings: Settings, kind: str) -> ProviderResult:
+def _configured_cloudflare_payload(payload: dict, settings: Settings, kind: str) -> dict | None:
     body = _cloudflare_payload(payload, settings, kind)
-    if not (
+    if (
         settings.cloudflare_email_account_id.strip()
         and settings.cloudflare_email_api_token.strip()
         and body["from"]
         and (not isinstance(body["from"], dict) or body["from"]["address"])
         and body.get("reply_to", True)
     ):
+        return body
+    return None
+
+
+def _send_cloudflare(payload: dict, settings: Settings, kind: str) -> ProviderResult:
+    body = _configured_cloudflare_payload(payload, settings, kind)
+    if body is None:
         return ProviderResult(code=503, message="Email provider is not configured", uncertain=False)
     try:
         response = httpx.post(
-            f"{CLOUDFLARE_API}/{settings.cloudflare_email_account_id}/email/sending/send",
-            headers={"Authorization": f"Bearer {settings.cloudflare_email_api_token}"},
+            f"{CLOUDFLARE_API}/{settings.cloudflare_email_account_id.strip()}/email/sending/send",
+            headers={"Authorization": f"Bearer {settings.cloudflare_email_api_token.strip()}"},
             json=body,
             timeout=20,
         )
@@ -203,6 +213,7 @@ def _send_cloudflare(payload: dict, settings: Settings, kind: str) -> ProviderRe
         data = response.json()
     except ValueError:
         data = None
+    response_type = type(data).__name__
     if not isinstance(data, dict):
         data = {}
     status = response.status_code
@@ -216,14 +227,37 @@ def _send_cloudflare(payload: dict, settings: Settings, kind: str) -> ProviderRe
                 suppressed=True,
                 uncertain=False,
             )
-        provider_id = result.get("message_id")
-        if isinstance(provider_id, str) and provider_id.strip("<> \t\r\n"):
+        message_id = result.get("message_id")
+        provider_id = (
+            message_id if isinstance(message_id, str) and message_id.strip("<> \t\r\n") else None
+        )
+        if _has_recipient(result, "permanent_bounces", recipient):
             return ProviderResult(
                 code=status,
                 provider_id=provider_id,
-                hard_bounced=_has_recipient(result, "permanent_bounces", recipient),
+                message="Provider reported a hard bounce",
+                hard_bounced=True,
                 uncertain=False,
             )
+        if provider_id and (
+            _has_recipient(result, "delivered", recipient)
+            or _has_recipient(result, "queued", recipient)
+        ):
+            return ProviderResult(code=status, provider_id=provider_id, uncertain=False)
+    if status == 200:
+        fields = ("message_id", *CLOUDFLARE_RECIPIENT_LISTS)
+        shape = {}
+        if isinstance(result, dict):
+            for field in fields:
+                value = result.get(field)
+                shape[field] = len(value) if isinstance(value, list) else type(value).__name__
+        logger.warning(
+            "Cloudflare Email acceptance uncertain. Response type=%s success=%s result type=%s fields=%s",
+            response_type,
+            data.get("success") is True,
+            type(result).__name__,
+            shape,
+        )
     errors = data.get("errors")
     vendor_code = (
         next(
@@ -246,7 +280,7 @@ def _send_cloudflare(payload: dict, settings: Settings, kind: str) -> ProviderRe
             vendor_code, f"Cloudflare Email HTTP {status}; details redacted"
         ),
         retry_after=response.headers.get("Retry-After"),
-        uncertain=not 400 <= status < 500,
+        uncertain=status == 408 or not 400 <= status < 500,
         suppressed=status == 400 and vendor_code == 10205,
     )
 

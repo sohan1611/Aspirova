@@ -4,17 +4,21 @@ import base64
 import binascii
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from time import monotonic
 
 import httpx
-from sqlalchemy import select, func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
 from core.email_client import CLOUDFLARE_API
-from core.email_events import EmailEvent, apply_cloudflare_event, normalize_message_id
+from core.email_events import (
+    RECONCILIATION_WINDOW,
+    EmailEvent,
+    apply_cloudflare_event,
+    normalize_message_id,
+)
 
 EVENT_PREFIX = "cf.email.sending.message."
 EVENT_TYPES = {"delivered", "deferred", "bounced", "failed", "rejected", "complained"}
@@ -62,6 +66,9 @@ def _decode(message: dict) -> EmailEvent:
     occurred_at = datetime.fromisoformat(_required_text(metadata.get("eventTimestamp")))
     if occurred_at.tzinfo is None:
         raise ValueError("Missing email event time zone")
+    occurred_at = occurred_at.astimezone(UTC)
+    if occurred_at < datetime.min.replace(tzinfo=UTC) + RECONCILIATION_WINDOW:
+        raise ValueError("Email event time is out of range")
     message_id = _required_text(normalize_message_id(_required_text(data.get("messageId"))))
     subject = data.get("subject")
     if subject is not None and (not isinstance(subject, str) or "\0" in subject):
@@ -138,7 +145,7 @@ def pull_events(session: Session) -> PullCounts:
                     continue
                 try:
                     receipt = _decode(message)
-                except (ValueError, UnicodeError, binascii.Error, RecursionError):
+                except (ValueError, OverflowError, binascii.Error, RecursionError):
                     counts.malformed += 1
                 else:
                     try:
@@ -148,7 +155,7 @@ def pull_events(session: Session) -> PullCounts:
                         session.execute(select(func.set_config("statement_timeout", "400ms", True)))
                         outcome = apply_cloudflare_event(session, receipt)
                         session.commit()
-                    except SQLAlchemyError:
+                    except Exception:
                         session.rollback()
                         counts.errors += 1
                         retries.append({"lease_id": lease})

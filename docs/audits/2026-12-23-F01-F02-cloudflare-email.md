@@ -17,7 +17,7 @@ At the free allowance each reader gets a digest about every four days. The appli
 
 ## How the switch works
 
-`EMAIL_CLOUDFLARE_GROUPS` lists the groups that Cloudflare sends. Blank means Resend sends everything.
+`EMAIL_CLOUDFLARE_GROUPS` lists the groups that Cloudflare sends. Blank means Resend sends everything. Unknown names are ignored and reported in the logs, on the delivery page and in `delivery_health counts`. Valid names still take effect.
 
 | Group | Emails |
 |---|---|
@@ -25,7 +25,7 @@ At the free allowance each reader gets a digest about every four days. The appli
 | `account` | payment, waitlist, report and account emails |
 | `digest` | daily digest and weekly report |
 
-A group that is switched without working credentials waits in the queue. It never falls back to the other provider, because that could send the same email twice.
+A group with missing credentials or sender settings waits in the queue without using a budget slot or recording an attempt. The run reports the configuration error. It never falls back to the other provider, because that could send the same email twice.
 
 Sign-up and password emails do not pass through this code. Supabase sends them over SMTP and they move separately.
 
@@ -35,11 +35,14 @@ Resend accepts a key that makes a retry safe. Cloudflare has no such key, so the
 
 | What happened | What we do |
 |---|---|
-| Could not connect, or Cloudflare refused the request | Nothing was sent. Retry normally. |
-| No answer, a server error, or our worker crashed mid-send | It may have been sent. Alerts and digests are not sent again. Account mail is sent once more after 15 minutes if no delivery event has settled it. |
-| Rate or daily limit reached (429) | Digests wait for the next day and go first. Alerts and account mail retry later. These waits do not use up an email's retry limit. |
+| Could not connect, or Cloudflare definitely refused the request and it can be retried | Retry normally. An account recovery remains available. |
+| No answer, a server error, or our worker crashed mid-send | It may have been sent. Alerts and digests are not sent again. Account mail is eligible for one recovery after 15 minutes if no delivery event has settled it. A recovery with an uncertain result or an abandoned lease uses that chance. |
+| Rate or daily limit reached (429) | A usable `Retry-After` of up to 15 minutes sets when the email can retry. Otherwise digests wait until the next UTC day, and alerts and account mail use their existing backoff. Throttling does not use up an email's retry limit. |
 | Token, permission or account problem (401, 403, 404) | The email is parked and the run logs an error. `delivery_health requeue --apply` sends it once the setup is fixed. |
-| Cloudflare says the reader is suppressed or has bounced | We record it and stop writing to that address. |
+| Cloudflare says the message is suppressed | We mark that message suppressed. |
+| Cloudflare reports a hard bounce | We record the bounce and stop writing to that address. |
+
+An HTTP 200 confirms a send when the response has a message ID and lists the intended recipient under `delivered` or `queued`. If acceptance is unclear, the log shows response types and list sizes.
 
 An email whose last attempt on Resend was uncertain is retried on Resend only, with its original key, even after its group has moved.
 
@@ -47,11 +50,12 @@ A second receipt is better than a missing one, which is why account mail gets th
 
 ## Delivery events
 
-Cloudflare puts delivery events on the queue `aspirova-email-events`, which keeps them for 14 days. Each notification run collects them before it sends anything. A queue outage logs a warning and sending continues.
+Cloudflare puts delivery events on the queue `aspirova-email-events`, which keeps them for 14 days. Each notification run, including the overdue report reminder, collects waiting events before sending. Collection skips a blank queue ID. A queue outage is reported and sending continues.
 
-- Hard bounces, complaints and suppressions stop future email to that address. This includes bounces of Supabase's own sign-in emails.
+- Hard bounces and complaints stop future email to that address. This includes hard bounces of Supabase's own sign-in emails. A Cloudflare suppression event applies to the matching message only.
 - Soft bounces and spam rejections mark the email as failed but do not block the reader.
-- Cloudflare's documentation shows event ids in a different form from the ids in its send reply. Both are compared without brackets, then without the domain. The run reports how many events matched nothing. Check that count after the first real send.
+- Cloudflare's documentation shows event ids in a different form from the ids in its send reply. Both are compared without brackets, then without the domain. If the ID is unknown, the address and subject must identify exactly one uncertain Cloudflare attempt in the preceding 24 hours, with no later Cloudflare attempt for that pair. Other events are stored as unmatched. Check the unmatched count after the first real send.
+- Malformed events with a queue lease, including out-of-range timestamps, are counted and acknowledged. The remaining events in the batch are processed.
 
 `/admin/delivery` and `delivery_health counts` now show sent, delivered, bounced, complained, deferred and uncertain emails for each provider over seven days, and the time of the last event.
 

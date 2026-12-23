@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -21,7 +21,7 @@ DELIVERY_PRIORITY = {
     "complained": 4,
 }
 CLOUDFLARE_EVENT_PREFIX = "cloudflare/"
-RECONCILIATION_WINDOW = timedelta(minutes=10)
+RECONCILIATION_WINDOW = timedelta(hours=24)
 Outbox = models.EmailOutbox
 Attempt = models.EmailAttempt
 
@@ -111,24 +111,30 @@ def _cloudflare_row(session: Session, receipt: EmailEvent, address: str) -> Outb
             return candidates[0] if len(candidates) == 1 else None
     if receipt.subject is None or receipt.occurred_at is None:
         return None
-    candidates = session.scalars(
-        query.where(
-            Outbox.provider_id.is_(None),
-            Outbox.uncertain_since.is_not(None),
+    # Count attempts, including two attempts on the same intent. A later
+    # submission also rules out fallback, since the event predates it.
+    candidates = session.execute(
+        select(Outbox, Attempt.started_at)
+        .join(Attempt, Attempt.outbox_id == Outbox.id)
+        .where(
+            Outbox.recipient == address,
             Outbox.payload["subject"].astext == receipt.subject,
-            Outbox.id.in_(
-                select(Attempt.outbox_id).where(
-                    Attempt.started_at.between(
-                        receipt.occurred_at - RECONCILIATION_WINDOW, receipt.occurred_at
-                    ),
-                    Attempt.outcome.in_(("sending", "unknown")),
-                    Outbox.effects["attempt_providers"][cast(Attempt.number, String)].astext
-                    == "cloudflare",
-                )
+            Outbox.effects["attempt_providers"][cast(Attempt.number, String)].astext
+            == "cloudflare",
+            Attempt.started_at >= receipt.occurred_at - RECONCILIATION_WINDOW,
+            or_(
+                Attempt.outcome.in_(("sending", "unknown")),
+                Attempt.started_at > receipt.occurred_at,
             ),
-        ).limit(2)
+        )
+        .limit(2)
     ).all()
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) != 1:
+        return None
+    row, started_at = candidates[0]
+    if started_at <= receipt.occurred_at and row.provider_id is None and row.uncertain_since:
+        return row
+    return None
 
 
 def _apply(
@@ -189,7 +195,7 @@ def _apply(
             # Never submit an already accepted email again; surface it to operators.
             row.status = "failed"
             row.retryable = False
-    if event in {"complained", "suppressed"} or receipt.hard_bounce:
+    if event == "complained" or receipt.hard_bounce or (event == "suppressed" and not cloudflare):
         for address in sorted(addresses):
             suppress_address(session, address, event, now)
     return "matched" if row is not None else "unmatched"
