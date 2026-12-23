@@ -411,3 +411,10 @@ h2 {
 .comp-banner--p2 { --b1: #eef2ff; --b2: #f1f5f9; --b3: #dbeafe; }
 .comp-banner--p3 { --b1: #f0fdfa; --b2: #e0f2fe; --b3: #e0e7ff; }
 .comp-banner--p4 { --b1: #f8fafc; --b2: #dbeafe; --b3: #cffafe; }
+
+/* Menus and dialogs set this on <body>. Nothing here reads it, but as an inherited
+   value it restyled every element on the page each time one opened. */
+@property --removed-body-scroll-bar-size {
+  syntax: "*";
+  inherits: false;
+}
