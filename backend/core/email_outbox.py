@@ -329,6 +329,7 @@ def _notices_cancelled(session: Session, row: models.EmailOutbox, now: datetime)
     A payload cannot be edited after an uncertain attempt. Cancel the intent
     instead of sending a notice that the original selector would now withhold.
     """
+    from core.career_calendar import reminder_entries
     from core.programme_watches import programme_state
 
     notice_ids = row.effects.get("emailed_notification_ids", [])
@@ -381,11 +382,21 @@ def _notices_cancelled(session: Session, row: models.EmailOutbox, now: datetime)
                 )
             )
         }
-    cancelled = False
+    reminder_keys = set()
+    if any(notice.type == "career_reminder" for notice in notices):
+        # Unwatched, ticked, deleted, moved or switched off since it was queued.
+        reminder_keys = {
+            (entry.uid, entry.date_key)
+            for entry in reminder_entries(session, session.get(models.User, row.user_id), now)
+        }
+    # A notice deleted since queueing took its content back with it.
+    cancelled = len(notices) < len(set(notice_ids))
     for notice in notices:
         meta = notice.meta or {}
         valid = meta.get("email_pending") is not False
-        if notice.type == "programme_watch":
+        if notice.type == "career_reminder":
+            valid = valid and (meta.get("uid"), meta.get("date")) in reminder_keys
+        elif notice.type == "programme_watch":
             programme = programmes.get(meta.get("programme_id"))
             state = programme_state(programme, now=now) if programme is not None else {}
             window = next((w for w in state.get("windows", []) if w["key"] == meta.get("key")), {})
@@ -1081,7 +1092,7 @@ def send(
     if kind == "saved_search_alert" and effects.get("saved_search_id"):
         preference = f"saved_search:{effects['saved_search_id']}"
     if preference:
-        effects["preference_key"] = preference
+        effects.setdefault("preference_key", preference)
     payload = {
         "from": _format_from(settings.resend_from_name, settings.resend_from_email),
         "to": [to],

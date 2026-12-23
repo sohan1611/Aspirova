@@ -265,6 +265,16 @@ def export_account(
         .where(models.ProgrammeWatch.user_id == user.id)
         .order_by(models.ProgrammeWatch.created_at, models.ProgrammeWatch.id)
     ).all()
+    preparation = db.execute(
+        select(models.PreparationItem, models.Programme.slug)
+        .join(models.Programme, models.Programme.id == models.PreparationItem.programme_id)
+        .where(models.PreparationItem.user_id == user.id)
+        .order_by(models.PreparationItem.created_at, models.PreparationItem.id)
+    ).all()
+    # The link itself is a secret and is never stored, so only its existence is exported.
+    calendar_link_created_at = db.scalar(
+        select(models.CalendarFeed.created_at).where(models.CalendarFeed.user_id == user.id)
+    )
     subscription = db.execute(
         select(models.Subscription, models.Plan.key)
         .join(models.Plan, models.Plan.id == models.Subscription.plan_id)
@@ -327,6 +337,20 @@ def export_account(
             }
             for watch, programme in watches
         ],
+        "preparation_tasks": [
+            {
+                "programme_slug": slug,
+                "edition_year": item.edition_year,
+                "source_key": item.source_key,
+                "title": item.title,
+                "note": item.note,
+                "due_on": item.due_on,
+                "done_at": item.done_at,
+                "created_at": item.created_at,
+            }
+            for item, slug in preparation
+        ],
+        "private_calendar_link_created_at": calendar_link_created_at,
         "subscription": {
             "plan_key": subscription[1] if subscription else "free",
             "status": subscription[0].status if subscription else "free",

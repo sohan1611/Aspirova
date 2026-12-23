@@ -19,6 +19,7 @@ from api.deps import get_db
 from api.schemas import MarkNotificationsReadRequest, NotificationItem, NotificationsResponse
 from core import digest_consent, models
 from core.unsubscribe import verify_token
+from pipeline.career_reminders import REMINDER_TYPE, reminder_copy
 from pipeline.programme_watch_notifications import programme_watch_copy
 
 router = APIRouter()
@@ -32,6 +33,8 @@ def _notification_copy(
     meta: dict | None = None,
 ) -> tuple[str, str]:
     """Return client-ready copy so notification rendering stays server-side."""
+    if notification_type == REMINDER_TYPE:
+        return reminder_copy(meta or {})
     if notification_type == "report_resolved":
         values = meta or {}
         return (
@@ -148,7 +151,9 @@ def list_notifications(
                 body=body,
                 opportunity_slug=opportunity.slug if opportunity else None,
                 programme_slug=(
-                    meta.get("programme_slug") if notification.type == "programme_watch" else None
+                    meta.get("programme_slug")
+                    if notification.type in {"programme_watch", REMINDER_TYPE}
+                    else None
                 ),
                 opportunity_title=opportunity_title,
                 company_name=company_name,
@@ -304,7 +309,9 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
 
     # Merge rather than replace: this turns off exactly the one list the reader
     # clicked from, and leaves every other preference untouched.
-    user.notification_prefs = {**(user.notification_prefs or {}), preference_key: False}
+    # An email that carried two lists names both, joined by "+".
+    turned_off = dict.fromkeys(preference_key.split("+"), False)
+    user.notification_prefs = {**(user.notification_prefs or {}), **turned_off}
     db.commit()
     return "unsubscribed"
 
@@ -314,6 +321,12 @@ def _unsubscribe_detail(preference_key: str) -> str:
         return (
             "You won't get alerts for this saved search any more. "
             "You can turn them back on under Saved searches in your account."
+        )
+    if preference_key == "closing_soon+career_reminders":
+        return (
+            "You won't get updates about your saved opportunities or career calendar reminders "
+            "by email any more. In-app warnings stay on. "
+            "You can turn them back on in your account settings."
         )
     if preference_key == "closing_soon":
         return (
@@ -325,6 +338,7 @@ def _unsubscribe_detail(preference_key: str) -> str:
         "daily_digest": "the daily digest (opportunities, hackathons and watched programmes)",
         "hackathon_digest": "the hackathon digest",
         "instant_alerts": "company alerts",
+        "career_reminders": "career calendar reminders",
         "weekly_report": "the weekly career report",
     }.get(preference_key, "these emails")
     return f"You won't get {list_name} any more. You can turn it back on in your account settings."

@@ -523,6 +523,62 @@ class ProgrammeWatch(Base):
     )
 
 
+class PreparationItem(Base):
+    """A reader's own task, or their tick, note and date on a source task (N06)."""
+
+    __tablename__ = "preparation_items"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    programme_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("programmes.id", ondelete="CASCADE"), nullable=False
+    )
+    edition_year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    # Null for the reader's own task. Source text itself is always read live.
+    source_key: Mapped[str | None] = mapped_column(Text)
+    # The reader's words, or the source label as last seen (shown once it is withdrawn).
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    due_on: Mapped[date | None] = mapped_column(Date)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seen_source_hash: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    programme: Mapped["Programme"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "programme_id",
+            "edition_year",
+            "source_key",
+            name="uq_preparation_items_source_task",
+        ),
+        Index("ix_preparation_items_programme_id", "programme_id"),
+    )
+
+
+class CalendarFeed(Base):
+    """A reader's private calendar link. Only the token's hash is ever stored."""
+
+    __tablename__ = "calendar_feeds"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
 class Plan(Base):
     """The single source of feature gating (Doc 03 sec 4.1, Doc 08 sec 1:
     'MUST drive plan gating from plans.features via a single can(user,

@@ -38,6 +38,8 @@ OWNED_MODELS = (
     models.Notification,
     models.EmailOutbox,
     models.ProgrammeWatch,
+    models.PreparationItem,
+    models.CalendarFeed,
     models.SavedSearch,
     models.Bookmark,
     models.DreamCompany,

@@ -85,7 +85,7 @@ function NotificationPreview({
   const className =
     "block w-full rounded-md px-3 py-3 text-left transition-colors duration-200 ease-premium hover:bg-accent focus-visible:bg-accent focus-visible:outline-none";
 
-  const href = notification.programme_slug
+  const href = notification.type === "career_reminder" ? "/my-calendar" : notification.programme_slug
     ? `/programme/${encodeURIComponent(notification.programme_slug)}`
     : notification.opportunity_slug ? `/opportunity/${encodeURIComponent(notification.opportunity_slug)}` : null;
   if (href) {

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useState } from "react";
 import { Copy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,8 @@ import { CALENDAR_INPUT, CategoryBadge, HowToApply, OfficialLink, StatusBadge } 
 import DeadlineTime from "./DeadlineTime";
 import { ProgrammeWatchButton } from "./ProgrammeWatches";
 import { WATCH_UPDATES_COPY } from "@/lib/programmeWatches";
+
+const Preparation = dynamic(() => import("@/components/career/Preparation"), { ssr: false });
 
 function CalendarActions({ item }: { item: CalendarItem }) {
   const event = calendarDeadlineEvent(item, safeExternalUrl(item.programme.url) ?? "");
@@ -84,10 +87,10 @@ export default function DetailsDrawer({ item, query, recurringRule, loading, onR
           {copyStatus && <p role="status" className="text-xs text-muted-foreground">{copyStatus}</p>}
           {copyUrl && <input aria-label="Programme share link" readOnly value={copyUrl} onFocus={(event) => event.target.select()} className={`${CALENDAR_INPUT} w-full`} />}
           <section className="space-y-2"><h3 className="text-sm font-semibold">How to apply</h3><HowToApply item={item} /></section>
+          <Preparation key={`${item.programme.slug}:${item.edition.year}`} slug={item.programme.slug} year={item.edition.year} />
           <section className="space-y-2"><h3 className="text-sm font-semibold">Eligibility</h3><p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground"><ProgrammeEligibility value={item.programme.eligibility} officialUrl={item.programme.url} /></p></section>
           {[
             ["Selection process", item.metadata.hiring_mode || "Refer to the current official notice for the selection process."],
-            ["Preparation tip", item.metadata.prep_tip],
             ["Career linkage", item.metadata.career_linkage],
             ["Verification notes", item.metadata.verification_note],
           ].map(([heading, text]) => text && <section key={heading} className="space-y-2"><h3 className="text-sm font-semibold">{heading}</h3><p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground">{text}</p></section>)}
