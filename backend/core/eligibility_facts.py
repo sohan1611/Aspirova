@@ -492,6 +492,105 @@ def _drop_fresher_claim(found: dict[str, dict[str, list]]) -> None:
         del found["stages"]
 
 
+_CAMPUS_ACRONYM = (
+    r"(?:(?:IIT|NIT|IIIT|IIM|BITS|VIT|NIFT|AIIMS)\s+[A-Z][\w'-]+"
+    r"(?:\s+[A-Z][\w'-]+){0,2}|IIIT[- ]?[A-Z]|IIT[- ]?[A-Z])"
+)
+_CAMPUS_NAME = (
+    rf"(?:{_CAMPUS_ACRONYM}|(?:University of|Indian Institute of Technology|"
+    r"National Institute of Technology|Birla Institute of Technology and Science)"
+    r"\s+[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){0,3}|"
+    r"[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){0,3}\s+(?:University|College))"
+)
+_CAMPUS_TITLE = re.compile(
+    rf"^(?P<prefix>{_CAMPUS_NAME})\s+[-–—|:]\s+|" rf"\s+[-–—|:]\s+(?P<suffix>{_CAMPUS_NAME})$"
+)
+_CAMPUS_ROLE = re.compile(
+    r"\b(?:intern(?:s|ships?)?|new grad|campus hiring|graduate programme)\b", re.I
+)
+_CAMPUS_ONLY = re.compile(
+    r"\b(?:only\s+(?:open\s+to|for)|open\s+only\s+to|exclusively\s+for)\s+"
+    r"students\s+(?:of|from|at)\s+(?P<campuses>[^.!?;\n]{2,110})",
+    re.I,
+)
+_CAMPUS_SEPARATOR = re.compile(r"\s*(?:,\s*(?:and\s+|or\s+)?|\s+(?:and|or|&)\s+)\s*", re.I)
+_INCIDENTAL_CAMPUS = re.compile(
+    r"\b(?:office|office-based|partner|collaboration|location|site|preferred)\b", re.I
+)
+
+
+def campus_key(value: str) -> str:
+    """Normalize case, whitespace and unambiguous institute-name variants."""
+    value = " ".join(value.casefold().replace(",", " ").split())
+    for long, short in (
+        ("indian institute of technology ", "iit "),
+        ("national institute of technology ", "nit "),
+        ("birla institute of technology and science ", "bits "),
+    ):
+        if value.startswith(long):
+            return short + value.removeprefix(long)
+    return value
+
+
+def campus_restriction(title: str | None, description: str | None) -> dict | None:
+    """Identify named campuses only when the listing addresses their students."""
+    for clause in re.split(r"[.!?;\n]+", _plain(description)):
+        if _NEGATION.search(clause) or _PREFERENCE.search(clause):
+            continue
+        match = _CAMPUS_ONLY.search(clause)
+        if match:
+            names = _CAMPUS_SEPARATOR.split(match["campuses"].strip())
+            if all(re.fullmatch(_CAMPUS_NAME, name) for name in names):
+                return {
+                    "value": names,
+                    "keys": sorted({campus_key(name) for name in names}),
+                    "evidence": match[0].rstrip(),
+                    "source": "description",
+                }
+    title = _plain(title)
+    match = _CAMPUS_TITLE.search(title)
+    if match and _CAMPUS_ROLE.search(title):
+        name = match["prefix"] or match["suffix"]
+        if not _INCIDENTAL_CAMPUS.search(name):
+            return {
+                "value": [name],
+                "keys": [campus_key(name)],
+                "evidence": match[0].strip(),
+                "source": "title",
+            }
+    return None
+
+
+def student_requirement_conflict(
+    facts: dict | None,
+    *,
+    grad_year: int | None = None,
+    stage: str | None = None,
+    degree: str | None = None,
+    campus: str | None = None,
+    country: str | None = None,
+    authorization: list[str] | None = None,
+) -> str | None:
+    """Return the first stated contradiction with a reader's supplied information."""
+    facts = facts or {}
+    for key, requested in (
+        ("grad_years", [grad_year] if grad_year is not None else []),
+        ("stages", [stage] if stage else []),
+        ("degree_levels", [degree] if degree else []),
+        ("campuses", [campus_key(campus)] if campus else []),
+        ("remote_regions", regions_for_country(country) if country else []),
+        ("work_authorization", authorization or []),
+    ):
+        values = facts.get(key, {}).get("value")
+        if not isinstance(values, list) or not values or not requested:
+            continue
+        if key == "campuses":
+            values = [campus_key(value) for value in values]
+        if set(values).isdisjoint(requested):
+            return key
+    return None
+
+
 def extract_eligibility_facts(
     title: str | None,
     description_raw: str | None,
@@ -627,6 +726,9 @@ def extract_eligibility_facts(
         else:
             merged = sorted({item for _, (items, _, _) in rows for item in items})
         result[key] = {"value": merged, "evidence": sources[source][start:end], "source": source}
+    campus = campus_restriction(title, description_raw)
+    if campus:
+        result["campuses"] = campus
     result.update(_remote_facts(sources, meta, location, is_remote))
     return result
 

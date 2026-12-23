@@ -24,6 +24,7 @@ from sqlalchemy import case, func, or_, select, union_all
 from sqlalchemy.orm import Session, aliased, joinedload, load_only
 
 from core.opportunity_filters import (
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
     followed_company_match,
     preferred_country_rank,
@@ -257,6 +258,7 @@ def _dream_company_opportunities(
                 models.Opportunity.status == "active",
                 listing_window(since),
                 exclude_stale_opportunities(now),
+                exclude_listing_conflicts(),
                 *_digest_open_filters(now),
                 *exclude_sent_ids(exclude_ids),
             )
@@ -303,6 +305,7 @@ def _generic_recent_opportunities(
             models.Opportunity.status == "active",
             listing_window(since),
             exclude_stale_opportunities(now),
+            exclude_listing_conflicts(),
             *_digest_open_filters(now),
             *exclude_sent_ids(exclude_ids),
             models.Opportunity.category.in_(["internship", "job"]),
@@ -443,11 +446,13 @@ def _profile_recent_opportunities(
         models.Opportunity.deadline,
         models.Opportunity.deadline_confidence,
         models.Opportunity.meta,
+        models.Opportunity.eligibility_facts,
     )
     base_filters = [
         models.Opportunity.status == "active",
         listing_window(since),
         exclude_stale_opportunities(now),
+        exclude_listing_conflicts(),
         *_digest_open_filters(now),
         *exclude_sent_ids(exclude_ids),
         models.Opportunity.category.in_(["internship", "job"]),
@@ -774,11 +779,10 @@ def compose_daily_digest(
     had_legacy_content = bool(opportunities or hackathons or programme_updates)
     has_profile = bool(profile.get("interests") or profile.get("divisions") or reader_skills(user))
     profile_reasons: dict[int, dict] = {}
-    if include_recommendations and has_profile and had_legacy_content:
-        # Strict checks also cover legacy fallback slots for these readers, so
-        # a rejected profile match cannot re-enter through the generic path.
+    if has_profile or user.college or user.graduation_year is not None or chosen_country(profile):
         opportunities = [o for o in opportunities if not eligibility_for(o, user).excluded]
         hackathons = [o for o in hackathons if not eligibility_for(o, user).excluded]
+    if include_recommendations and has_profile and had_legacy_content:
         followed = [o for o in opportunities if role_key(o) in followed_roles]
         slots = max(0, DIGEST_GENERIC_SAMPLE_SIZE - len(followed))
         if slots:

@@ -1,3 +1,4 @@
+import CampusBadge from "@/components/CampusBadge";
 import EligibilityLabel, { RemoteLabel } from "@/components/EligibilityLabel";
 import DestinationLabel from "@/components/DestinationLabel";
 import FreshnessLabel from "@/components/FreshnessLabel";
@@ -114,6 +115,7 @@ export default function OpportunityCard({ item }: { item: OpportunityListItem })
   const secondaryBadges = (
     <>
       <RoleLevelLabel roleLevel={item.role_level} />
+      <CampusBadge facts={item.eligibility} />
       {isRole && (item.meta?.part_time === true || item.meta?.timing === "part_time") && (
         <Badge variant="outline">Part-time</Badge>
       )}

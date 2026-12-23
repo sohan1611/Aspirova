@@ -12,8 +12,10 @@ from core.opportunity_filters import ROLE_TERMS
 from core import models
 from core.freshness import is_stale as freshness_is_stale, last_verified, cadence, freshness_reason
 from core.destination import DestinationKind, classify_destination
+from core.eligibility_facts import campus_restriction
 from core.hiring_calendar import DeadlinePrecision
 from core.listing_safety import safety_flag
+from core.listing_quality import derive_listing_quality, findings
 from core.listing_corrections import public_corrections, public_listing_meta
 from core.posting_dates import PostedAtKind
 from core.role_level import RoleLevel, RoleLevelSource, classify_role_level
@@ -85,6 +87,7 @@ class OpportunityListItem(BaseModel):
     freshness_reason: Literal["age", "verification"] | None = None
     stale_after_hours: int | None = None
     role_level: RoleLevelSchema
+    similar_fallback: bool | None = None
 
     @field_validator("location")
     @classmethod
@@ -133,7 +136,7 @@ class OpportunityListItem(BaseModel):
             freshness_reason=freshness_reason(o),
             stale_after_hours=cadence(o.primary_source).stale_hours,
             role_level=RoleLevelSchema.model_validate(
-                classify_role_level(o.title, o.category, o.meta, o.slug)
+                classify_role_level(o.title, o.category, o.meta, o.slug, quality=o.listing_quality)
             ),
         )
 
@@ -341,6 +344,11 @@ class SavedSearchParams(BaseModel):
         list[Literal["school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"]]
         | None
     ) = None
+    degree: Literal["diploma", "bachelor", "master", "doctorate"] | None = None
+    campus: str | None = Field(default=None, max_length=120)
+    work_authorization: list[Annotated[str, Field(pattern="^[A-Za-z]{2}$")]] | None = Field(
+        default=None, max_length=12
+    )
     eligibility_stated: bool | None = None
     visa: Literal["needs"] | None = None
     location: list[Annotated[str, Field(max_length=80)]] | None = Field(default=None, max_length=5)
@@ -454,8 +462,30 @@ class ListingCorrection(BaseModel):
     summary: str
 
 
+def _quality_notice(opportunity: models.Opportunity, quality: dict) -> str | None:
+    for issue in findings(quality, opportunity.meta, severity="conflict"):
+        if issue["code"] == "past_year_title" and opportunity.posted_at:
+            year = re.search(r"\b20\d{2}\b", issue["evidence"])
+            if year:
+                posted = opportunity.posted_at
+                return (
+                    f"The title says {year[0]} but this was posted in {posted:%B %Y}. "
+                    "Check the original page before you apply."
+                )
+        if issue["code"] == "seniority_conflict":
+            return (
+                f"The description names the role as {issue['evidence']}. "
+                "Check the original page before you apply."
+            )
+        return (
+            "The listing type and description disagree. Check the original page before you apply."
+        )
+    return None
+
+
 class OpportunityDetail(OpportunityListItem):
     corrections: list[ListingCorrection] = []
+    quality_notice: str | None = None
     destination: ApplyDestinationSchema
     description_raw: str
     apply_url: str
@@ -474,7 +504,14 @@ class OpportunityDetail(OpportunityListItem):
         reopen_estimate: ReopenEstimateSchema | None = None,
         is_stale: bool = False,
     ) -> "OpportunityDetail":
+        quality = o.listing_quality or derive_listing_quality(o)
+        eligibility = o.eligibility_facts
+        if o.listing_quality is None:
+            campus = campus_restriction(o.title, o.description_raw)
+            if campus:
+                eligibility = {**(eligibility or {"v": 1}), "campuses": campus}
         return cls(
+            quality_notice=_quality_notice(o, quality),
             slug=o.slug,
             title=o.title,
             company=CompanySummary.model_validate(o.company) if o.company else None,
@@ -493,14 +530,14 @@ class OpportunityDetail(OpportunityListItem):
             meta=public_listing_meta(o.meta),
             safety=safety_flag(o),
             status=o.status or "active",
-            eligibility=o.eligibility_facts,
+            eligibility=eligibility,
             destination_facts=o.destination_facts,
             last_verified_at=last_verified(o),
             freshness="stale" if freshness_is_stale(o) else "fresh",
             freshness_reason=freshness_reason(o),
             stale_after_hours=cadence(o.primary_source).stale_hours,
             role_level=RoleLevelSchema.model_validate(
-                classify_role_level(o.title, o.category, o.meta, o.slug)
+                classify_role_level(o.title, o.category, o.meta, o.slug, quality=quality)
             ),
             description_raw=o.description_raw or "",
             summary=o.summary,

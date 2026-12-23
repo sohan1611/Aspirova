@@ -1,10 +1,12 @@
-"""Fill legacy NULL role ranks in short transactions; counts only.
+"""Fill role ranks or derive listing quality in short transactions.
 
 From backend/, with DATABASE_URL explicitly set to the database you choose:
     uv run python -m scripts.backfill_role_rank --dry-run
     uv run python -m scripts.backfill_role_rank --batch 2000
 
-The migration must be applied first. This script never changes titles or meta.
+    uv run python -m scripts.backfill_role_rank --listing-quality --batch 500
+
+Apply the migration first. This script leaves titles and source metadata intact.
 """
 
 import argparse
@@ -13,7 +15,7 @@ import os
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from core import models
 from pipeline.revalidate import notify_changed
@@ -81,10 +83,73 @@ def backfill_role_rank(
     return counts
 
 
+def backfill_listing_quality(
+    bind: Engine | Connection,
+    *,
+    batch: int = 500,
+    dry_run: bool = False,
+    include_inactive: bool = False,
+) -> dict[str, int]:
+    """Store quality and additive campus facts. The trigger refreshes changed ranks."""
+    from core.listing_quality import QUALITY_VERSION, findings
+
+    if batch < 1:
+        raise ValueError("batch must be positive")
+    opportunity = models.Opportunity
+    scope = [opportunity.listing_quality["v"].as_integer().is_distinct_from(QUALITY_VERSION)]
+    if not include_inactive:
+        scope.append(opportunity.status == "active")
+    updated = 0
+    cursor = 0
+    while not dry_run:
+        with (
+            Session(bind, join_transaction_mode="create_savepoint") as session,
+            session.begin(),
+        ):
+            _set_timeouts(session)
+            rows = session.scalars(
+                select(opportunity)
+                .options(defer(opportunity.embedding))
+                .where(*scope, opportunity.id > cursor)
+                .order_by(opportunity.id)
+                .limit(batch)
+                .with_for_update()
+            ).all()
+            if not rows:
+                break
+            changed_slugs = []
+            for row in rows:
+                before = row.listing_quality
+                before_campus = (row.eligibility_facts or {}).get("campuses")
+                if not models.refresh_listing_quality_for_opportunity(row):
+                    continue
+                models.refresh_campus_for_opportunity(row)
+                if (
+                    findings(before, row.meta, severity="conflict")
+                    != findings(row.listing_quality, row.meta, severity="conflict")
+                    or (before or {}).get("experienced_role")
+                    != row.listing_quality["experienced_role"]
+                    or before_campus != (row.eligibility_facts or {}).get("campuses")
+                ):
+                    changed_slugs.append(row.slug)
+                updated += 1
+            cursor = rows[-1].id
+        if isinstance(bind, Engine) and changed_slugs:
+            notify_changed(changed_slugs)
+    with Session(bind, join_transaction_mode="create_savepoint") as session, session.begin():
+        _set_timeouts(session)
+        remaining = session.scalar(select(func.count()).select_from(opportunity).where(*scope))
+    print(f"quality_rows_updated={updated} remaining={remaining}", flush=True)
+    return {"updated": updated, "remaining": remaining}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch", type=int, default=1000)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--listing-quality", action="store_true", help="also derive validation and campus evidence"
+    )
     parser.add_argument(
         "--all",
         action="store_true",
@@ -102,9 +167,8 @@ def main() -> int:
     get_settings.cache_clear()
     engine = make_engine()
     try:
-        backfill_role_rank(
-            engine, batch=args.batch, dry_run=args.dry_run, include_inactive=args.all
-        )
+        run = backfill_listing_quality if args.listing_quality else backfill_role_rank
+        run(engine, batch=args.batch, dry_run=args.dry_run, include_inactive=args.all)
     except SQLAlchemyError:
         # Driver exceptions may contain credentials; keep them out of output.
         parser.exit(1, "Backfill query failed; completed batches remain committed.\n")

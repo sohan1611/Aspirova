@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 
 from core import models
 from core.eligibility_facts import graduation_batches as graduation_batches
+from core.eligibility_facts import student_requirement_conflict
 
 UNKNOWN_ELIGIBILITY = "Eligibility not stated — check before applying"
 
@@ -54,20 +55,47 @@ class Eligibility:
 
 
 def eligibility_for(opportunity: models.Opportunity, user: models.User) -> Eligibility:
-    meta = opportunity.meta if isinstance(opportunity.meta, dict) else {}
-    tags = meta.get("eligibility")
-    source_text = "\n".join(
-        [
-            opportunity.title or "",
-            opportunity.description_raw or "",
-            *([t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []),
-        ]
-    )
-    years = graduation_batches(source_text)
+    facts = opportunity.eligibility_facts
+    if facts is None:
+        meta = opportunity.meta if isinstance(opportunity.meta, dict) else {}
+        tags = meta.get("eligibility")
+        source_text = "\n".join(
+            [
+                opportunity.title or "",
+                opportunity.description_raw or "",
+                *([t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []),
+            ]
+        )
+        years = graduation_batches(source_text)
+    else:
+        years = facts.get("grad_years", {}).get("value", [])
     restricted, restriction = structured_restriction(opportunity)
     profile = user.field_profile if isinstance(user.field_profile, dict) else {}
     country = chosen_country(profile)
     year = user.graduation_year
+    if facts is not None:
+        authorization = profile.get("work_authorization")
+        mismatch = student_requirement_conflict(
+            facts,
+            grad_year=year,
+            stage=profile.get("stage") if isinstance(profile.get("stage"), str) else None,
+            degree=profile.get("degree") if isinstance(profile.get("degree"), str) else None,
+            campus=user.college,
+            country=country if opportunity.is_remote else None,
+            authorization=(
+                [code.strip().upper() for code in authorization if isinstance(code, str)]
+                if isinstance(authorization, list)
+                else None
+            ),
+        )
+        if mismatch and mismatch != "grad_years":
+            return Eligibility(
+                "mismatch",
+                "Listing states a requirement that differs from your profile",
+                years,
+                restricted,
+                True,
+            )
     if years and year is not None and year not in years:
         return Eligibility(
             "mismatch",

@@ -49,7 +49,8 @@ def _opportunity(
 ) -> models.Opportunity:
     return models.Opportunity(
         slug=f"similar-{name}-{suffix}",
-        title=f"Similar {name}",
+        title=f"Software Developer {name}",
+        skills=[f"similar-skill-{suffix}"],
         company=company,
         category=category,
         country=country,
@@ -62,7 +63,9 @@ def _opportunity(
     )
 
 
-def test_similar_same_company_results_come_first(client: TestClient, db_session: Session) -> None:
+def test_similar_ranks_same_type_and_country_above_same_company(
+    client: TestClient, db_session: Session
+) -> None:
     suffix = uuid.uuid4().hex
     now = datetime.now(UTC)
     category = f"similar-category-{suffix}"
@@ -86,16 +89,16 @@ def test_similar_same_company_results_come_first(client: TestClient, db_session:
         suffix=suffix,
         name="same-company-recent",
         company=company,
-        category="job",
+        category=category,
         country="US",
         first_seen_at=now - timedelta(days=1),
     )
-    same_company_older = _opportunity(
+    same_company_other_type = _opportunity(
         suffix=suffix,
-        name="same-company-older",
+        name="same-company-other-type",
         company=company,
         category="competition",
-        country="IN",
+        country="ZZ",
         first_seen_at=now - timedelta(days=2),
     )
     same_category_country = _opportunity(
@@ -112,7 +115,7 @@ def test_similar_same_company_results_come_first(client: TestClient, db_session:
             other_company,
             target,
             same_company_recent,
-            same_company_older,
+            same_company_other_type,
             same_category_country,
         ]
     )
@@ -122,13 +125,12 @@ def test_similar_same_company_results_come_first(client: TestClient, db_session:
 
     assert response.status_code == 200
     items = response.json()
-    assert [item["slug"] for item in items[:2]] == [
+    # Same company alone is not similarity: a different type of listing is left out.
+    assert [item["slug"] for item in items] == [
+        same_category_country.slug,
         same_company_recent.slug,
-        same_company_older.slug,
     ]
-    assert items[2]["slug"] == same_category_country.slug
-    assert all(item["slug"] != target.slug for item in items)
-    assert items[2]["country"] == "ZZ"
+    assert items[0]["country"] == "ZZ"
 
 
 def test_similar_excludes_stale_closed_competitions_and_target(
@@ -153,7 +155,7 @@ def test_similar_excludes_stale_closed_competitions_and_target(
         suffix=suffix,
         name="active",
         company=company,
-        category="job",
+        category="internship",
         country="US",
         first_seen_at=now - timedelta(days=1),
     )
@@ -161,7 +163,7 @@ def test_similar_excludes_stale_closed_competitions_and_target(
         suffix=suffix,
         name="closed",
         company=company,
-        category="competition",
+        category="internship",
         country="IN",
         first_seen_at=now - timedelta(days=2),
         deadline=now - timedelta(days=15),
@@ -170,7 +172,7 @@ def test_similar_excludes_stale_closed_competitions_and_target(
         suffix=suffix,
         name="stale",
         company=company,
-        category="job",
+        category="internship",
         country="US",
         first_seen_at=now,
         posted_at=now - timedelta(days=STALE_AFTER_DAYS + 1),
@@ -179,7 +181,7 @@ def test_similar_excludes_stale_closed_competitions_and_target(
         suffix=suffix,
         name="null-posted-at",
         company=company,
-        category="job",
+        category="internship",
         country="US",
         first_seen_at=now - timedelta(hours=1),
         posted_at=None,
@@ -218,8 +220,8 @@ def test_similar_respects_limit(client: TestClient, db_session: Session) -> None
             suffix=suffix,
             name=f"candidate-{index}",
             company=company,
-            category="internship",
-            country="IN",
+            category="job",
+            country="US",
             first_seen_at=now - timedelta(hours=index + 1),
         )
         for index in range(3)

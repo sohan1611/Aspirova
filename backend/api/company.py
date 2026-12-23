@@ -9,6 +9,7 @@ from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
 )
 from api.opportunity_loading import opportunity_list_load_options
@@ -92,6 +93,7 @@ def company_search_matches(
         models.Opportunity.company_id.in_([row.id for row, _kind in matches]),
         models.Opportunity.status == "active",
         exclude_stale_opportunities(),
+        exclude_listing_conflicts(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
     ]
@@ -147,6 +149,7 @@ def list_top_companies(
             (models.Opportunity.company_id == models.Company.id)
             & (models.Opportunity.status == "active")
             & exclude_stale_opportunities()
+            & exclude_listing_conflicts()
             & exclude_experienced_only_opportunities()
             & exclude_school_only_opportunities(),
         )
@@ -202,6 +205,7 @@ def list_companies(db: Session = Depends(get_db)) -> list[CompanyListItem]:
             (models.Opportunity.company_id == models.Company.id)
             & (models.Opportunity.status == "active")
             & exclude_stale_opportunities()
+            & exclude_listing_conflicts()
             & exclude_experienced_only_opportunities()
             & exclude_school_only_opportunities(),
         )
@@ -246,6 +250,7 @@ def get_company_page(
             models.Opportunity.company_id == company.id,
             models.Opportunity.status == "active",
             exclude_stale_opportunities(),
+            exclude_listing_conflicts(),
             exclude_experienced_only_opportunities(),
             exclude_school_only_opportunities(),
         )

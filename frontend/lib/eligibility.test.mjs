@@ -202,7 +202,7 @@ test("detail rows render every DISC-06 dimension and preserve Not stated", async
   for (const label of ["Work mode", "Remote from", "Work authorization", "Visa sponsorship", "Time zone"]) assert.ok(html.includes(label));
   for (const value of ["Hybrid", "India, Philippines", "US work authorization required", "No visa sponsorship", "UTC-5 to UTC+1", "“Listing evidence”"]) assert.ok(html.includes(value));
   const unknown = renderToStaticMarkup(React.createElement(EligibilitySection, {}));
-  assert.equal(unknown.split("Not stated — check the listing").length - 1, 11);
+  assert.equal(unknown.split("Not stated</dd>").length - 1, 12);
 });
 
 

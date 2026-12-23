@@ -6,6 +6,8 @@ export default function RoleLevelLabel({ roleLevel }: { roleLevel?: RoleLevel })
   const evidence = roleLevel.evidence;
   const title = roleLevel.source === "title"
     ? `Title says "${evidence}"`
+    : roleLevel.source === "description"
+      ? `Description says "${evidence}"`
     : roleLevel.source === "override"
       ? `Reviewed: ${evidence}`
       : evidence === true

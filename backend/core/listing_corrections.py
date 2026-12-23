@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+from core.listing_quality import OVERRIDE_KEY
+
 # Rendered after "Corrected <date>: ", so each summary starts lower-case.
 SUMMARIES = {
     "deadline": "deadline changed after a reader report.",
@@ -42,5 +44,12 @@ def public_listing_meta(meta: dict | None) -> dict | None:
     return {
         key: value
         for key, value in meta.items()
-        if key not in {"corrections", "deadline_override", "company_override", "raw_posted_at"}
+        if key
+        not in {
+            "corrections",
+            "deadline_override",
+            "company_override",
+            "raw_posted_at",
+            OVERRIDE_KEY,
+        }
     } or None

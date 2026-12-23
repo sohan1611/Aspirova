@@ -1525,3 +1525,45 @@ def test_content_change_diff_mirrors_the_write_path(
     refreshed = db_session.get(models.Opportunity, opportunity.id)
     for field, value in update_fields.items():
         assert getattr(refreshed, field) == value
+
+
+def test_listing_quality_override_survives_reingest(db_session, seeded):
+    from core.listing_quality import OVERRIDE_KEY, findings
+    from scripts.review_listings import set_decision
+
+    source, _, company = seeded
+    url = "https://acme.example/jobs/quality-review"
+    normalized = _normalized("Free Internship 2021", url)
+    normalized.posted_at = datetime(2025, 12, 20, tzinfo=UTC)
+    normalized.posted_at_kind = "published"
+    row, _ = _ingest(db_session, source.id, company.id, _raw("quality", url), normalized)
+    assert findings(row.listing_quality, row.meta, severity="conflict")
+    assert set_decision(
+        row, "past_year_title", "Employer confirmed this is the current cycle", confirm=False
+    )
+    db_session.flush()
+
+    normalized.description_raw = "The employer added a longer description of the internship."
+    normalized.meta = {OVERRIDE_KEY: {"past_year_title": {"state": "confirmed"}}}
+    same, created = _ingest(
+        db_session, source.id, company.id, _raw("quality", url, "new-quality-hash"), normalized
+    )
+    assert not created
+    assert same.id == row.id
+    assert same.description_raw == normalized.description_raw
+    assert same.meta[OVERRIDE_KEY]["past_year_title"]["state"] == "clear"
+    assert not findings(same.listing_quality, same.meta, severity="conflict")
+
+    changed_slugs = set()
+    saved_quality = same.listing_quality
+    _ingest(
+        db_session,
+        source.id,
+        company.id,
+        _raw("quality", url, "new-quality-hash"),
+        normalized,
+        seen_opportunity_ids=set(),
+        changed_slugs=changed_slugs,
+    )
+    assert same.listing_quality == saved_quality
+    assert not changed_slugs

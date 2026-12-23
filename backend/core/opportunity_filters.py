@@ -21,6 +21,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core import models, role_level
+from core.domains import ROLE_TERMS as ROLE_TERMS
 from core.eligibility import ELIGIBLE_EXPERIENCED_ONLY_META_KEY
 from core.eligibility_facts import regions_for_country
 from core.freshness import STALE_AFTER_DAYS as STALE_AFTER_DAYS
@@ -269,6 +270,11 @@ def pay_rank_expression():
     )
 
 
+def exclude_listing_conflicts(opportunity=models.Opportunity):
+    """The trigger keeps this flag, so feeds never read listing JSON to apply it."""
+    return opportunity.listing_conflict.is_(False)
+
+
 def exclude_stale_opportunities(now: datetime | None = None):
     """Retain Binding posting-age exclusion and add source verification aging."""
     return ~stale_expression(now)
@@ -336,6 +342,7 @@ def open_opportunity_filters(*, require_recent_verification: bool = True) -> lis
     return [
         models.Opportunity.status == "active",
         exclude_stale_opportunities() if require_recent_verification else ~age_stale_expression(),
+        exclude_listing_conflicts(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
         exclude_closed_now(),
@@ -355,7 +362,8 @@ def experience_filters(experience: str | None) -> list:
             or_(
                 not_(title.op("~*")(SENIOR_TITLE_PATTERN)),
                 *[title.op("~*")(pattern) for pattern in EARLY_CAREER_TITLE_PATTERNS],
-            )
+            ),
+            student_rank_expression() < 2,
         ]
     return []
 
@@ -574,35 +582,6 @@ def competition_filters(
 # makes "developer" match "Business Development", and search_tsv also weights the
 # company name as A, so neither can decide this alone. search_tsv stays as the
 # indexed first pass. "engineer" is left out so a mechanical role stays out of Software.
-ROLE_TERMS = {
-    "software": (
-        "software | developer | developers | programmer | programming | coding | backend | "
-        "frontend | fullstack | android | ios | sde | devops | web | cloud | "
-        "swe | sdet | qa | sre | site <-> reliability | full <-> stack | front <-> end | "
-        "back <-> end | react | kernel | database | infrastructure | cybersecurity | "
-        "security <-> engineer | information <-> security | network <-> engineer | "
-        "solutions <-> engineer | systems <-> engineer | support <-> engineer | "
-        "technical <-> staff | it <-> support | it <-> administrator | systems <-> administrator"
-    ),
-    "data": "data | analytics | analyst | analysts | scientist | ml | ai | machine <-> learning",
-    "design": "design | designer | designers | designing | ux | ui | graphic",
-    "marketing": "marketing | growth | seo | brand | branding | social <-> media",
-    "finance": "finance | financial | accounting | accountant | accounts | investment | audit",
-    "hr": "hr | recruitment | recruiter | recruiting | talent | human <-> resources",
-    "sales": "sales | business <-> development | bd | bde | account <-> executive",
-    "product": "product",
-    "operations": "operations | ops | logistics | supply <-> chain",
-    "content": "content | copywriter | copywriting | writer | writing | editorial | editor",
-    "engineering": (
-        "mechanical | electrical | electronics | civil | manufacturing | hardware | embedded | "
-        "automotive | aerospace | chemical | industrial | instrumentation | robotics | vlsi | "
-        "firmware | mechatronics | engineer <-> trainee | graduate <-> engineer | "
-        "engineering <-> intern | engineering <-> internship | process <-> engineer | "
-        "quality <-> engineer | project <-> engineer"
-    ),
-    "research": "research | researcher | researchers",
-}
-
 ROLE_QUERY_PATTERN = "^(" + "|".join(ROLE_TERMS) + ")$"
 
 
@@ -621,8 +600,7 @@ def role_match_expression(role: str):
 def exclude_clearly_senior_jobs():
     return and_(
         func.coalesce(models.Opportunity.category, "") == "job",
-        models.Opportunity.title.op("~*")(CLEARLY_SENIOR_TITLE_PATTERN),
-        not_(models.Opportunity.title.op("~*")(NOT_SENIOR_TITLE_PATTERN)),
+        student_rank_expression() == 2,
     ).is_not(True)
 
 
@@ -775,9 +753,13 @@ def eligibility_filters(
     grad_year: int | None = None,
     stage: list[str] | None = None,
     eligibility_stated: bool = False,
+    *,
+    degree: str | None = None,
+    campus: str | None = None,
+    work_authorization: list[str] | None = None,
 ) -> list:
     """Missing facts are retained unless the reader explicitly requires evidence."""
-    from core.eligibility_facts import STAGES
+    from core.eligibility_facts import STAGES, campus_key
 
     if grad_year is not None and not 2015 <= grad_year <= 2035:
         raise HTTPException(422, "grad_year must be between 2015 and 2035")
@@ -789,14 +771,25 @@ def eligibility_filters(
         raise HTTPException(422, "Invalid stage")
     facts = models.Opportunity.eligibility_facts
     filters = []
+    if degree and degree not in {"diploma", "bachelor", "master", "doctorate"}:
+        raise HTTPException(422, "Invalid degree")
+    countries = [value.strip().upper() for value in (work_authorization or [])]
+    if any(not re.fullmatch(r"[A-Z]{2}", value) for value in countries):
+        raise HTTPException(422, "Invalid work authorization country")
     for key, requested in (
         ("grad_years", [grad_year] if grad_year is not None else []),
         ("stages", stages),
+        ("degree_levels", [degree] if degree else []),
+        ("campuses", [campus_key(campus)] if campus and campus.strip() else []),
+        ("work_authorization", countries),
     ):
         if not requested:
             continue
-        value = facts[key]["value"]
-        stated = (func.jsonb_typeof(value) == "array").is_(True)
+        value = facts[key]["keys" if key == "campuses" else "value"]
+        stated = case(
+            (func.jsonb_typeof(value) == "array", func.jsonb_array_length(value) > 0),
+            else_=False,
+        )
         matches = or_(*[value.contains([item]) for item in requested]).is_(True)
         filters.append(and_(stated, matches) if eligibility_stated else or_(not_(stated), matches))
     return filters
@@ -820,13 +813,19 @@ def saved_search_base_filters(params: dict, *, now: datetime | None = None) -> l
     base_filters = [
         models.Opportunity.status == "active",
         exclude_stale_opportunities(now),
+        exclude_listing_conflicts(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
         exclude_closed_competitions() if params.get("status") == "closed" else exclude_closed_now(),
         *opportunity_filters(category, remote, None, params.get("location"), None),
         *experience_filters(experience),
         *eligibility_filters(
-            params.get("grad_year"), params.get("stage"), params.get("eligibility_stated", False)
+            params.get("grad_year"),
+            params.get("stage"),
+            params.get("eligibility_stated", False),
+            degree=params.get("degree"),
+            campus=params.get("campus"),
+            work_authorization=params.get("work_authorization"),
         ),
         *location_scope_filters(scope, country, False),
         *visa_filters(params.get("visa"), country),

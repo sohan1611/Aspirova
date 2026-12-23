@@ -1,3 +1,4 @@
+import CampusBadge from "@/components/CampusBadge";
 import EligibilitySection from "@/components/EligibilitySection";
 import { ArrowUpRight, Building2, CalendarClock, Clock, ExternalLink, GraduationCap, ListChecks, MapPin, Trophy } from "lucide-react";
 import type { Metadata } from "next";
@@ -148,7 +149,7 @@ export default async function OpportunityPage({ params }: PageProps) {
   const showSummary = Boolean(opportunity.summary?.trim()) && !sections.about.some(
     (block) => block.type === "paragraph" && block.text.trim() === opportunity.summary?.trim(),
   );
-  const jobPostingJsonLd = buildJobPostingJsonLd(
+  const jobPostingJsonLd = opportunity.quality_notice ? null : buildJobPostingJsonLd(
     opportunity,
     canonicalUrl,
     closed,
@@ -231,6 +232,12 @@ export default async function OpportunityPage({ params }: PageProps) {
 
       <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-10">
         <Link href="/" className="inline-flex min-h-11 items-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline">← All opportunities</Link>
+        {opportunity.quality_notice && (
+          <section aria-labelledby="listing-quality-heading" className="my-4 rounded-lg border border-border bg-card p-4 text-foreground sm:p-5">
+            <h2 id="listing-quality-heading" className="font-serif text-lg font-bold">Check this listing</h2>
+            <p className="mt-2 break-words text-sm">{opportunity.quality_notice}</p>
+          </section>
+        )}
         {withdrawn && (
           <section aria-labelledby="listing-safety-heading" className="my-4 rounded-lg border-2 border-destructive bg-destructive/10 p-4 text-foreground sm:p-5">
             <h2 id="listing-safety-heading" className="font-serif text-xl font-bold">
@@ -278,6 +285,7 @@ export default async function OpportunityPage({ params }: PageProps) {
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2 sm:mt-4">
                 <RoleLevelLabel roleLevel={opportunity.role_level} />
+                <CampusBadge facts={opportunity.eligibility} />
                 {opportunity.category && (
                   <Badge variant="secondary" className="rounded-full text-xs px-2.5 py-1">
                     {CATEGORY_LABEL[opportunity.category] ?? opportunity.category}

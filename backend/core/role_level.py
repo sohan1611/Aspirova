@@ -1,8 +1,4 @@
-"""Deterministic role levels from employer titles and existing structured metadata.
-
-No description parsing. Python and Postgres share the ordered title rules, including
-word boundaries, so ranking and the evidence displayed to readers stay consistent.
-"""
+"""Deterministic role levels from titles, metadata and stored description evidence."""
 
 import json
 import re
@@ -20,7 +16,7 @@ from core.eligibility import (
 )
 
 RoleLevel = Literal["internship", "apprenticeship", "graduate", "experienced", "unknown"]
-RoleLevelSource = Literal["title", "category", "eligibility", "override"]
+RoleLevelSource = Literal["title", "category", "eligibility", "override", "description"]
 ROLE_LEVELS = frozenset({"internship", "apprenticeship", "graduate", "experienced", "unknown"})
 
 
@@ -105,6 +101,24 @@ def load_role_level_overrides(path: Path | None = None) -> dict[str, RoleLevelOv
 ROLE_LEVEL_OVERRIDES = load_role_level_overrides()
 
 
+def clearly_senior_title(title: str) -> re.Match | None:
+    senior = re.sub(NOT_SENIOR_TITLE_PATTERN, " ", title, flags=re.IGNORECASE)
+    return re.search(CLEARLY_SENIOR_TITLE_PATTERN, senior, re.IGNORECASE)
+
+
+def experience_role_evidence(title: str, experience: dict) -> str | None:
+    if not re.search(AMBIGUOUS_TITLE_PATTERN, title, re.IGNORECASE):
+        return None
+    management = experience.get("people_management")
+    if management:
+        return management["evidence"]
+    minimum = experience.get("minimum_years")
+    # One year is within reach of a new graduate, so it does not hide a role from students.
+    if minimum and minimum["value"] >= 2:
+        return minimum["evidence"]
+    return None
+
+
 def classify_role_level(
     title: str | None,
     category: str | None = None,
@@ -112,11 +126,22 @@ def classify_role_level(
     slug: str | None = None,
     *,
     overrides: Mapping[str, RoleLevelOverride] | None = None,
+    quality: dict | None = None,
 ) -> RoleLevelResult:
     overrides = ROLE_LEVEL_OVERRIDES if overrides is None else overrides
     override = overrides.get(slug) if slug is not None else None
     if override is not None:
         return {"level": override["level"], "evidence": override["reason"], "source": "override"}
+    if quality:
+        from core.listing_quality import findings
+
+        for issue in findings(quality, meta, severity="conflict"):
+            if issue["code"] == "seniority_conflict":
+                return {
+                    "level": "experienced",
+                    "evidence": issue["evidence"],
+                    "source": "description",
+                }
     title = title or ""
     for pattern, level in EXPLICIT_TITLE_RULES:
         match = re.search(pattern, title, re.IGNORECASE)
@@ -135,15 +160,16 @@ def classify_role_level(
         return {"level": "experienced", "evidence": evidence, "source": "eligibility"}
     # Exemptions such as Staff Accountant and Member of Technical Staff do not
     # themselves assert graduate eligibility; leave them unknown.
-    senior_title = re.sub(NOT_SENIOR_TITLE_PATTERN, " ", title, flags=re.IGNORECASE)
-    match = re.search(CLEARLY_SENIOR_TITLE_PATTERN, senior_title, re.IGNORECASE)
+    match = clearly_senior_title(title)
     if match:
         return {"level": "experienced", "evidence": match[1], "source": "title"}
     match = re.search(GRADUATE_TITLE_PATTERN, title, re.IGNORECASE)
     if match:
         return {"level": "graduate", "evidence": match[1], "source": "title"}
+    evidence = (quality or {}).get("experienced_role")
+    if evidence:
+        return {"level": "experienced", "evidence": evidence, "source": "description"}
     match = re.search(AMBIGUOUS_TITLE_PATTERN, title, re.IGNORECASE)
-    # No crawler currently stores a structured years-of-experience requirement.
     return {"level": "unknown", "evidence": match[1] if match else None, "source": "title"}
 
 

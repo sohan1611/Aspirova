@@ -1,17 +1,23 @@
 """GET /opportunity/{slug} - the SSR-able detail endpoint (Doc 01 sec 11
 HANDOFF: every opportunity needs a clean, indexable detail view)."""
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, func, literal, or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import and_, or_, select, union_all
+from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.orm import Session, joinedload, undefer
 
 from api.deps import get_db
+from core.similar_opportunities import rank_similar, similar_domains
 from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
+    exclude_listing_conflicts,
     exclude_school_only_opportunities,
     exclude_stale_opportunities,
     is_stale_opportunity,
+    role_match_expression,
 )
 from api.opportunity_loading import opportunity_list_load_options
 from api.schemas import OpportunityDetail, OpportunityListItem, ReopenEstimateSchema
@@ -21,75 +27,67 @@ from pipeline.reopen import reopen_estimate
 router = APIRouter()
 
 
+SIMILAR_POOL_SIZE = 32
+
+
 @router.get("/opportunity/{slug}/similar", response_model=list[OpportunityListItem])
 def get_similar_opportunities(
     slug: str,
     limit: int = Query(6, ge=1, le=12),
     db: Session = Depends(get_db),
 ) -> list[OpportunityListItem]:
-    target = db.scalar(
-        select(models.Opportunity)
-        .options(joinedload(models.Opportunity.company))
-        .where(models.Opportunity.slug == slug)
+    opportunity = models.Opportunity
+    load = (
+        *opportunity_list_load_options(),
+        undefer(opportunity.skills),
+        undefer(opportunity.description_raw),
+        undefer(opportunity.apply_url),
     )
+    target = db.scalar(select(opportunity).options(*load).where(opportunity.slug == slug))
     if target is None:
         raise HTTPException(status_code=404, detail="Opportunity not found")
 
-    match_conditions = []
-    relevance_tiers = []
+    conditions = []
     if target.company_id is not None:
-        same_company = models.Opportunity.company_id == target.company_id
-        match_conditions.append(same_company)
-        relevance_tiers.append((same_company, 0))
-    if target.category is not None and target.country is not None:
-        relevance_tiers.append(
-            (
-                (models.Opportunity.category == target.category)
-                & (models.Opportunity.country == target.country),
-                1,
-            )
+        conditions.append(opportunity.company_id == target.company_id)
+    skills = [skill for skill in (target.skills or []) if isinstance(skill, str)][:32]
+    if skills:
+        conditions.append(opportunity.skills.has_any(array(skills)))
+    domains = sorted(similar_domains(target.title))
+    if domains:
+        conditions.append(or_(*(role_match_expression(domain) for domain in domains)))
+    if target.category and target.country:
+        conditions.append(
+            and_(opportunity.category == target.category, opportunity.country == target.country)
         )
-    if target.category is not None:
-        same_category = models.Opportunity.category == target.category
-        match_conditions.append(same_category)
-        relevance_tiers.append((same_category, 2))
-    if target.country is not None:
-        same_country = models.Opportunity.country == target.country
-        match_conditions.append(same_country)
-        relevance_tiers.append((same_country, 3))
+    if not conditions:
+        return []
 
+    now = datetime.now(UTC)
     filters = [
-        models.Opportunity.status == "active",
-        exclude_stale_opportunities(),
+        opportunity.status == "active",
+        exclude_stale_opportunities(now),
+        exclude_listing_conflicts(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
         exclude_closed_now(),
-        models.Opportunity.id != target.id,
+        opportunity.id != target.id,
     ]
-    if match_conditions:
-        filters.append(or_(*match_conditions))
-
-    relevance = case(*relevance_tiers, else_=4) if relevance_tiers else literal(4)
-    prestige = func.coalesce(
-        models.Company.prestige_rank,
-        models.Company.global_rank,
-        2_147_483_647,
-    )
+    pools = [
+        select(opportunity.id)
+        .where(*filters, condition)
+        .order_by(opportunity.last_seen_at.desc(), opportunity.id.desc())
+        .limit(SIMILAR_POOL_SIZE)
+        for condition in conditions
+    ]
+    ids = union_all(*pools).subquery()
     candidates = db.scalars(
-        select(models.Opportunity)
-        .outerjoin(models.Company)
-        .options(*opportunity_list_load_options())
-        .where(*filters)
-        .order_by(
-            relevance.asc(),
-            models.Opportunity.first_seen_at.desc(),
-            prestige.asc(),
-            models.Opportunity.id.desc(),
-        )
-        .limit(limit)
-    ).unique()
-
-    return [OpportunityListItem.from_model(opportunity) for opportunity in candidates]
+        select(opportunity).options(*load).where(opportunity.id.in_(select(ids.c.id)))
+    ).all()
+    return [
+        OpportunityListItem.from_model(row).model_copy(update={"similar_fallback": broader or None})
+        for row, broader in rank_similar(target, candidates, now=now, limit=limit)
+    ]
 
 
 @router.get("/opportunity/{slug}", response_model=OpportunityDetail)

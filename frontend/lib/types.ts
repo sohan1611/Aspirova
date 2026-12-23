@@ -26,7 +26,7 @@ export interface ListingSafety {
 export interface RoleLevel {
   level: "internship" | "apprenticeship" | "graduate" | "experienced" | "unknown";
   evidence: string | boolean | null;
-  source: "title" | "category" | "eligibility" | "override";
+  source: "title" | "category" | "eligibility" | "override" | "description";
 }
 
 export type Stage = "school" | "undergraduate" | "postgraduate" | "doctoral" | "recent_graduate";
@@ -42,6 +42,7 @@ export interface EligibilityFacts {
   final_year_only?: EligibilityFact<true>;
   degree_levels?: EligibilityFact<("diploma" | "bachelor" | "master" | "doctorate")[]>;
   college_restriction?: EligibilityFact<true>;
+  campuses?: EligibilityFact<string[]>;
   citizenship?: EligibilityFact<string[]>;
   remote_mode?: EligibilityFact<"remote" | "hybrid" | "onsite">;
   remote_regions?: EligibilityFact<string[]>;
@@ -60,6 +61,7 @@ export interface OpportunityListItem {
   destination_facts?: DestinationFacts | null;
   eligibility?: EligibilityFacts | null;
   role_level?: RoleLevel;
+  similar_fallback?: boolean | null;
   status?: string;
   safety?: ListingSafety | null;
   slug: string;
@@ -143,6 +145,9 @@ export interface DreamCompanyItem {
 export interface SavedSearchParams {
   grad_year?: number;
   stage?: Stage[];
+  degree?: "diploma" | "bachelor" | "master" | "doctorate";
+  campus?: string;
+  work_authorization?: string[];
   eligibility_stated?: boolean;
   visa?: "needs";
   q?: string | null;
@@ -221,6 +226,7 @@ export interface ListingCorrection {
 
 export interface OpportunityDetail extends OpportunityListItem {
   corrections?: ListingCorrection[];
+  quality_notice?: string | null;
   destination?: ApplyDestination;
   description_raw: string;
   apply_url: string;

@@ -20,7 +20,7 @@ from core.email_budget import EmailBudget
 from core.email_components import MUTED, greeting, opportunity_card, section
 from core.email_templates import email_layout, text_footer
 from core.mail_recipients import lock_recipient, recipient_filters
-from core.opportunity_filters import exclude_stale_opportunities
+from core.opportunity_filters import exclude_listing_conflicts, exclude_stale_opportunities
 from core.timeutil import as_utc
 from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
 from pipeline.notifications import send_email, wants
@@ -205,6 +205,7 @@ def send_closing_soon_alerts(
                         # saved such a listing should still be reminded.
                         models.Opportunity.closed_at.is_(None),
                         exclude_stale_opportunities(now),
+                        exclude_listing_conflicts(),
                         # Only a deadline the source states: an inferred or unknown
                         # date must not be emailed as "closes in N days".
                         models.Opportunity.deadline_confidence == "explicit",

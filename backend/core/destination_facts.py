@@ -351,6 +351,50 @@ def classify_destination_facts(
     return facts
 
 
+_UNVERIFIED_APPLY_HOSTS = frozenset(
+    {
+        "bit.ly",
+        "tinyurl.com",
+        "shorturl.at",
+        "is.gd",
+        "cutt.ly",
+        "rebrand.ly",
+        "t.co",
+        "lnkd.in",
+        "ow.ly",
+        "buff.ly",
+        "goo.gl",
+        "t.me",
+        "telegram.me",
+        "wa.me",
+        "whatsapp.com",
+        "discord.gg",
+        "forms.gle",
+        "forms.office.com",
+        "forms.microsoft.com",
+        "typeform.com",
+        "jotform.com",
+        "tally.so",
+    }
+)
+
+
+def suspicious_apply_host(url: str | None, facts: dict | None = None) -> str | None:
+    """Identify opaque links without resolving them or assuming they are unsafe."""
+    if not url:
+        return None
+    host = public_host(url)
+    if not host:
+        return None
+    if facts and facts.get("url_key") == url_key(url) and facts.get("employer_verified"):
+        return None
+    parts = urlsplit(url.strip())
+    google_form = matches(host, "docs.google.com") and parts.path.startswith("/forms/")
+    if google_form or any(matches(host, domain) for domain in _UNVERIFIED_APPLY_HOSTS):
+        return parts.netloc
+    return None
+
+
 def is_positive_verification(facts: dict) -> bool:
     if facts.get("status") != "alive":
         return False

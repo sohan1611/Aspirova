@@ -16,6 +16,7 @@ from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
     exclude_school_only_opportunities,
+    exclude_listing_conflicts,
     exclude_stale_opportunities,
     kind_filters,
 )
@@ -83,6 +84,7 @@ def get_facets(
     base_filters = [
         models.Opportunity.status == "active",
         exclude_stale_opportunities(),
+        exclude_listing_conflicts(),
         exclude_experienced_only_opportunities(),
         exclude_school_only_opportunities(),
         exclude_closed_now(),
