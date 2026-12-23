@@ -180,7 +180,8 @@ export default function PrivacyPage() {
           <li>
             <strong className="font-semibold text-foreground">Cloudflare and Resend</strong> for sending our email, including
             deadline alerts, opportunity digests, company alerts, and weekly reports
-            that are controlled by your notification preferences.
+            that are controlled by your notification preferences. New accounts get the
+            opportunity digest only after saying yes to it.
           </li>
           <li>
             <strong className="font-semibold text-foreground">Upstash</strong> for rate limiting and caching.

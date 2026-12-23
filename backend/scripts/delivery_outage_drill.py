@@ -233,6 +233,7 @@ def run_cloudflare_drill(engine: Engine) -> list[dict]:
                 payload={"to": [user.email], "subject": "Digest drill", "text": "Fake digest"},
                 user_id=user.id,
                 receipts=[{}],
+                effects={email_outbox.READER_AGREED: True},
                 now=now,
             )
             rows.append(row.id)

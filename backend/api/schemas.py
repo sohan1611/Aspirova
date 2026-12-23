@@ -674,6 +674,14 @@ class DigestStatus(BaseModel):
     last_sent_counts_by_category: dict[str, int] = Field(default_factory=dict)
 
 
+class DigestChoice(BaseModel):
+    """Whether the reader agreed to the digest, and what happens if they never answer."""
+
+    answer: bool | None
+    receiving: bool
+    answer_by: date | None
+
+
 class DigestPreview(BaseModel):
     """What the reader's next digest would contain if it went out now."""
 
@@ -698,6 +706,7 @@ class AccountMe(BaseModel):
     resume: dict | None = None
     plan: PlanState
     digest_status: DigestStatus | None = None
+    digest_choice: DigestChoice
 
 
 class AccountUpdate(BaseModel):

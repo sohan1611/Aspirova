@@ -64,7 +64,7 @@ Cloudflare puts delivery events on the queue `aspirova-email-events`, which keep
 1. Test email to the founder's own address.
 2. Alerts.
 3. Account mail, and Supabase sign-in mail over SMTP. Turn off Cloudflare's Email preview first: it stores message content for about seven days, and those emails carry sign-in links.
-4. Digests, only after Cloudflare confirms they are allowed. Its email service is for transactional mail, and the digest is on by default for every account. A suspension would stop all of our email.
+4. Digests, only after Cloudflare confirms they are allowed. Its email service is for transactional mail, and the digest is on by default for every account. A suspension would stop all of our email. **Update, 23 December:** Cloudflare raised the limit to 1,000 a day and allows newsletters as an early beta if readers consented and can unsubscribe in one click. So the digest now asks first, and only readers who said yes move (`core/digest_consent.py`).
 5. Remove Resend after seven healthy days in a row.
 
 Leave a day or more between steps and check the counts for each one.

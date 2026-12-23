@@ -146,8 +146,8 @@ def verify_token(token: str) -> tuple[str, str] | None:
     return user_id, preference_key
 
 
-def unsubscribe_url(user_id: "uuid.UUID | str", preference_key: str) -> str:
-    """Absolute URL Gmail will POST to. Empty when signing is unconfigured."""
+def signed_url(path: str, user_id: "uuid.UUID | str", preference_key: str) -> str:
+    """Absolute API URL carrying a token. Empty when signing is unconfigured."""
     token = make_token(user_id, preference_key)
     if not token:
         return ""
@@ -155,7 +155,12 @@ def unsubscribe_url(user_id: "uuid.UUID | str", preference_key: str) -> str:
     base = (settings.api_base_url or "").rstrip("/")
     if not base:
         return ""
-    return f"{base}/notifications/unsubscribe?token={token}"
+    return f"{base}{path}?token={token}"
+
+
+def unsubscribe_url(user_id: "uuid.UUID | str", preference_key: str) -> str:
+    """Absolute URL Gmail will POST to. Empty when signing is unconfigured."""
+    return signed_url("/notifications/unsubscribe", user_id, preference_key)
 
 
 def list_unsubscribe_headers(user_id: "uuid.UUID | str", preference_key: str) -> dict[str, str]:

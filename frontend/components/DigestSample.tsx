@@ -27,7 +27,7 @@ export function DigestSampleContent({ sample }: { sample: Sample | null }) {
           <li key={item.slug}>{item.title}{item.company_name ? <span className="text-muted-foreground"> · {item.company_name}</span> : null}</li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-muted-foreground">Sign in to get picks like these by email.</p>
+      <p className="mt-2 text-xs text-muted-foreground">After you sign in, you can choose to get picks like these by email.</p>
     </aside>
   );
 }

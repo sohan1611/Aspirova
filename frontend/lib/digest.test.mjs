@@ -85,7 +85,7 @@ test("public sample renders a readable date, plain-text picks and a sign-in note
   assert.match(html, /Research Intern/);
   // Inside the sign-in dialog: no links that would leave the listing being applied to.
   assert.doesNotMatch(html, /href=/);
-  assert.match(html, /Sign in to get picks like these by email\./);
+  assert.match(html, /you can choose to get picks like these by email\./);
 });
 
 test("public sample renders nothing when absent, empty or when fetch fails", async () => {

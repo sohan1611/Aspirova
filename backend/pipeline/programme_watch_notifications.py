@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from core import models
 from core.config import get_settings
+from core.digest_consent import wants_digest
 from core.email_components import BODY_FONT, BORDER, BRAND, INK, MUTED, TABLE, section
 from core.programme_watches import programme_change, programme_signature, programme_state
 
@@ -28,11 +29,6 @@ EVENT_LABELS = {
     "deadline_changed": "Official deadline changed",
     "closed": "Applications closed",
 }
-
-
-def _email_enabled(user: models.User) -> bool:
-    prefs = user.notification_prefs
-    return not isinstance(prefs, dict) or prefs.get("daily_digest") is not False
 
 
 def _watches(session: Session, user_id, *, lock: bool = False):
@@ -51,7 +47,7 @@ def _watches(session: Session, user_id, *, lock: bool = False):
 
 def collect_programme_watch_changes(session: Session, user: models.User, now: datetime) -> int:
     """Save new in-app events atomically; caller owns the transaction/user lock."""
-    enabled = _email_enabled(user)
+    enabled = wants_digest(user, now)
     count = 0
     watches = _watches(session, user.id, lock=True)
     programmes, windows = _current_programmes(watches, now)
@@ -168,7 +164,7 @@ def programme_watch_updates(
     Multiple changes before the next daily email collapse to one current entry
     per programme, while the separate in-app events remain in the history.
     """
-    if not _email_enabled(user):
+    if not wants_digest(user, now):
         return []
     watches = _watches(session, user.id)
     programmes, windows = _current_programmes(watches, now)

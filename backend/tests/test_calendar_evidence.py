@@ -117,7 +117,7 @@ def test_watch_state_changes_emit_once_and_unwatch_cancels_pending(monkeypatch):
         editions=[edition],
     )
     now = datetime(2026, 12, 23, tzinfo=IST)
-    user = SimpleNamespace(id=None, notification_prefs={})
+    user = SimpleNamespace(id=None, notification_prefs={}, created_at=None)
     watch = SimpleNamespace(
         programme_id=programme.id,
         programme=programme,

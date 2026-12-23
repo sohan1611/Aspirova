@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from api.auth import get_current_user
 from api.deps import get_db
 from api.schemas import MarkNotificationsReadRequest, NotificationItem, NotificationsResponse
-from core import models
+from core import digest_consent, models
 from core.unsubscribe import verify_token
 from pipeline.programme_watch_notifications import programme_watch_copy
 
@@ -220,6 +220,8 @@ def _unsub_page(
     detail: str,
     confirm_token: str | None = None,
     show_settings_link: bool = False,
+    confirm_path: str = "/notifications/unsubscribe",
+    confirm_label: str = "Yes, unsubscribe",
 ) -> Response:
     """Minimal self-contained HTML. No external assets - this is read by people
     who have just left, on unknown clients, and must render everywhere."""
@@ -228,12 +230,12 @@ def _unsub_page(
         # Token stays in the query string, not a form field: Gmail's one-click
         # POST puts it there, so the endpoint reads it from there, and this form
         # must post the same shape.
-        action = escape(f"/notifications/unsubscribe?token={quote_plus(confirm_token)}", quote=True)
+        action = escape(f"{confirm_path}?token={quote_plus(confirm_token)}", quote=True)
         button = (
             f'<form method="post" action="{action}" style="margin:22px 0 0">'
             '<button type="submit" style="background:#5e2b47;border:0;border-radius:8px;'
             "color:#fff;cursor:pointer;font-family:Arial,Helvetica,sans-serif;font-size:15px;"
-            'font-weight:700;padding:12px 22px">Yes, unsubscribe</button>'
+            f'font-weight:700;padding:12px 22px">{escape(confirm_label)}</button>'
             "</form>"
         )
     settings_link = ""
@@ -269,6 +271,8 @@ def _apply_unsubscribe(token: str, db: Session) -> _UnsubscribeOutcome:
         return "invalid"
 
     user_id, preference_key = verified
+    if preference_key == digest_consent.KEEP_TOKEN_KEY:
+        return "invalid"
     saved_search_id = None
     if preference_key.startswith("saved_search:"):
         try:
@@ -374,3 +378,65 @@ def unsubscribe_get(token: str = Query(...), db: Session = Depends(get_db)) -> R
     link still gets somewhere sensible.
     """
     return _unsub_page(_UNSUB_CONFIRM, _UNSUB_CONFIRM_DETAIL, confirm_token=token)
+
+
+_KEEP_INVALID = "This link didn't work."
+_KEEP_INVALID_DETAIL = (
+    "It may be from an older email. You can turn on the digest from your account settings."
+)
+
+
+def _keep_digest_user_id(token: str) -> uuid.UUID | None:
+    verified = verify_token(token)
+    if verified is None or verified[1] != digest_consent.KEEP_TOKEN_KEY:
+        return None
+    try:
+        return uuid.UUID(verified[0])
+    except ValueError:
+        return None
+
+
+def _keep_digest_invalid() -> Response:
+    # Never log the token: URLs leak through logs easily.
+    logger.warning("keep digest rejected: invalid token or account")
+    return _unsub_page(_KEEP_INVALID, _KEEP_INVALID_DETAIL, show_settings_link=True)
+
+
+@router.get("/notifications/keep-digest")
+def keep_digest_get(token: str = Query(...)) -> Response:
+    """The digest's "Keep sending me this" link. GET only asks, like unsubscribe_get.
+
+    Mail scanners open every link in a message, so a GET cannot count as a yes.
+    """
+    if _keep_digest_user_id(token) is None:
+        return _keep_digest_invalid()
+    return _unsub_page(
+        "Keep getting the opportunity digest?",
+        "We'll keep emailing you new opportunities. You can stop at any time.",
+        confirm_token=token,
+        confirm_path=digest_consent.KEEP_PATH,
+        confirm_label="Yes, keep sending it",
+    )
+
+
+@router.post("/notifications/keep-digest")
+def keep_digest_post(token: str = Query(...), db: Session = Depends(get_db)) -> Response:
+    """Record a yes. Unauthenticated: the signed token names one reader and one answer."""
+    user_id = _keep_digest_user_id(token)
+    # Lock the row so a concurrent change to another preference is not overwritten.
+    user = user_id and db.get(
+        models.User, user_id, populate_existing=True, with_for_update={"key_share": True}
+    )
+    if not user or user.deleted_at is not None:
+        return _keep_digest_invalid()
+    user.notification_prefs = {
+        **(user.notification_prefs or {}),
+        digest_consent.PREFERENCE: True,
+    }
+    db.commit()
+    return _unsub_page(
+        "Thanks, we'll keep sending it.",
+        "The opportunity digest will keep coming. You can stop it at any time from "
+        "any digest, or from your account settings.",
+        show_settings_link=True,
+    )
