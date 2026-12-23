@@ -215,10 +215,12 @@ def _candidate_ids(session: Session, now: datetime, cutoff: datetime) -> list:
         .where(or_(saved_change_filters(now), and_(*_due_soon_filters(now, cutoff))))
     )
     pending = select(models.Notification.user_id).where(*pending_saved_event_filters())
+    # Career dates are worked out per reader, so everyone who switched them on is named.
+    career = models.User.notification_prefs[REMINDER_PREFERENCE].astext == "true"
     return list(
         session.scalars(
             select(models.User.id).where(
-                *recipient_filters(), models.User.id.in_(saved.union(pending))
+                *recipient_filters(), or_(career, models.User.id.in_(saved.union(pending)))
             )
         )
     )
