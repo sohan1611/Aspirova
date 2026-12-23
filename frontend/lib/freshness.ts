@@ -5,9 +5,11 @@ export type FreshnessData = Pick<OpportunityListItem,
 >;
 
 export function listingMayHaveClosed(value: FreshnessData, now = Date.now()): boolean {
-  if (value.freshness === "stale") return true;
+  if (value.freshness === "stale" || value.freshness === "unconfirmed") return true;
   const verified = value.last_verified_at ? Date.parse(value.last_verified_at) : NaN;
-  return value.stale_after_hours != null && now - verified > value.stale_after_hours * 3_600_000;
+  const elapsed = (now - verified) / 3_600_000;
+  return (value.target_after_hours != null && elapsed > value.target_after_hours) ||
+    (value.stale_after_hours != null && elapsed > value.stale_after_hours);
 }
 
 export function freshnessText(value: FreshnessData, now?: number): string | null {
@@ -22,9 +24,7 @@ export function freshnessText(value: FreshnessData, now?: number): string | null
     day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
   })}` : days === 0 ? "today" : `${days} ${days === 1 ? "day" : "days"} ago`;
   if (value.freshness_reason === "age") return `Last confirmed ${date}. Old posting. Check the source.`;
-  const pastTarget = value.target_after_hours != null && elapsedHours > value.target_after_hours;
-  const pastCutoff = value.stale_after_hours != null && elapsedHours > value.stale_after_hours;
-  if (value.freshness === "stale" || value.freshness === "unconfirmed" || pastTarget || pastCutoff) {
+  if (listingMayHaveClosed(value, now ?? verified)) {
     return `Last confirmed ${date}. It may have closed.`;
   }
   return `Last confirmed ${date}.`;
