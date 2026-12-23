@@ -40,6 +40,7 @@ def test_daily_digest_isolates_per_user_render_failure(
     monkeypatch.setattr(notifications_module, "hackathon_digest_opportunities", lambda *_args: [])
     monkeypatch.setattr(notifications_module, "collect_programme_watch_changes", lambda *_args: 0)
     monkeypatch.setattr(notifications_module, "programme_watch_updates", lambda *_args: [])
+    monkeypatch.setattr(notifications_module, "programme_watch_user_ids", lambda *_args: set())
     failed_opportunity = opportunities_by_user[failed_user.id]
     rollback_calls = []
 

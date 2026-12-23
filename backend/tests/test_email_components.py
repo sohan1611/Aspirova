@@ -520,7 +520,7 @@ def test_missing_signing_key_omits_unsubscribe_links_and_headers(kind, monkeypat
         )
         opportunities = Mock()
         opportunities.all.return_value = [item]
-        session.scalars.side_effect = [users, opportunities]
+        session.scalars.side_effect = [[user.id], opportunities]
         monkeypatch.setattr(closing_soon_alerts, "already_notified", lambda *args, **kwargs: set())
         monkeypatch.setattr(closing_soon_alerts, "send_email", send)
         closing_soon_alerts.send_closing_soon_alerts(session, now=NOW)

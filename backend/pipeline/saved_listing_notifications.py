@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from html import escape
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from core import models
@@ -37,6 +37,32 @@ def closed_early_filters(now: datetime, *, lookback: timedelta) -> tuple:
             models.Opportunity.deadline.is_(None),
             models.Opportunity.closed_at < models.Opportunity.deadline,
         ),
+    )
+
+
+def _saved_and_closed_filters(now: datetime) -> tuple:
+    """A closure that has settled for a day, on a listing saved but not applied to."""
+    return (
+        models.Bookmark.status.in_(PRE_APPLICATION_STATUSES),
+        *closed_early_filters(now, lookback=timedelta(days=7)),
+        models.Opportunity.closed_at <= now - timedelta(hours=24),
+        models.Bookmark.created_at < models.Opportunity.closed_at,
+    )
+
+
+def saved_change_filters(now: datetime):
+    """Bookmarks that collect_saved_listing_changes turns into a notice."""
+    return or_(
+        models.Opportunity.status == "withdrawn",
+        and_(*_saved_and_closed_filters(now)),
+    )
+
+
+def pending_saved_event_filters() -> tuple:
+    """Notices still waiting for an email, or to be cancelled."""
+    return (
+        models.Notification.type.in_(SAVED_EVENT_TYPES),
+        models.Notification.meta["email_pending"].as_boolean().is_(True),
     )
 
 
@@ -104,14 +130,7 @@ def collect_saved_listing_changes(
     safety = list(session.scalars(base.where(models.Opportunity.status == "withdrawn")))
     closed = [
         opportunity
-        for opportunity in session.scalars(
-            base.where(
-                models.Bookmark.status.in_(PRE_APPLICATION_STATUSES),
-                *closed_early_filters(now, lookback=timedelta(days=7)),
-                models.Opportunity.closed_at <= now - timedelta(hours=24),
-                models.Bookmark.created_at < models.Opportunity.closed_at,
-            )
-        )
+        for opportunity in session.scalars(base.where(*_saved_and_closed_filters(now)))
         if opportunity.closed_at is not None and not breaker.holds(opportunity.closed_at)
     ]
     pending = []

@@ -78,7 +78,9 @@ def role(db, title="Data Science Intern", description="", **fields):
 
 
 def compose(db, user):
-    return worker.compose_daily_digest(db, user, NOW, SimpleNamespace(for_reader=lambda *args: []))
+    return worker.compose_daily_digest(
+        db, user, NOW, SimpleNamespace(for_reader=lambda *args: [], roles=None)
+    )
 
 
 def test_no_profile_is_exact_legacy_selection_and_never_queries_profile(db_session, monkeypatch):
@@ -173,7 +175,7 @@ def test_profile_never_creates_a_new_send_or_bypasses_entitlement(db_session, mo
         db_session,
         user,
         NOW,
-        SimpleNamespace(for_reader=lambda *args: []),
+        SimpleNamespace(for_reader=lambda *args: [], roles=None),
         include_recommendations=False,
     ).empty
 

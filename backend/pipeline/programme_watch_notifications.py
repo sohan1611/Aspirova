@@ -7,6 +7,7 @@ or creates a second notification when retried.
 """
 
 import calendar
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from html import escape
@@ -43,6 +44,17 @@ def _watches(session: Session, user_id, *, lock: bool = False):
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return list(session.scalars(query))
+
+
+def programme_watch_user_ids(session: Session) -> set[uuid.UUID]:
+    """Readers collect_programme_watch_changes has work for, in one query."""
+    return set(
+        session.scalars(
+            select(models.ProgrammeWatch.user_id).union(
+                select(models.Notification.user_id).where(*_pending_filters())
+            )
+        )
+    )
 
 
 def collect_programme_watch_changes(session: Session, user: models.User, now: datetime) -> int:
@@ -92,16 +104,19 @@ def collect_programme_watch_changes(session: Session, user: models.User, now: da
     return count
 
 
+def _pending_filters() -> tuple:
+    return (
+        models.Notification.type == "programme_watch",
+        models.Notification.status == "sent",
+        models.Notification.meta["email_pending"].as_boolean().is_(True),
+    )
+
+
 def _pending_notifications(session: Session, user_id) -> list[models.Notification]:
     return list(
         session.scalars(
             select(models.Notification)
-            .where(
-                models.Notification.user_id == user_id,
-                models.Notification.type == "programme_watch",
-                models.Notification.status == "sent",
-                models.Notification.meta["email_pending"].as_boolean().is_(True),
-            )
+            .where(models.Notification.user_id == user_id, *_pending_filters())
             .order_by(models.Notification.sent_at, models.Notification.id)
         )
     )

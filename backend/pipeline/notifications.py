@@ -20,8 +20,8 @@ from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from time import monotonic
 
-from sqlalchemy import case, func, or_, select, union_all
-from sqlalchemy.orm import Session, aliased, joinedload, load_only
+from sqlalchemy import case, func, insert, literal, or_, select, union_all
+from sqlalchemy.orm import Session, joinedload, load_only
 
 from core.opportunity_filters import (
     exclude_listing_conflicts,
@@ -66,11 +66,13 @@ from core.gating import can
 from core.mail_recipients import lock_recipient, recipient_filters
 from core.timeutil import as_utc
 from core.unsubscribe import list_unsubscribe_headers, unsubscribe_url
+from pipeline.digest_roles import RolePool, digest_open_filters
 from pipeline.hackathon_picks import HACKATHON_DIGEST_SIZE, hackathon_digest_opportunities
 from pipeline.programme_watch_notifications import (
     ProgrammeWatchUpdate,
     collect_programme_watch_changes,
     programme_watch_updates,
+    programme_watch_user_ids,
     render_programme_watch_updates,
 )
 
@@ -85,7 +87,6 @@ logger = logging.getLogger(__name__)
 DIGEST_GENERIC_SAMPLE_SIZE = 5
 DIGEST_PROFILE_SHORTLIST_SIZE = 60
 DIGEST_GENERIC_COUNTRY = "IN"
-DIGEST_RANKED_COMPANY_RESERVE_SIZE = 2
 DAILY_DIGEST_SUBJECT = "Your Aspirova daily digest"
 HACKATHON_DIGEST_SUBJECT = "Your Daily Dose of Hackathons 🚀"
 COMBINED_DIGEST_SUBJECT = "Your Aspirova daily digest + hackathons 🚀"
@@ -127,12 +128,7 @@ def already_sent_today(session: Session, user_id, notification_type: str, now: d
         session.scalar(
             select(models.Notification.id)
             .where(
-                models.Notification.user_id == user_id,
-                models.Notification.type == notification_type,
-                models.Notification.channel == "email",
-                models.Notification.status == "sent",
-                models.Notification.sent_at >= utc_midnight(now),
-                models.Notification.sent_at < utc_midnight(now) + timedelta(days=1),
+                models.Notification.user_id == user_id, *_sent_today_filters(notification_type, now)
             )
             .limit(1)
         )
@@ -140,18 +136,14 @@ def already_sent_today(session: Session, user_id, notification_type: str, now: d
     )
 
 
-def _digest_open_filters(now: datetime) -> list:
-    """An email may only carry listings the reader can still act on.
-
-    status == "active" alone is not enough: a listing closed on absence keeps
-    status "active" with closed_at set for its 14-day grace (pipeline/expire.py),
-    and hidden rows are moderated out of every public surface.
-    """
-    return [
-        models.Opportunity.is_hidden.is_not(True),
-        models.Opportunity.closed_at.is_(None),
-        or_(models.Opportunity.deadline.is_(None), models.Opportunity.deadline > now),
-    ]
+def _sent_today_filters(notification_type: str, now: datetime) -> tuple:
+    return (
+        models.Notification.type == notification_type,
+        models.Notification.channel == "email",
+        models.Notification.status == "sent",
+        models.Notification.sent_at >= utc_midnight(now),
+        models.Notification.sent_at < utc_midnight(now) + timedelta(days=1),
+    )
 
 
 @dataclass(frozen=True)
@@ -260,7 +252,7 @@ def _dream_company_opportunities(
                 listing_window(since),
                 exclude_stale_opportunities(now),
                 exclude_listing_conflicts(),
-                *_digest_open_filters(now),
+                *digest_open_filters(now),
                 *exclude_sent_ids(exclude_ids),
             )
             .order_by(models.Opportunity.first_seen_at.desc())
@@ -275,137 +267,11 @@ def _generic_recent_opportunities(
     now: datetime,
     exclude_ids: frozenset[int] = frozenset(),
     country: str = DIGEST_GENERIC_COUNTRY,
+    roles: RolePool | None = None,
 ) -> list[models.Opportunity]:
-    if limit <= 0:
-        return []
-
-    country_rank = preferred_country_rank(country)
-    student_rank = student_rank_expression()
-    ranking_order = [
-        country_rank.asc(),
-        student_rank.asc(),
-        models.Company.prestige_rank.asc().nullslast(),
-        models.Opportunity.first_seen_at.desc(),
-        models.Opportunity.id.desc(),
-    ]
-    ranked_opportunities = (
-        select(
-            models.Opportunity,
-            country_rank.label("country_rank"),
-            student_rank.label("student_rank"),
-            models.Company.prestige_rank.label("prestige_rank"),
-            func.row_number()
-            .over(
-                partition_by=models.Opportunity.company_id,
-                order_by=ranking_order,
-            )
-            .label("company_row_number"),
-        )
-        .outerjoin(models.Company, models.Company.id == models.Opportunity.company_id)
-        .where(
-            models.Opportunity.status == "active",
-            listing_window(since),
-            exclude_stale_opportunities(now),
-            exclude_listing_conflicts(),
-            *_digest_open_filters(now),
-            *exclude_sent_ids(exclude_ids),
-            models.Opportunity.category.in_(["internship", "job"]),
-            student_rank < 2,
-        )
-        .subquery()
-    )
-    opportunity = aliased(models.Opportunity, ranked_opportunities)
-
-    # The prestige reserve draws only from roles open to the reader's country
-    # (local, or remote with no country) whenever any such role exists, so a
-    # famous company's role abroad cannot take a slot ahead of local roles.
-    # With no open roles at all, the reserve behaves exactly as before.
-    best_country_rank = session.scalar(select(func.min(ranked_opportunities.c.country_rank)))
-    reserve_country_rank = 1 if best_country_rank is not None and best_country_rank <= 1 else 2
-
-    ranked_company_opportunities = list(
-        session.scalars(
-            select(opportunity)
-            .where(
-                ranked_opportunities.c.company_row_number == 1,
-                ranked_opportunities.c.prestige_rank.is_not(None),
-                ranked_opportunities.c.country_rank <= reserve_country_rank,
-            )
-            .order_by(
-                ranked_opportunities.c.country_rank.asc(),
-                ranked_opportunities.c.prestige_rank.asc(),
-                ranked_opportunities.c.student_rank.asc(),
-                ranked_opportunities.c.first_seen_at.desc(),
-                ranked_opportunities.c.id.desc(),
-            )
-            .limit(min(DIGEST_RANKED_COMPANY_RESERVE_SIZE, limit))
-        ).all()
-    )
-
-    reserved_company_ids = [
-        opportunity.company_id
-        for opportunity in ranked_company_opportunities
-        if opportunity.company_id is not None
-    ]
-    remaining_limit = limit - len(ranked_company_opportunities)
-    fill_opportunities: list[models.Opportunity] = []
-    if remaining_limit > 0:
-        fill_filters = [ranked_opportunities.c.company_row_number == 1]
-        if reserved_company_ids:
-            fill_filters.append(
-                or_(
-                    ranked_opportunities.c.company_id.is_(None),
-                    ranked_opportunities.c.company_id.not_in(reserved_company_ids),
-                )
-            )
-        fill_opportunities = list(
-            session.scalars(
-                select(opportunity)
-                .where(*fill_filters)
-                .order_by(
-                    ranked_opportunities.c.country_rank.asc(),
-                    ranked_opportunities.c.student_rank.asc(),
-                    ranked_opportunities.c.prestige_rank.asc().nullslast(),
-                    ranked_opportunities.c.first_seen_at.desc(),
-                    ranked_opportunities.c.id.desc(),
-                )
-                .limit(remaining_limit)
-            ).all()
-        )
-
-    selected_ids = [
-        opportunity.id for opportunity in [*ranked_company_opportunities, *fill_opportunities]
-    ]
-    if not selected_ids:
-        return []
-
-    selected = list(
-        session.scalars(
-            select(opportunity)
-            .options(joinedload(opportunity.company))
-            .where(
-                ranked_opportunities.c.company_row_number == 1,
-                ranked_opportunities.c.id.in_(selected_ids),
-            )
-            .order_by(
-                ranked_opportunities.c.country_rank.asc(),
-                ranked_opportunities.c.student_rank.asc(),
-                ranked_opportunities.c.prestige_rank.asc().nullslast(),
-                ranked_opportunities.c.first_seen_at.desc(),
-                ranked_opportunities.c.id.desc(),
-            )
-            .limit(limit)
-        ).all()
-    )
-    # The per-company ranking chooses roles, not their crawler copy. Revisit
-    # only those roles within the same eligible pool before choosing the link.
-    copies = session.scalars(
-        select(opportunity)
-        .options(joinedload(opportunity.company))
-        .where(role_candidate_filter(selected, opportunity))
-    ).all()
-    selected_roles = {role_key(o) for o in selected}
-    return collapse_duplicates([*selected, *(o for o in copies if role_key(o) in selected_roles)])
+    """Recent student roles, one per company. A run shares one pool between readers."""
+    roles = roles or RolePool(session, now, since)
+    return roles.pick(since, limit, exclude_ids, country)
 
 
 def _profile_recent_opportunities(
@@ -454,7 +320,7 @@ def _profile_recent_opportunities(
         listing_window(since),
         exclude_stale_opportunities(now),
         exclude_listing_conflicts(),
-        *_digest_open_filters(now),
+        *digest_open_filters(now),
         *exclude_sent_ids(exclude_ids),
         models.Opportunity.category.in_(["internship", "job"]),
         student_rank_expression() < 2,
@@ -679,6 +545,8 @@ class _HackathonPicks:
         self._session = session
         self._now = now
         self._excluding: dict[frozenset[int], list[models.Opportunity]] = {}
+        # Shared the same way: the roles every reader's suggestions are ranked from.
+        self.roles = RolePool(session, now, now - DIGEST_WINDOW_MAX)
 
     @cached_property
     def default(self) -> list[models.Opportunity]:
@@ -765,7 +633,13 @@ def compose_daily_digest(
         # opportunity as far as this second query is concerned.
         opportunities = unannounced(
             _generic_recent_opportunities(
-                session, since, DIGEST_GENERIC_SAMPLE_SIZE, now, history.recent_ids, country
+                session,
+                since,
+                DIGEST_GENERIC_SAMPLE_SIZE,
+                now,
+                history.recent_ids,
+                country,
+                picks.roles,
             )
         )
     job_ids = {o.id for o in opportunities}
@@ -971,14 +845,16 @@ def _digest_readers(session: Session, now: datetime) -> list[models.User]:
     )
 
 
-def _mark_digest_budget_deferral(session: Session, user_id, now: datetime) -> None:
-    # The recipient lock serializes insertions. These rows have no sent_at or
-    # outbox_id, so only the digest fairness ledger sees them as delivery data.
+def _mark_digest_budget_deferrals(session: Session, user_ids: list, now: datetime) -> None:
+    """Give readers the budget could not reach first place on the next day, in one statement."""
+    # These rows have no sent_at or outbox_id, so only the digest fairness ledger
+    # sees them as delivery data. The lock is lock_recipient's: it skips a reader
+    # whose account is being deleted.
     start = utc_midnight(now)
-    marker = session.scalar(
+    marked = (
         select(models.Notification.id)
         .where(
-            models.Notification.user_id == user_id,
+            models.Notification.user_id == models.User.id,
             models.Notification.type == "digest",
             models.Notification.channel == "email",
             models.Notification.status == "deferred",
@@ -988,18 +864,23 @@ def _mark_digest_budget_deferral(session: Session, user_id, now: datetime) -> No
             models.Notification.meta["deferred_at"].astext
             < (start + timedelta(days=1)).isoformat(),
         )
-        .limit(1)
+        .exists()
     )
-    if marker is None:
-        session.add(
-            models.Notification(
-                user_id=user_id,
-                type="digest",
-                channel="email",
-                status="deferred",
-                meta={"reason": "budget", "deferred_at": now.isoformat(), "marker": True},
+    meta = {"reason": "budget", "deferred_at": now.isoformat(), "marker": True}
+    session.execute(
+        insert(models.Notification).from_select(
+            ["user_id", "type", "channel", "status", "meta"],
+            select(
+                models.User.id,
+                literal("digest"),
+                literal("email"),
+                literal("deferred"),
+                literal(meta, models.Notification.meta.type),
             )
+            .where(models.User.id.in_(user_ids), *recipient_filters(), ~marked)
+            .with_for_update(read=True, key_share=True, skip_locked=True),
         )
+    )
 
 
 def send_daily_digests(
@@ -1017,14 +898,33 @@ def send_daily_digests(
     result = {"sent": 0, "failed": 0, "skipped_capped": 0, "skipped_empty": 0, "skipped_budget": 0}
     picks = _HackathonPicks(session, now)
 
-    readers = [user.id for user in _digest_readers(session, now)]
+    # Three queries settle most readers of a run: at one lock and several round
+    # trips each, 290 readers with nothing to send took 12 minutes.
+    readers = [(user.id, wants_digest(user, now)) for user in _digest_readers(session, now)]
+    watching = programme_watch_user_ids(session)
+    capped = set(
+        session.scalars(
+            select(models.Notification.user_id).where(*_sent_today_filters("digest", now))
+        )
+    )
+    over_budget: list = []
     budget_exhausted = False
-    for index, user_id in enumerate(readers):
+    for index, (user_id, wanted) in enumerate(readers):
         if deadline is not None and monotonic() >= deadline:
             metrics.stopped_early = 1
             metrics.remaining = len(readers) - index
             break
         metrics.recipients_processed += 1
+        # Only a watched programme can still need saving for these readers.
+        if user_id not in watching:
+            if not wanted:
+                continue
+            if user_id in capped:
+                result["skipped_capped"] += 1
+                continue
+            if budget_exhausted or not budget.can_send("digest"):
+                over_budget.append(user_id)
+                continue
         try:
             # Sender-only advisory lock also serializes company/search selection;
             # ordinary authenticated requests retain their concurrent key-share lock.
@@ -1038,10 +938,7 @@ def send_daily_digests(
                 result["skipped_capped"] += 1
                 continue
             if budget_exhausted or not budget.can_send("digest"):
-                _mark_digest_budget_deferral(session, user.id, now)
-                budget.deferred += 1
-                metrics.deferred_budget += 1
-                result["skipped_budget"] += 1
+                over_budget.append(user.id)
                 continue
 
             draft = compose_daily_digest(
@@ -1109,5 +1006,11 @@ def send_daily_digests(
         finally:
             session.commit()
 
+    if over_budget:
+        _mark_digest_budget_deferrals(session, over_budget, now)
+        session.commit()
+        budget.deferred += len(over_budget)
+        metrics.deferred_budget += len(over_budget)
+        result["skipped_budget"] += len(over_budget)
     budget.log()
     return result
