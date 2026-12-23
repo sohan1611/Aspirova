@@ -201,7 +201,7 @@ def test_digest_loads_index_once_for_all_three_candidate_paths(monkeypatch, lega
         return load_sent_alert_index(*args, **kwargs)
 
     monkeypatch.setattr(notifications, "load_sent_alert_index", load)
-    picks = SimpleNamespace(for_reader=lambda ids: [hackathon])
+    picks = SimpleNamespace(for_reader=lambda ids: [hackathon], roles=None)
     draft = notifications.compose_daily_digest(session, user, NOW, picks)
     assert draft.opportunities == [] and draft.hackathons == [hackathon]
     assert len(loads) == 1

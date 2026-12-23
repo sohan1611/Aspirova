@@ -280,7 +280,7 @@ def test_digest_budget_marker_skips_composition_and_stays_private(db_session, se
     for _ in range(2):
         result = worker.send_daily_digests(db_session, now=NOW)
         assert result["skipped_empty"] == 0 and result["skipped_budget"] == 1
-    assert calls == [user.id, user.id]
+    assert calls == []  # this reader watches no programme
     assert not setup[1]
     marker = db_session.scalars(
         select(models.Notification).where(models.Notification.user_id == user.id)

@@ -10,7 +10,7 @@ breaker holds back a burst of closure notices after a bad crawl.
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from core import email_outbox, models
@@ -27,7 +27,9 @@ from pipeline.notifications import send_email, wants
 from pipeline.saved_listing_notifications import (
     collect_saved_listing_changes,
     load_closure_notice_breaker,
+    pending_saved_event_filters,
     render_saved_notices,
+    saved_change_filters,
 )
 
 CLOSING_SOON_REASON = (
@@ -149,6 +151,51 @@ def render_closing_soon_text(
     )
 
 
+def _due_soon_filters(now: datetime, cutoff: datetime) -> tuple:
+    """Saved listings whose own stated deadline is close enough to remind about."""
+    return (
+        models.Bookmark.status == "saved",
+        models.Opportunity.status == "active",
+        # A listing confirmed closed keeps status 'active' through its
+        # grace period, so status alone would still remind about it.
+        # is_hidden is deliberately not filtered: it is the long-tail /
+        # premium-visibility flag, not moderation, and a member who
+        # saved such a listing should still be reminded.
+        models.Opportunity.closed_at.is_(None),
+        exclude_stale_opportunities(now),
+        exclude_listing_conflicts(),
+        # Only a deadline the source states: an inferred or unknown
+        # date must not be emailed as "closes in N days".
+        models.Opportunity.deadline_confidence == "explicit",
+        # Same cut-off as everywhere else: deadline <= now has passed.
+        models.Opportunity.deadline > now,
+        models.Opportunity.deadline <= cutoff,
+    )
+
+
+def _candidate_ids(session: Session, now: datetime, cutoff: datetime) -> list:
+    """Readers who may have something to hear about, in one query.
+
+    Asking each reader separately took 16 minutes for 363 accounts, most of whom
+    had saved nothing. This may name a reader who turns out to have no news, but
+    every rule in the loop below must have its readers named here: a reader left
+    out is never checked.
+    """
+    saved = (
+        select(models.Bookmark.user_id)
+        .join(models.Opportunity, models.Opportunity.id == models.Bookmark.opportunity_id)
+        .where(or_(saved_change_filters(now), and_(*_due_soon_filters(now, cutoff))))
+    )
+    pending = select(models.Notification.user_id).where(*pending_saved_event_filters())
+    return list(
+        session.scalars(
+            select(models.User.id).where(
+                *recipient_filters(), models.User.id.in_(saved.union(pending))
+            )
+        )
+    )
+
+
 def send_closing_soon_alerts(
     session: Session,
     *,
@@ -164,10 +211,10 @@ def send_closing_soon_alerts(
     result = {"users_notified": 0, "opportunities": 0, "failed": 0, "deferred": 0}
     breaker = load_closure_notice_breaker(session, now)
 
-    for user in session.scalars(select(models.User).where(*recipient_filters())).all():
+    for user_id in _candidate_ids(session, now, cutoff):
         metrics.recipients_processed += 1
         try:
-            user = lock_recipient(session, user.id)
+            user = lock_recipient(session, user_id)
             if user is None:
                 continue
             # Serialize only this worker across scheduler retries. Keep the shared
@@ -194,25 +241,7 @@ def send_closing_soon_alerts(
                         models.Bookmark,
                         models.Bookmark.opportunity_id == models.Opportunity.id,
                     )
-                    .where(
-                        models.Bookmark.user_id == user.id,
-                        models.Bookmark.status == "saved",
-                        models.Opportunity.status == "active",
-                        # A listing confirmed closed keeps status 'active' through its
-                        # grace period, so status alone would still remind about it.
-                        # is_hidden is deliberately not filtered: it is the long-tail /
-                        # premium-visibility flag, not moderation, and a member who
-                        # saved such a listing should still be reminded.
-                        models.Opportunity.closed_at.is_(None),
-                        exclude_stale_opportunities(now),
-                        exclude_listing_conflicts(),
-                        # Only a deadline the source states: an inferred or unknown
-                        # date must not be emailed as "closes in N days".
-                        models.Opportunity.deadline_confidence == "explicit",
-                        # Same cut-off as everywhere else: deadline <= now has passed.
-                        models.Opportunity.deadline > now,
-                        models.Opportunity.deadline <= cutoff,
-                    )
+                    .where(models.Bookmark.user_id == user.id, *_due_soon_filters(now, cutoff))
                     .order_by(models.Opportunity.deadline.asc(), models.Opportunity.id.asc())
                 ).all()
             )
