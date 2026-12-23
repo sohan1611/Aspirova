@@ -1,10 +1,13 @@
 """Search relevance against a labelled corpus in the test database."""
 
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import func, select
 
 from api import search_suggestions
+from api.search import _search_ordering, search_base_filters, search_predicate
 from core import models
 from tests.test_search import client as client, db_session as db_session
 
@@ -135,3 +138,71 @@ def test_no_suggestion_for_nonsense_short_terms_or_corrections_with_no_results(
 
     assert response.status_code == 200
     assert response.json() == {"items": [], "total": 0, "query": query}
+
+
+@pytest.fixture
+def tied_matches(db_session):
+    """Sixty matches that share few dates, pays and ranks, so most of them tie."""
+    suffix = uuid4().hex
+    location = f"Search Paging {suffix}"
+    company = models.Company(slug=f"paging-{suffix}", name="Paging Labs")
+    now = datetime.now(UTC)
+    for number in range(60):
+        pay = {"min": 1000 * (number % 4), "currency": "INR", "period": "month"}
+        db_session.add(
+            models.Opportunity(
+                slug=f"paging-{number}-{suffix}",
+                title="Botany Assistant" if number % 5 == 0 else "Campus Assistant",
+                description_raw="botany " * (1 + number % 3),
+                category="internship" if number % 2 else "job",
+                company=company,
+                location=location,
+                posted_at=now - timedelta(days=number % 3),
+                deadline=now + timedelta(days=5 + number % 4) if number % 7 else None,
+                meta={"compensation": pay} if number % 3 else None,
+                status="active",
+                apply_url=f"https://example.test/{suffix}/{number}",
+            )
+        )
+    db_session.flush()
+    return location
+
+
+@pytest.mark.parametrize("students", [True, False])
+@pytest.mark.parametrize("sort", ["student", "recent", "deadline", "pay", "prize"])
+@pytest.mark.parametrize("query", ["botany", "botany internship or botany"])
+def test_pages_follow_the_full_ordering(client, db_session, tied_matches, query, sort, students):
+    filters = search_base_filters(location=[tied_matches])
+    predicate, relevance, total = search_predicate(db_session, query, filters)
+    assert total == 60
+    expected = db_session.scalars(
+        select(models.Opportunity.slug)
+        .where(*filters, predicate)
+        .order_by(*_search_ordering(sort, relevance, students, q=query))
+    ).all()
+
+    params = {"q": query, "location": tied_matches, "sort": sort, "students": students}
+    pages = [
+        client.get("/search", params={**params, "page": page, "limit": 17}).json()["items"]
+        for page in range(1, 6)
+    ]
+    assert [len(page) for page in pages] == [17, 17, 17, 9, 0]
+    assert [item["slug"] for page in pages for item in page] == expected
+
+
+def test_heading_words_follow_the_title(db_session, tied_matches):
+    row = db_session.scalars(
+        select(models.Opportunity).where(models.Opportunity.location == tied_matches).limit(1)
+    ).one()
+
+    def matches(word: str) -> bool:
+        heading = models.Opportunity.heading_tsv.op("@@")(func.plainto_tsquery("english", word))
+        return db_session.scalar(select(heading).where(models.Opportunity.id == row.id))
+
+    assert matches("paging assistant")
+    row.title = "Marine Researcher"
+    db_session.flush()
+    assert matches("marine researchers paging")
+    assert not matches("assistant")
+    # The description is searchable, but it is not part of the heading.
+    assert not matches("botany")

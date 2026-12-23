@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from core.db import make_engine
 from core.db_timing import instrument
 
-_engine = make_engine(pool_pre_ping=True)
+# The database has one CPU. Six queries at a time finish sooner than twenty that share it,
+# and a request that cannot start within 8 seconds is told the site is busy (api/main.py).
+_engine = make_engine(pool_pre_ping=True, pool_size=6, max_overflow=0, pool_timeout=8)
 instrument(_engine)
 SessionLocal = sessionmaker(bind=_engine)
 

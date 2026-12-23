@@ -167,6 +167,8 @@ class Opportunity(Base):
     last_seen_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     # Populated by a DB trigger (title + company + summary + description), not the ORM. See migration.
     search_tsv: Mapped[str | None] = mapped_column(TSVECTOR, deferred=True)
+    # The title and company part of search_tsv, small enough to read for every match.
+    heading_tsv: Mapped[str | None] = mapped_column(TSVECTOR, deferred=True)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1536))
     embedding_model: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
@@ -186,11 +188,11 @@ class Opportunity(Base):
             postgresql_using="gin",
         ),
         Index(
-            "ix_opportunities_student_visible",
+            "ix_opportunities_searchable",
             "category",
             "id",
             postgresql_where=text("""
-                status = 'active' AND listing_conflict IS false
+                status = 'active'
                 AND CAST((meta ->> 'eligible_experienced_only') AS BOOLEAN) IS NOT true
                 AND CASE WHEN (jsonb_typeof(meta['eligibility']) = 'array')
                     THEN jsonb_array_length(meta['eligibility']) = 1
