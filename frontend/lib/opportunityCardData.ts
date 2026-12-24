@@ -10,17 +10,17 @@ const cardMetaKeys = [
 export function opportunityCardData(item: OpportunityListItem): OpportunityListItem {
   const {
     slug, title, company, category, source, meta, location, country, is_remote,
-    deadline, closed_at, deadline_confidence, posted_at, posted_at_kind, last_seen_at,
+    deadline, closed_at, deadline_confidence, posted_at, posted_at_kind, last_seen_at, first_seen_at,
     is_hidden, summary, last_verified_at, freshness, freshness_reason,
-    stale_after_hours, destination_facts, eligibility, role_level, status, safety,
+    stale_after_hours, target_after_hours, destination_facts, eligibility, role_level, status, safety,
   } = item;
   const applyUrl = "apply_url" in item && typeof item.apply_url === "string" ? { apply_url: item.apply_url } : {};
   const data: OpportunityListItem = {
     ...applyUrl,
     slug, title, company, category, source, location, country, is_remote,
-    deadline, closed_at, deadline_confidence, posted_at, posted_at_kind, last_seen_at,
+    deadline, closed_at, deadline_confidence, posted_at, posted_at_kind, last_seen_at, first_seen_at,
     is_hidden, summary, last_verified_at, freshness, freshness_reason,
-    stale_after_hours, destination_facts, eligibility, role_level, status, safety,
+    stale_after_hours, target_after_hours, destination_facts, eligibility, role_level, status, safety,
     meta: meta && Object.fromEntries(cardMetaKeys.filter(key => Object.hasOwn(meta, key)).map(key => [key, meta[key]])),
   };
   // Flight encodes undefined explicitly. Omit optional fields missing in the API.

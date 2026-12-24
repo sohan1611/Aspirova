@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 
 from core.opportunity_filters import ROLE_TERMS
 from core import models
-from core.freshness import is_stale as freshness_is_stale, last_verified, cadence, freshness_reason
+from core.freshness import FreshnessReason, FreshnessState, cadence, public_freshness
 from core.destination import DestinationKind, classify_destination
 from core.eligibility_facts import campus_restriction
 from core.hiring_calendar import DeadlinePrecision
@@ -75,6 +75,7 @@ class OpportunityListItem(BaseModel):
     posted_at: datetime | None
     posted_at_kind: PostedAtKind | None = None
     last_seen_at: datetime
+    first_seen_at: datetime | None = None
     is_hidden: bool
     summary: str | None = None
     meta: dict | None = None
@@ -83,9 +84,10 @@ class OpportunityListItem(BaseModel):
     eligibility: dict | None = None
     destination_facts: dict | None = None
     last_verified_at: datetime | None = None
-    freshness: Literal["fresh", "stale"] | None = None
-    freshness_reason: Literal["age", "verification"] | None = None
+    freshness: FreshnessState | None = None
+    freshness_reason: FreshnessReason | None = None
     stale_after_hours: int | None = None
+    target_after_hours: int | None = None
     role_level: RoleLevelSchema
     similar_fallback: bool | None = None
 
@@ -109,6 +111,8 @@ class OpportunityListItem(BaseModel):
 
     @classmethod
     def from_model(cls, o: "models.Opportunity") -> "OpportunityListItem":
+        state, reason, verified = public_freshness(o)
+        policy = cadence(o.primary_source)
         return cls(
             slug=o.slug,
             title=o.title,
@@ -124,6 +128,7 @@ class OpportunityListItem(BaseModel):
             posted_at=o.posted_at,
             posted_at_kind=o.posted_at_kind,
             last_seen_at=o.last_seen_at,
+            first_seen_at=o.first_seen_at,
             is_hidden=o.is_hidden,
             summary=o.summary,
             meta=public_listing_meta(o.meta),
@@ -131,10 +136,11 @@ class OpportunityListItem(BaseModel):
             status=o.status or "active",
             eligibility=o.eligibility_facts,
             destination_facts=o.destination_facts,
-            last_verified_at=last_verified(o),
-            freshness="stale" if freshness_is_stale(o) else "fresh",
-            freshness_reason=freshness_reason(o),
-            stale_after_hours=cadence(o.primary_source).stale_hours,
+            last_verified_at=verified,
+            freshness=state,
+            freshness_reason=reason,
+            stale_after_hours=policy.stale_hours,
+            target_after_hours=policy.target_hours,
             role_level=RoleLevelSchema.model_validate(
                 classify_role_level(o.title, o.category, o.meta, o.slug, quality=o.listing_quality)
             ),
@@ -503,6 +509,7 @@ class OpportunityDetail(OpportunityListItem):
         *,
         reopen_estimate: ReopenEstimateSchema | None = None,
         is_stale: bool = False,
+        now: datetime | None = None,
     ) -> "OpportunityDetail":
         quality = o.listing_quality or derive_listing_quality(o)
         eligibility = o.eligibility_facts
@@ -510,6 +517,8 @@ class OpportunityDetail(OpportunityListItem):
             campus = campus_restriction(o.title, o.description_raw)
             if campus:
                 eligibility = {**(eligibility or {"v": 1}), "campuses": campus}
+        state, reason, verified = public_freshness(o, now)
+        policy = cadence(o.primary_source)
         return cls(
             quality_notice=_quality_notice(o, quality),
             slug=o.slug,
@@ -532,10 +541,11 @@ class OpportunityDetail(OpportunityListItem):
             status=o.status or "active",
             eligibility=eligibility,
             destination_facts=o.destination_facts,
-            last_verified_at=last_verified(o),
-            freshness="stale" if freshness_is_stale(o) else "fresh",
-            freshness_reason=freshness_reason(o),
-            stale_after_hours=cadence(o.primary_source).stale_hours,
+            last_verified_at=verified,
+            freshness=state,
+            freshness_reason=reason,
+            stale_after_hours=policy.stale_hours,
+            target_after_hours=policy.target_hours,
             role_level=RoleLevelSchema.model_validate(
                 classify_role_level(o.title, o.category, o.meta, o.slug, quality=quality)
             ),

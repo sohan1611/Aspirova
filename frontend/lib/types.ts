@@ -55,9 +55,10 @@ export type PostedAtKind = "published" | "updated" | "first_seen" | "unknown";
 
 export interface OpportunityListItem {
   last_verified_at?: string | null;
-  freshness?: "fresh" | "stale" | null;
-  freshness_reason?: "age" | "verification" | null;
+  freshness?: "fresh" | "unconfirmed" | "stale" | null;
+  freshness_reason?: "age" | "verification" | "source_window" | "access_blocked" | "never_confirmed" | null;
   stale_after_hours?: number | null;
+  target_after_hours?: number | null;
   destination_facts?: DestinationFacts | null;
   eligibility?: EligibilityFacts | null;
   role_level?: RoleLevel;
@@ -80,6 +81,7 @@ export interface OpportunityListItem {
   posted_at: string | null;
   posted_at_kind?: PostedAtKind | null;
   last_seen_at: string;
+  first_seen_at?: string | null;
   is_hidden: boolean;
   summary: string | null;
 }

@@ -116,7 +116,7 @@ def mock_public_dns(monkeypatch):
     )
 
 
-def test_workday_paces_shared_host_across_sites_and_retries(monkeypatch, mock_public_dns):
+def test_workday_paces_shared_host_across_sites(monkeypatch, mock_public_dns):
     clock = 0.0
     requests = []
 
@@ -126,21 +126,21 @@ def test_workday_paces_shared_host_across_sites_and_retries(monkeypatch, mock_pu
 
     def respond(_request):
         requests.append(clock)
-        if len(requests) == 1:
-            return httpx.Response(502, headers={"Retry-After": "2"})
         return httpx.Response(404)
 
     monkeypatch.setattr(liveness, "sleep", advance)
+    monkeypatch.setattr(liveness, "monotonic", lambda: clock)
     checker = liveness.WorkdayLivenessChecker()
     urls = [
         workday_url("paced", "one"),
         workday_url("paced", "two").replace("PrivateSite", "Other"),
+        workday_url("different", "three", "wd3"),
     ]
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            assert list(pool.map(lambda url: checker.check(url, client), urls)) == ["closed"] * 2
-    delay = liveness.REQUEST_DELAY_SECONDS
-    assert requests == [delay, 2 + 2 * delay, 2 + 3 * delay]
+        assert [checker.check(url, client) for url in urls] == ["closed"] * 3
+    assert requests[0] == 0
+    assert 1.05 <= requests[1] <= 1.25
+    assert requests[2] - requests[1] == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -163,13 +163,10 @@ def test_workday_requires_posting_detail_on_2xx(body, monkeypatch, mock_public_d
     assert liveness._inconclusive_reason(observation) == "parse_or_shape"
 
 
-def test_workday_retry_after_past_deadline_preserves_status_and_defers_host(
+def test_workday_retry_after_past_deadline_defers_employer_then_data_centre(
     monkeypatch, mock_public_dns
 ):
-    def assert_pacing(delay):
-        assert delay == liveness.REQUEST_DELAY_SECONDS
-
-    monkeypatch.setattr(liveness, "sleep", assert_pacing)
+    monkeypatch.setattr(liveness, "sleep", lambda _: None)
     calls = []
 
     def respond(request):
@@ -179,10 +176,13 @@ def test_workday_retry_after_past_deadline_preserves_status_and_defers_host(
     checker = liveness.WorkdayLivenessChecker(monotonic() + 10)
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         first = checker.observe(workday_url("rate-limited", "one"), client)
+        same_employer = checker.observe(workday_url("rate-limited", "two"), client)
+        assert len(calls) == 1
         second = checker.observe(workday_url("another-tenant", "two"), client)
-    assert len(calls) == 1
-    assert liveness._inconclusive_reason(first) == "429"
-    assert second["failure_reason"] == "deferred_rate_limited"
+        third = checker.observe(workday_url("third-tenant", "three"), client)
+    assert len(calls) == 2
+    assert [liveness._inconclusive_reason(row) for row in (first, second)] == ["429", "429"]
+    assert same_employer["failure_reason"] == third["failure_reason"] == "deferred_rate_limited"
 
 
 @pytest.mark.parametrize("signal", [429, 503, "timeout"])
@@ -190,17 +190,19 @@ def test_shared_cluster_backoff_keeps_other_work_running(signal, monkeypatch, mo
     clock = 0.0
     now = datetime(2026, 11, 26, tzinfo=timezone.utc)
     calls = []
-    urls = [
-        workday_url("first", "throttle"),
-        workday_url("second", "throttle") if signal == "timeout" else workday_url("second", "ok"),
-        workday_url("third", "ok"),
+    # Two refusals in a row, or three lost connections, pause the data centre.
+    refused = 3 if signal == "timeout" else 2
+    urls = [workday_url(f"refused{i}", "throttle") for i in range(refused)] + [
+        workday_url("next", "ok"),
         workday_url("different", "ok", "wd12"),
         "https://other-source.example.org/jobs/ok",
     ]
     candidates = [liveness.LivenessCandidate(i, url) for i, url in enumerate(urls)]
-    parse_retry_after = liveness.retry_after_seconds
+    from crawlers import workday
+
+    parse_retry_after = workday.retry_after_seconds
     monkeypatch.setattr(
-        liveness,
+        workday,
         "retry_after_seconds",
         lambda response: parse_retry_after(response, now=lambda: now),
     )
@@ -251,24 +253,18 @@ def test_shared_cluster_backoff_keeps_other_work_running(signal, monkeypatch, mo
             for candidate, status, observation in batch
         }
 
-    before_pause = liveness.WORKDAY_TIMEOUT_BURST if signal == "timeout" else 1
-    assert outcomes[0] == ("inconclusive", {429: "429", 503: "5xx", "timeout": "timeout"}[signal])
-    if signal == "timeout":
-        assert outcomes[1] == ("inconclusive", "timeout")
-    else:
-        assert outcomes[1][0] == "alive"
-    assert all(outcomes[i][0] == "alive" for i in (2, 3, 4))
+    reason = {429: "429", 503: "5xx", "timeout": "timeout"}[signal]
+    assert [outcomes[i] for i in range(refused)] == [("inconclusive", reason)] * refused
+    assert all(outcomes[i][0] == "alive" for i in range(refused, len(urls)))
     cluster_calls = [(host, at) for host, at in calls if ".wd5." in host]
-    last_failure_at = cluster_calls[before_pause - 1][1]
-    resumed_at = cluster_calls[before_pause][1]
-    assert all(at < resumed_at for host, at in calls if ".wd5." not in host)
-    wait = liveness.WORKDAY_BACKOFF_SECONDS if signal == "timeout" else 47
-    assert resumed_at == pytest.approx(last_failure_at + wait + liveness.REQUEST_DELAY_SECONDS)
-    same_cluster_times = [at for _, at in cluster_calls]
-    assert all(
-        later - earlier >= liveness.REQUEST_DELAY_SECONDS
-        for earlier, later in zip(same_cluster_times, same_cluster_times[1:])
-    )
+    last_refusal, resumed = cluster_calls[refused - 1][1], cluster_calls[refused][1]
+    assert len(cluster_calls) == refused + 1
+    # A third failure in a row doubles the first 30 second pause.
+    assert resumed == pytest.approx(last_refusal + (60 if signal == "timeout" else 30))
+    assert last_refusal < 10
+    assert all(at < resumed for host, at in calls if ".wd5." not in host)
+    if signal != "timeout":
+        assert checker.pacing.tenant_until[cluster_calls[0][0]] == cluster_calls[0][1] + 47
 
 
 def test_every_scanned_verdict_is_counted_per_source(monkeypatch):
@@ -390,36 +386,37 @@ def test_source_totals_and_all_reason_buckets_in_cli(
             assert [(row.meta, row.destination_facts, row.closed_at) for row in rows] == before
             assert not notified
 
-    assert lines[:9] == [
+    assert lines[:10] == [
         f"mode: {'apply' if apply else 'dry-run'}",
-        "listings scanned: 13",
+        "listings scanned: 12",
         f"listings closed: {1 if apply else 2}",
         "listings alive: 2",
         f"listings reopened: {int(apply)}",
-        "listings inconclusive: 9",
+        "listings inconclusive: 8",
         f"closed verdicts not applied: {int(apply)}",
         "time budget exhausted: no",
-        "deferred_rate_limited: 0",
+        "not_attempted_circuit: 0",
+        "not_attempted_budget: 1",
     ]
     assert (
-        f"LIVENESS SOURCE amazon: scanned=2 alive=1 closed={int(not apply)} "
-        f"reopened={int(apply)} inconclusive=0 not_applied={int(apply)} "
-        "deferred_rate_limited=0 oldest_due_hours=0.00"
+        f"LIVENESS SOURCE amazon: requested=2 scanned=2 verified=1 closed={int(not apply)} "
+        f"reopened={int(apply)} inconclusive=0 absent=1 not_applied={int(apply)} "
+        "not_attempted_circuit=0 not_attempted_budget=0 oldest_due_hours=0.00"
     ) in lines
     assert ("LIVENESS CLOSED NOT APPLIED amazon: seen_after_scan=1" in lines) is apply
     assert (
-        "LIVENESS SOURCE workday: scanned=10 alive=0 closed=1 reopened=0 inconclusive=9 "
-        "not_applied=0 deferred_rate_limited=0 oldest_due_hours=0.00"
+        "LIVENESS SOURCE workday: requested=10 scanned=9 verified=0 closed=1 reopened=0 inconclusive=8 "
+        "absent=1 not_applied=0 not_attempted_circuit=0 not_attempted_budget=1 oldest_due_hours=0.00"
     ) in lines
     assert (
-        "LIVENESS SOURCE other: scanned=1 alive=1 closed=0 reopened=0 inconclusive=0 "
-        "not_applied=0 deferred_rate_limited=0 oldest_due_hours=0.00"
+        "LIVENESS SOURCE other: requested=1 scanned=1 verified=1 closed=0 reopened=0 inconclusive=0 "
+        "absent=0 not_applied=0 not_attempted_circuit=0 not_attempted_budget=0 oldest_due_hours=0.00"
     ) in lines
     assert (
         "LIVENESS INCONCLUSIVE workday: timeout=1 403=1 429=1 5xx=1 other_4xx=1 "
-        "parse_or_shape=1 redirect=1 lock_or_budget=1 other=1"
+        "parse_or_shape=1 redirect=1 lock_or_budget=0 other=1"
     ) in lines
     assert "private" not in "\n".join(
         line for line in lines if not line.startswith("WORKDAY TENANT ")
     )
-    assert any(line.startswith("WORKDAY TENANT private-tenant|PrivateSite:") for line in lines)
+    assert any(line.startswith("WORKDAY TENANT private-tenant|wd1|PrivateSite:") for line in lines)

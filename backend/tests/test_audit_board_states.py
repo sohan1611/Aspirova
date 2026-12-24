@@ -8,6 +8,7 @@ import pytest
 from core import models
 from crawlers import runner
 from crawlers.board_state import board_outcome
+from crawlers.coverage import coverage_from_adapter
 from crawlers.greenhouse import GreenhouseAdapter
 from crawlers.lever import LeverAdapter
 from crawlers.ashby import AshbyAdapter
@@ -91,6 +92,8 @@ def test_malformed_job_items_are_errors_not_empty_inventory(board_adapter, monke
     _stub_listing_api(monkeypatch, adapter, payload=payload)
     assert adapter.fetch() == []
     assert adapter.last_board_state == "error"
+    coverage = coverage_from_adapter(adapter, adapter.source_slug, 0, health=adapter.health())
+    assert coverage["status"] == "partial"
 
 
 class _Rows:

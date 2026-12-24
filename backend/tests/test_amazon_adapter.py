@@ -61,7 +61,9 @@ def test_fetch_returns_fixture_jobs_without_network(
     def fake_get(url: str, *, params: dict) -> httpx.Response:
         request_params.append(params)
         request = httpx.Request("GET", url, params=params)
-        return httpx.Response(200, json=fixture_payload, request=request)
+        # The saved sample contains only a subset of the captured query's hits.
+        payload = fixture_payload | {"hits": len(fixture_payload["jobs"])}
+        return httpx.Response(200, json=payload, request=request)
 
     monkeypatch.setattr(adapter._client, "get", fake_get)
     monkeypatch.setattr("crawlers.amazon.time.sleep", lambda _seconds: None)
@@ -84,6 +86,19 @@ def test_fetch_returns_fixture_jobs_without_network(
     assert all(params["offset"] == 0 for params in request_params)
     assert all(params["sort"] == "recent" for params in request_params)
     assert adapter.health() == "ok"
+
+
+def test_repeated_page_does_not_fill_amazon_query_total(adapter, fixture_payload, monkeypatch):
+    template = fixture_payload["jobs"][0]
+    jobs = [template | {"id": str(i)} for i in range(100)]
+
+    def get(url, *, params):
+        return httpx.Response(200, json={"jobs": jobs, "hits": 101})
+
+    monkeypatch.setattr(adapter._client, "get", get)
+    monkeypatch.setattr("crawlers.amazon.time.sleep", lambda _: None)
+    assert len(adapter.fetch()) == 100
+    assert adapter.coverage()["status"] == "partial"
 
 
 def test_coverage_reports_capped_query_as_partial_without_summed_denominator(

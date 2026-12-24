@@ -9,7 +9,7 @@ export default function FreshnessLabel({ item }: { item: FreshnessData }) {
   const text = hydrated ? relativeFreshnessText(item) : freshnessText(item);
   if (!text) return null;
   return <p className="min-w-0 max-w-full text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]"
-    title="Last seen in a source crawl or confirmed by a successful destination check. This does not verify eligibility.">
+    title="Last time Aspirova found this listing open at the source.">
     {text}
   </p>;
 }

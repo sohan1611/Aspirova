@@ -19,7 +19,7 @@ from pipeline.ingest import RAW_LISTING_EXTERNAL_ID_CHUNK_SIZE, load_source_raw_
 @pytest.fixture(autouse=True)
 def _offline_freshness_batch(monkeypatch):
     monkeypatch.setattr(runner, "_begin_ats_freshness_batch", lambda *_: {})
-    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_: None)
+    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_, **__: None)
     monkeypatch.setattr(runner, "_note_freshness_recoveries", lambda *_: None)
 
 
@@ -622,6 +622,8 @@ def test_run_tier_ingests_other_boards_when_one_prefetch_fails(monkeypatch) -> N
             return _Result([source] if self.calls == 1 else companies)
 
     class _IngestSession:
+        info = {}
+
         def __enter__(self):
             return self
 
@@ -1338,6 +1340,8 @@ def _run_tier_ats_scaffold(monkeypatch, companies, source_states, crawl_order):
             return _Result([source] if self.calls == 1 else companies)
 
     class _IngestSession:
+        info = {}
+
         def __enter__(self):
             return self
 

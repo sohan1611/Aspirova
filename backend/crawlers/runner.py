@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
-from sqlalchemy import Select, func, inspect, select, update
+from sqlalchemy import Select, func, insert, inspect, select, update
 from sqlalchemy.orm import Session
 
 from core import models
@@ -227,6 +227,9 @@ def _record_crawl_run_or_warn(
             session, **fields, log=log_with_coverage(base_log, coverage, failure_reason)
         )
         session.commit()
+        info = getattr(session, "info", {})
+        if "ats_recorded_status" in info:
+            info["ats_recorded_status"] = fields["status"]
     except Exception as exc:
         _rollback_quietly(session)
         _emit(f"WARNING: failed to record crawl_runs for {label}: {exc}")
@@ -361,6 +364,7 @@ class _PrefetchedBoard:
 class _AtsBoardOutcome:
     result: dict[str, Any] | None
     changed_slugs: set[str]
+    recorded_status: str | None = None
 
 
 def _ats_ingest_groups(
@@ -405,6 +409,7 @@ def _ingest_ats_board(
         # BoardState holds ORM objects across batch commits; expiration would
         # add a lazy-reload round trip on the next listing touching each row.
         with Session(engine, expire_on_commit=False) as session:
+            session.info["ats_recorded_status"] = None
             try:
                 source = session.get(models.Source, job.source_id)
                 company = session.scalar(
@@ -421,6 +426,7 @@ def _ingest_ats_board(
                     should_stop=should_stop,
                     changed_slugs=changed_slugs,
                 )
+                recorded_status = session.info["ats_recorded_status"]
             except Exception:
                 _rollback_quietly(session)
                 raise
@@ -429,7 +435,7 @@ def _ingest_ats_board(
         # preserves slugs committed before an unexpected board exception.
         _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {exc}")
         return _AtsBoardOutcome(None, changed_slugs)
-    return _AtsBoardOutcome(result, changed_slugs)
+    return _AtsBoardOutcome(result, changed_slugs, recorded_status)
 
 
 def _state_has_previous_listings(state: object | None) -> bool:
@@ -1070,7 +1076,7 @@ def _reopen_seen_inventory_listings(session: Session, seen_ids: list[int] | Sele
             models.Opportunity.closed_at.is_not(None),
             (models.Opportunity.deadline.is_(None)) | (models.Opportunity.deadline > func.now()),
         )
-        .values(closed_at=None, meta=meta_without_closed_reason())
+        .values(closed_at=None, last_seen_at=func.now(), meta=meta_without_closed_reason())
     )
 
 
@@ -1500,20 +1506,54 @@ def _finish_ats_freshness_batch(
     batch_run_ids: dict[int, int],
     ats_jobs: list[_AtsJob],
     ats_coverage: dict[int, dict[str, Any]],
+    *,
+    recorded_statuses: dict[int, str],
+    budget_truncated: bool = False,
 ) -> None:
     if batch_run_ids:
         with Session(engine) as guard_session:
+            # A board this crawl never recorded must not lean on an older
+            # success: its own partial run holds its listings.
+            stopped_at = datetime.now(timezone.utc)
+            omitted = [
+                {
+                    "source_id": job.source_id,
+                    "started_at": stopped_at,
+                    "finished_at": stopped_at,
+                    "status": "partial",
+                    "log": {
+                        "company_slug": job.company_slug,
+                        "board_token": job.board_token,
+                        "board_state": (
+                            "budget_truncated"
+                            if budget_truncated and index not in ats_coverage
+                            else "not_recorded"
+                        ),
+                    },
+                }
+                for index, job in enumerate(ats_jobs)
+                if index not in recorded_statuses
+            ]
+            if omitted:
+                guard_session.execute(insert(models.CrawlRun), omitted)
             for source_id, marker_id in batch_run_ids.items():
                 positions = [p for p, job in enumerate(ats_jobs) if job.source_id == source_id]
-                complete = all(
-                    ats_coverage.get(p, {}).get("status") == "complete" for p in positions
+                complete = sum(
+                    recorded_statuses.get(p) == "success"
+                    and ats_coverage.get(p, {}).get("status") == "complete"
+                    for p in positions
                 )
                 guard_session.execute(
                     update(models.CrawlRun)
                     .where(models.CrawlRun.id == marker_id)
                     .values(
-                        status="success" if complete else "partial",
+                        status="success" if complete == len(positions) else "partial",
                         finished_at=datetime.now(timezone.utc),
+                        log={
+                            "freshness_batch": True,
+                            "boards": len(positions),
+                            "boards_complete": complete,
+                        },
                     )
                 )
             guard_session.commit()
@@ -1660,11 +1700,15 @@ def _run_ats_phase(
 
     batch_run_ids = _begin_ats_freshness_batch(engine, tier, ats_jobs)
 
-    prefetched_boards = _prefetch_ats_boards(ats_jobs, should_stop=should_stop)
+    def stop_prefetch() -> bool:
+        return should_stop() or time.monotonic() >= ats_deadline_monotonic
+
+    prefetched_boards = _prefetch_ats_boards(ats_jobs, should_stop=stop_prefetch)
 
     groups = _ats_ingest_groups(ats_jobs, prefetched_boards)
     _emit(f"ATS INGEST: {len(ats_jobs)} boards, {len(set(groups))} groups, {workers} workers")
     ats_coverage: dict[int, dict[str, Any]] = {}
+    recorded_statuses: dict[int, str] = {}
     ats_truncation: _TruncationEvent | None = None
     ats_stop_message: str | None = None
 
@@ -1706,6 +1750,8 @@ def _run_ats_phase(
             _emit(f"{job.company_slug}: {result}")
             watchdog.beat(f"{job.adapter_key}:{job.board_token}:source-finished")
         changed_slugs.update(outcome.changed_slugs)
+        if outcome.recorded_status is not None:
+            recorded_statuses[position] = outcome.recorded_status
         if result is not None and isinstance(result.get("coverage"), dict):
             ats_coverage[position] = result["coverage"]
 
@@ -1770,7 +1816,14 @@ def _run_ats_phase(
     for position, coverage in sorted(ats_coverage.items()):
         coverage_by_source.setdefault(ats_jobs[position].adapter_key, []).append(coverage)
 
-    _finish_ats_freshness_batch(engine, batch_run_ids, ats_jobs, ats_coverage)
+    _finish_ats_freshness_batch(
+        engine,
+        batch_run_ids,
+        ats_jobs,
+        ats_coverage,
+        recorded_statuses=recorded_statuses,
+        budget_truncated=ats_truncation is not None,
+    )
 
 
 def _aggregator_source_budget(

@@ -29,7 +29,7 @@ def _offline_freshness_journal(monkeypatch, request):
     if "seeded_boards" in request.fixturenames:
         return
     monkeypatch.setattr(runner, "_begin_ats_freshness_batch", lambda *_: {})
-    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_: None)
+    monkeypatch.setattr(runner, "_finish_ats_freshness_batch", lambda *_, **__: None)
     monkeypatch.setattr(runner, "_begin_freshness_run", lambda *_: None)
     monkeypatch.setattr(runner, "_reopen_seen_inventory_listings", lambda *_: None)
     monkeypatch.setattr(runner, "_note_freshness_recoveries", lambda *_: None)
@@ -52,6 +52,7 @@ class _FakeSession:
         self.sources = sources
         self.companies = companies
         self.source_states = source_states or []
+        self.info = {}
         self.scalars_calls = 0
 
     def __enter__(self):

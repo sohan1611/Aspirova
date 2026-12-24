@@ -29,7 +29,17 @@ from scripts.cli import positive_int
 
 MAINTENANCE_STATEMENT_TIMEOUT = "120s"
 WORKDAY_TENANT_REPORT_LIMIT = 40
-WORKDAY_TENANT_OUTCOMES = ("verified", "absent", "unmatched", "rate_limited", "unknown")
+WORKDAY_TENANT_OUTCOMES = (
+    "requested",
+    "verified",
+    "absent",
+    "not_attempted_circuit",
+    "not_attempted_budget",
+    "list_unmatched",
+    "list_absent",
+    "list_partial",
+    *(f"inconclusive_{reason}" for reason in INCONCLUSIVE_REASONS),
+)
 
 
 def _time_line(label: str, timing: dict[str, float]) -> str:
@@ -41,9 +51,12 @@ def _summary_lines(result: LivenessResult) -> list[str]:
     lines = []
     for source, counts in sorted(result.by_source.items()):
         lines.append(
-            f"LIVENESS SOURCE {source}: scanned={counts.scanned} alive={counts.alive} "
+            f"LIVENESS SOURCE {source}: requested={counts.requested} scanned={counts.scanned} "
+            f"verified={counts.alive} "
             f"closed={counts.closed} reopened={counts.reopened} inconclusive={counts.inconclusive} "
-            f"not_applied={counts.not_applied} deferred_rate_limited={counts.deferred_rate_limited} "
+            f"absent={counts.closed + counts.not_applied} not_applied={counts.not_applied} "
+            f"not_attempted_circuit={counts.not_attempted_circuit} "
+            f"not_attempted_budget={counts.not_attempted_budget} "
             f"oldest_due_hours={counts.oldest_due_hours:.2f}"
         )
         lines.append(_time_line(source, result.source_time.get(source, {})))
@@ -120,7 +133,8 @@ def main() -> None:
     print(f"listings inconclusive: {result.inconclusive}", flush=True)
     print(f"closed verdicts not applied: {result.not_applied}", flush=True)
     print(f"time budget exhausted: {'yes' if result.timed_out else 'no'}", flush=True)
-    print(f"deferred_rate_limited: {result.deferred_rate_limited}", flush=True)
+    print(f"not_attempted_circuit: {result.not_attempted_circuit}", flush=True)
+    print(f"not_attempted_budget: {result.not_attempted_budget}", flush=True)
     if not args.apply:
         print("dry-run only; no rows updated", flush=True)
     summary = _summary_lines(result)
@@ -157,8 +171,9 @@ def main() -> None:
         with Path(path).open("a", encoding="utf-8") as report:
             report.write(
                 "\n## Listing liveness\n\n"
-                f"Scanned **{result.scanned}** · Deferred by rate limit "
-                f"**{result.deferred_rate_limited}** · Time budget exhausted "
+                f"Scanned **{result.scanned}**. Skipped by circuit "
+                f"**{result.not_attempted_circuit}**. Skipped by budget "
+                f"**{result.not_attempted_budget}**. Time budget exhausted "
                 f"**{'yes' if result.timed_out else 'no'}**\n\n"
                 "Timing categories can overlap. Active time counts each second once. "
                 "Other time includes SQL, DNS, and scheduling. Oldest due age measures "

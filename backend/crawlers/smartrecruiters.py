@@ -55,7 +55,7 @@ class SmartRecruitersAdapter:
 
         for posting_id in posting_ids:
             detail = self._fetch_detail(posting_id)
-            if detail is None:
+            if detail is None or str(detail.get("id", posting_id)) != posting_id:
                 degraded = True
                 continue
 
@@ -63,7 +63,7 @@ class SmartRecruitersAdapter:
                 [detail],
                 lambda detail: RawListing(
                     source_slug=self.source_slug,
-                    external_id=str(detail.get("id", posting_id)),
+                    external_id=posting_id,
                     source_url=detail.get("postingUrl") or detail["applyUrl"],
                     raw_payload=detail,
                     content_hash=_content_hash(detail),
@@ -116,8 +116,10 @@ class SmartRecruitersAdapter:
 
     def _fetch_posting_ids(self) -> list[str] | None:
         posting_ids: list[str] = []
+        seen: set[str] = set()
         offset = 0
         limit = 100
+        incomplete = False
 
         while True:
             self.last_http_status = None
@@ -154,34 +156,46 @@ class SmartRecruitersAdapter:
             if not isinstance(content, list):
                 self._last_health = "broken"
                 return None
-            if not content:
-                if offset == 0:
-                    try:
-                        if int(payload.get("totalFound", 0)) == 0:
-                            self.last_board_state = "empty"
-                    except (TypeError, ValueError):
-                        self.last_board_state = "error"
-                self._last_health = "ok"
-                return posting_ids
-
-            for posting in content:
-                if not isinstance(posting, dict):
-                    continue
-                posting_id = posting.get("id")
-                if posting_id:
-                    posting_ids.append(str(posting_id))
-
-            offset += limit
             total_found = payload.get("totalFound")
             if total_found is not None:
                 try:
-                    self._expected_total = max(int(total_found), 0)
-                    if offset >= self._expected_total:
-                        self._last_health = "ok"
-                        return posting_ids
+                    total = int(total_found)
                 except (TypeError, ValueError):
                     self._last_health = "degraded"
                     return posting_ids
+                if total < 0 or (
+                    self._expected_total is not None and total != self._expected_total
+                ):
+                    self._last_health = "degraded"
+                    return posting_ids
+                self._expected_total = total
+            if not content:
+                if offset == 0 and self._expected_total in {None, 0}:
+                    self.last_board_state = "empty"
+                incomplete |= self._expected_total not in {None, len(seen)}
+                self._last_health = "degraded" if incomplete else "ok"
+                return posting_ids
+
+            before = len(seen)
+            for posting in content:
+                value = posting.get("id") if isinstance(posting, dict) else None
+                posting_id = str(value) if type(value) in {str, int} else ""
+                if not posting_id.strip():
+                    incomplete = True
+                    continue
+                if posting_id in seen:
+                    incomplete = True
+                    continue
+                seen.add(posting_id)
+                posting_ids.append(posting_id)
+
+            offset += limit
+            if len(seen) == before or (
+                self._expected_total is not None and offset >= self._expected_total
+            ):
+                incomplete |= len(seen) != self._expected_total
+                self._last_health = "degraded" if incomplete else "ok"
+                return posting_ids
 
     def _fetch_detail(self, posting_id: str) -> dict[str, Any] | None:
         try:

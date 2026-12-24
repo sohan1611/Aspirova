@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from core.adapters import RawListing
+from crawlers.coverage import coverage_from_adapter
 from crawlers.smartrecruiters import (
     SmartRecruitersAdapter,
     _content_hash,
@@ -141,6 +142,33 @@ def test_fetch_marks_broken_for_invalid_json(monkeypatch: pytest.MonkeyPatch) ->
 
     assert adapter.fetch() == []
     assert adapter.health() == "broken"
+
+
+@pytest.mark.parametrize("second_page", [[{"id": "0"}], [None], [{}]])
+def test_incomplete_inventory_keeps_only_unique_postings(monkeypatch, second_page):
+    adapter = SmartRecruitersAdapter(board_token="Wise", company_name="Wise")
+    first_page = [{"id": str(i)} for i in range(100)]
+    offsets = []
+
+    def get(url, *, params=None):
+        if params is None:
+            return StubResponse({"id": url.rsplit("/", 1)[-1], "postingUrl": url})
+        offset = params["offset"]
+        offsets.append(offset)
+        return StubResponse(
+            {"content": first_page if offset == 0 else second_page, "totalFound": 101}
+        )
+
+    monkeypatch.setattr(adapter._client, "get", get)
+    listings = adapter.fetch()
+    coverage = coverage_from_adapter(
+        adapter, adapter.source_slug, len(listings), health=adapter.health()
+    )
+    assert offsets == [0, 100]
+    assert [row.external_id for row in listings] == [posting["id"] for posting in first_page]
+    assert adapter.last_board_state == "error"
+    assert adapter.health() == "degraded"
+    assert coverage["status"] == "partial"
 
 
 @pytest.mark.parametrize(

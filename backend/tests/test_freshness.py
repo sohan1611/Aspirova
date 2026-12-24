@@ -18,11 +18,12 @@ from core.freshness import (
     cadence,
     is_stale,
     last_verified,
+    public_freshness,
     stale_expression,
     verified_expression,
 )
 from crawlers import runner
-from pipeline.crawl_safety import permits_absence
+from pipeline.crawl_safety import batch_blocks_source, permits_absence
 from pipeline.destination_check import inspect_destination
 from pipeline.expire import expire_missing_opportunities
 from pipeline.liveness import check_listing_liveness
@@ -141,7 +142,7 @@ def test_old_posting_stays_stale_after_positive_verification():
     ],
 )
 def test_circuit_breaker_failed_incomplete_empty_or_short_run(status, coverage, found, errors):
-    history = [{"status": "success", "finished_at": NOW, "listings_found": 1000}] * 7
+    history = [_complete_run(NOW - timedelta(days=age), 1000) for age in range(1, 8)]
     run = {
         "status": status,
         "finished_at": NOW,
@@ -154,6 +155,65 @@ def test_circuit_breaker_failed_incomplete_empty_or_short_run(status, coverage, 
         status="success", listings_found=1000, errors=0, log={"coverage": {"status": "complete"}}
     )
     assert permits_absence(run, history)
+
+
+def _complete_run(at, found):
+    return {"status": "success", "finished_at": at, "listings_found": found}
+
+
+def test_absence_holds_without_an_earlier_baseline():
+    assert not permits_absence(_complete_run(NOW, 100), [])
+
+
+@pytest.mark.parametrize("interruption", [None, "same_day", "gap", "failed"])
+def test_only_seven_consecutive_short_days_reset_the_absence_baseline(interruption):
+    latest = _complete_run(NOW, 40)
+    history = [_complete_run(NOW - timedelta(days=age), 40) for age in range(1, 7)]
+    if interruption == "same_day":
+        history[5]["finished_at"] = history[4]["finished_at"] - timedelta(hours=1)
+    elif interruption == "gap":
+        history[5]["finished_at"] -= timedelta(days=1)
+    elif interruption == "failed":
+        history[5]["status"] = "failed"
+    history += [_complete_run(NOW - timedelta(days=age), 100) for age in range(8, 15)]
+    assert permits_absence(latest, history) == (interruption is None)
+
+
+def test_a_short_run_cannot_lower_the_next_runs_threshold():
+    history = [_complete_run(NOW - timedelta(days=1), 40)]
+    history += [_complete_run(NOW - timedelta(days=2), 100)]
+    assert not permits_absence(_complete_run(NOW, 45), history)
+
+
+def test_a_new_volume_baseline_still_holds_an_anomalous_latest_run():
+    history = [_complete_run(NOW - timedelta(days=age), 40) for age in range(1, 7)]
+    history.append(_complete_run(NOW - timedelta(days=7), 100))
+    assert not permits_absence(_complete_run(NOW, 1), history)
+
+
+@pytest.mark.parametrize(
+    "status,finished,boards,complete,blocks",
+    [
+        ("running", None, None, None, True),
+        ("running", NOW, 404, 404, True),
+        ("failed", NOW, 404, 404, True),
+        ("partial", None, 404, 400, True),
+        # A partial run from before the counts existed says nothing about scale.
+        ("partial", NOW, None, None, True),
+        ("partial", NOW, 404, 201, True),
+        ("partial", NOW, 404, 202, False),
+        ("partial", NOW, 404, 390, False),
+        ("success", NOW, 404, 404, False),
+        ("success", NOW, None, None, False),
+    ],
+)
+def test_a_source_is_held_only_when_its_batch_failed_broadly(
+    status, finished, boards, complete, blocks
+):
+    log = {"freshness_batch": True}
+    if boards is not None:
+        log |= {"boards": boards, "boards_complete": complete}
+    assert batch_blocks_source({"status": status, "finished_at": finished, "log": log}) == blocks
 
 
 @pytest.mark.parametrize("code", [403, 429, 500, 503])
@@ -251,6 +311,35 @@ def test_crawl_presence_reopens_legacy_ttl_and_inventory_absence(db_session):
     runner._reopen_seen_inventory_listings(db_session, [rows[1].id])
     db_session.expire_all()
     assert all(row.closed_at is None for row in rows)
+
+
+@pytest.mark.parametrize(
+    "reason,days,keeps_version",
+    [("absence", 13, True), ("absence", 15, False), ("dead_board", 1, False)],
+)
+def test_only_recent_absence_reopens_keep_the_alert_version(
+    db_session, reason, days, keeps_version
+):
+    from core.alert_identity import version_key
+
+    now = datetime.now(timezone.utc)
+    old_version = (now - timedelta(days=30)).isoformat()
+    row = listing(
+        closed_at=now - timedelta(days=days),
+        meta={
+            "closed_reason": reason,
+            "alert_reopened_after": old_version,
+            "alert_reopened_at": old_version,
+        },
+    )
+    db_session.add(row)
+    db_session.flush()
+    version = version_key(row, "digest")
+    runner._reopen_seen_inventory_listings(db_session, [row.id])
+    db_session.expire_all()
+    assert row.closed_at is None and "closed_reason" not in row.meta
+    assert (version_key(row, "digest") == version) == keeps_version
+    assert (row.meta["alert_reopened_at"] == old_version) == keeps_version
 
 
 def test_rescue_reopens_same_posting_but_not_gone_or_generic_page(db_session, monkeypatch):
@@ -383,18 +472,44 @@ def test_ats_journal_marks_running_before_fetch_and_finishes_only_covered_source
         def commit(self):
             events.append(("commit",))
 
-        def execute(self, statement):
-            events.append(("finish", statement.compile().params))
+        def execute(self, statement, rows=None):
+            if rows is None:
+                events.append(("finish", statement.compile().params))
+            else:
+                omitted.extend(rows)
 
+    omitted = []
     monkeypatch.setattr(runner, "Session", Journal)
-    jobs = [SimpleNamespace(source_id=1), SimpleNamespace(source_id=2)]
+    jobs = [
+        SimpleNamespace(source_id=i, board_token=f"board-{i}", company_slug=f"co-{i}")
+        for i in (1, 2, 3, 4)
+    ]
     ids = runner._begin_ats_freshness_batch(object(), 1, jobs)
-    assert ids == {1: 1, 2: 2}
+    assert ids == {1: 1, 2: 2, 3: 3, 4: 4}
     assert events[-1] == ("commit",)
     assert all(event[1] == "running" for event in events if event[0] == "add")
-    runner._finish_ats_freshness_batch(object(), ids, jobs, {0: {"status": "complete"}})
+    runner._finish_ats_freshness_batch(
+        object(),
+        ids,
+        jobs,
+        {
+            0: {"status": "complete"},
+            1: {"status": "complete"},
+            2: {"status": "complete"},
+            3: {"status": "partial"},
+        },
+        recorded_statuses={0: "success", 2: "partial", 3: "success"},
+    )
     finishes = [event[1]["status"] for event in events if event[0] == "finish"]
-    assert finishes == ["success", "partial"]
+    assert finishes == ["success", "partial", "partial", "partial"]
+    # The unrecorded board gets its own partial run, so it holds its listings.
+    assert [(row["source_id"], row["status"], row["log"]) for row in omitted] == [
+        (
+            2,
+            "partial",
+            {"company_slug": "co-2", "board_token": "board-2", "board_state": "not_recorded"},
+        )
+    ]
 
 
 def test_no_transaction_during_cadence_network_batches(monkeypatch):
@@ -684,7 +799,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
         )
 
     old_inventory = candidate("greenhouse", 300)
-    far_from_stale = candidate("workday", 100)
+    far_from_stale = candidate("workday", 20)
     near_stale = candidate(
         "workday",
         150,
@@ -694,7 +809,7 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
     rolling_overdue = candidate("remoteok", 728)
     workday_overdue = candidate("workday", 196)
     retry = candidate("workday", 210, checked_hours=26)
-    retry.meta = {**retry.meta, RATE_LIMIT_DEFERRED_AT: (NOW - timedelta(hours=1)).isoformat()}
+    old_inventory.meta = {RATE_LIMIT_DEFERRED_AT: (NOW - timedelta(hours=1)).isoformat()}
     cooling_down = candidate("workday", 240, checked_hours=4)
     hidden = candidate("workday", 220, is_hidden=True)
     db_session.add_all(
@@ -713,14 +828,14 @@ def test_liveness_prioritizes_explicit_deadlines_rate_deferrals_then_oldest(db_s
     queue = select_freshness_candidates(db_session, now=NOW, limit=4)
     assert [item.id for item in queue] == [
         near_stale.id,
-        retry.id,
-        rolling_overdue.id,
         old_inventory.id,
+        rolling_overdue.id,
+        hidden.id,
     ]
     omitted = {}
     queue = select_freshness_candidates(db_session, now=NOW, limit=2, oldest_unselected=omitted)
-    assert [item.id for item in queue] == [near_stale.id, rolling_overdue.id]
-    assert omitted["greenhouse"] == NOW - timedelta(hours=156)
+    assert [item.id for item in queue] == [near_stale.id, old_inventory.id]
+    assert omitted["remoteok"] == NOW - timedelta(hours=32)
 
 
 def test_stale_destination_diagnostic_reports_only_opt_in_counts(db_session, capsys):
@@ -784,3 +899,88 @@ def test_stale_destination_diagnostic_reports_only_opt_in_counts(db_session, cap
     assert "source=workday never=2 <3d=1 3-7d=1 >7d=1" in output
     assert "source=other" in output and "other_status=1" in output
     assert marker not in output
+
+
+@pytest.mark.parametrize(
+    "hours,state,reason",
+    [
+        (48, "fresh", None),
+        (49, "unconfirmed", "verification"),
+        (168, "unconfirmed", "verification"),
+        (169, "stale", "verification"),
+    ],
+)
+def test_public_freshness_boundaries(hours, state, reason):
+    row = listing(age=hours)
+    assert public_freshness(row, NOW) == (state, reason, row.last_seen_at)
+
+
+def test_public_freshness_keeps_posting_confirmation_and_access_evidence_separate():
+    row = listing("himalayas", age=53 * 24, posted_at=NOW - timedelta(days=54))
+    assert public_freshness(row, NOW) == ("unconfirmed", "source_window", row.last_seen_at)
+    row.destination_facts = facts(row, status="unknown", code=403)
+    assert public_freshness(row, NOW) == ("unconfirmed", "access_blocked", row.last_seen_at)
+    assert row.posted_at == NOW - timedelta(days=54)
+    row.posted_at = NOW - timedelta(days=306)
+    row.last_seen_at = NOW
+    assert public_freshness(row, NOW) == ("stale", "age", NOW)
+    row.posted_at = None
+    row.last_seen_at = None
+    assert public_freshness(row, NOW) == ("stale", "never_confirmed", None)
+
+
+def test_slo_reports_both_denominators_and_exclusions(capsys):
+    from scripts.freshness_slo import report
+
+    rows = [
+        dict(
+            scope="source",
+            key=key,
+            visible=total,
+            within=within,
+            never=0,
+            stale=0,
+            target_hours=48,
+            p50=None,
+            p90=None,
+            p99=None,
+        )
+        for key, total, within in (("ashby", 10, 8), ("himalayas", 20, 3), ("workday", 30, 4))
+    ]
+    report(rows)
+    output = capsys.readouterr().out
+    assert (
+        "all_visible=60 verifiable_visible=10 excluded=50 within=8 within_target=80.00%" in output
+    )
+    for source in ("himalayas", "remoteok", "jobicy"):
+        line = next(
+            line for line in output.splitlines() if f"source={source}" in line and "SLO" in line
+        )
+        assert line.endswith("verifiable=no reason=rolling_window")
+
+
+def test_list_and_detail_serialize_distinct_confirmation_dates(monkeypatch):
+    from api import schemas
+
+    monkeypatch.setattr(
+        schemas, "public_freshness", lambda row, now=None: public_freshness(row, NOW)
+    )
+    posted = NOW - timedelta(days=55)
+    first_found = NOW - timedelta(days=54)
+    row = listing(
+        "himalayas",
+        age=53 * 24,
+        posted_at=posted,
+        first_seen_at=first_found,
+        category="job",
+        is_remote=True,
+        is_hidden=False,
+        deadline_confidence="unknown",
+    )
+    for schema in (schemas.OpportunityListItem, schemas.OpportunityDetail):
+        data = schema.from_model(row)
+        assert data.freshness == "unconfirmed" and data.freshness_reason == "source_window"
+        assert data.target_after_hours == 240
+        assert data.posted_at == posted
+        assert data.first_seen_at == first_found
+        assert data.last_verified_at == row.last_seen_at

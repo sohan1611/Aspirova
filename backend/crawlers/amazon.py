@@ -61,6 +61,7 @@ class AmazonAdapter:
 
         for query in _SEARCH_TERMS:
             offset = 0
+            query_ids: set[str] = set()
 
             while offset < _PER_QUERY_CAP:
                 if request_count:
@@ -141,6 +142,10 @@ class AmazonAdapter:
 
                     listing = job_listings[0]
                     external_id = listing.external_id
+                    if external_id in query_ids:
+                        degraded = True
+                        continue
+                    query_ids.add(external_id)
                     if external_id in seen_ids:
                         continue
 
@@ -149,6 +154,7 @@ class AmazonAdapter:
 
                 offset += _PAGE_SIZE
                 if not jobs or offset >= min(hits, _PER_QUERY_CAP):
+                    degraded |= len(query_ids) < min(hits, _PER_QUERY_CAP)
                     break
 
         self._last_health = "degraded" if degraded else "ok"
@@ -211,7 +217,7 @@ class AmazonAdapter:
         if missing_queries:
             details["missing_queries"] = missing_queries
 
-        status = "partial" if capped_queries else "complete"
+        status = "partial" if capped_queries or self._last_health == "degraded" else "complete"
         if missing_queries:
             status = "unknown"
 

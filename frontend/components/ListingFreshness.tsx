@@ -10,32 +10,27 @@ import { useHydrated } from "@/lib/useHydrated";
 interface ListingFreshnessProps {
   postedAt: string | null;
   postedAtKind?: PostedAtKind | null;
-  lastSeenAt: string;
-  absoluteText: string;
+  firstSeenAt?: string | null;
 }
 
-export default function ListingFreshness({ postedAt, postedAtKind, lastSeenAt, absoluteText }: ListingFreshnessProps) {
-  // Deferred: the switch to relative text renders as a low-priority, yielding
-  // update instead of joining the hydration task, which kept a long task
-  // on phones across twenty cards.
+export default function ListingFreshness({ postedAt, postedAtKind, firstSeenAt }: ListingFreshnessProps) {
   const hydrated = useDeferredValue(useHydrated(), false);
   const postedTimestamp = listingTimestamp(postedAt);
-  const timestamp = postedTimestamp ?? listingTimestamp(lastSeenAt);
-  if (timestamp === null) return null;
-  const value = (postedTimestamp === null ? null : postedAt) ?? lastSeenAt;
-  const label = postedTimestamp === null ? "Seen" : sourceDateLabel(postedAtKind);
-  const absolute = value === (postedAt ?? lastSeenAt) ? absoluteText : formatDateUtc(value);
-  const title = `${label === "Seen" ? "Last seen" : label} on ${absolute}`;
-  const invalidPostedDate = postedAt !== null && postedTimestamp === null;
-  const days = hydrated && !invalidPostedDate ? listingAgeInDays(timestamp) : null;
+  const label = sourceDateLabel(postedAtKind);
+  const days = hydrated && postedTimestamp !== null ? listingAgeInDays(postedTimestamp) : null;
   const isNew = postedTimestamp !== null && isPublicationKind(postedAtKind) && days !== null && days >= 0 && days < 7;
+  const sourceDate = postedAt && postedTimestamp !== null ? formatDateUtc(postedAt) : null;
+  const firstFound = firstSeenAt && listingTimestamp(firstSeenAt) !== null ? formatDateUtc(firstSeenAt) : null;
 
   return (
-    <span className="tnum inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+    <span className="tnum inline-flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
       {isNew && <Badge className="bg-accent text-accent-foreground">New</Badge>}
-      <time className="min-w-0 truncate" dateTime={value} title={title}>
-        {label} {days === null ? absolute : relativeListingAge(days)}
-      </time>
+      {sourceDate && postedAt ? (
+        <time dateTime={postedAt} title={`${label} on ${sourceDate}`}>
+          {label} {days === null ? sourceDate : relativeListingAge(days)}
+        </time>
+      ) : <span>Posted date unknown</span>}
+      {!sourceDate && firstFound && firstSeenAt && <time dateTime={firstSeenAt}>First found {firstFound}</time>}
     </span>
   );
 }

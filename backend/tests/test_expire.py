@@ -41,7 +41,7 @@ def _seed_opportunity(
     last_seen_at: datetime,
     last_crawled_at: datetime | None,
 ) -> models.Opportunity:
-    adapter_key = f"expire-test-adapter-{suffix}"
+    adapter_key = "greenhouse"
     board_id = f"expire-test-board-{suffix}"
     source = models.Source(
         slug=f"expire-test-source-{case}-{suffix}",
@@ -61,7 +61,7 @@ def _seed_opportunity(
         slug=f"expire-test-opportunity-{case}-{suffix}",
         company_id=company.id,
         title=f"Expire test opportunity {case}",
-        apply_url=f"https://example.com/expire/{case}/{suffix}",
+        apply_url=f"https://boards.greenhouse.io/{board_id}/jobs/{suffix}",
         status="active",
         last_seen_at=last_seen_at,
     )
@@ -207,6 +207,24 @@ def test_expire_missing_opportunities_marks_listing_closed_absent_from_recent_cr
     assert closed_at is not None
 
 
+def test_complete_new_board_cannot_close_a_posting_from_previous_board(db_session):
+    now = datetime.now(timezone.utc)
+    opportunity = _seed_opportunity(
+        db_session,
+        uuid.uuid4().hex,
+        "moved-board",
+        last_seen_at=now - timedelta(hours=12),
+        last_crawled_at=now - timedelta(hours=1),
+    )
+    opportunity.apply_url = "https://boards.greenhouse.io/previous-board/jobs/100"
+    db_session.flush()
+    slug = opportunity.slug
+
+    expire_missing_opportunities(db_session)
+
+    assert _status_and_closed_at_for_slug(db_session, slug) == ("active", None)
+
+
 def test_expire_missing_opportunities_does_not_reset_closed_at(
     db_session: Session,
 ) -> None:
@@ -328,7 +346,11 @@ def test_expire_missing_opportunities_marks_allowlisted_aggregator_absence_close
             (
                 now - timedelta(hours=1),
                 _good_coverage_for_primary_source(db_session, "unstop"),
-            )
+            ),
+            (
+                now - timedelta(hours=25),
+                _good_coverage_for_primary_source(db_session, "unstop"),
+            ),
         ],
     )
 
@@ -407,7 +429,11 @@ def test_expire_missing_opportunities_with_good_coverage_closes_absent_only(
             (
                 now - timedelta(hours=1),
                 _good_coverage_for_primary_source(db_session, "devfolio"),
-            )
+            ),
+            (
+                now - timedelta(hours=25),
+                _good_coverage_for_primary_source(db_session, "devfolio"),
+            ),
         ],
     )
 
@@ -546,7 +572,8 @@ def test_absence_retirement_requires_recorded_coverage_to_be_complete(
         adapter_key="unstop",
         last_crawled_at=now - timedelta(hours=1),
         crawl_runs=[
-            (now - timedelta(hours=1), _good_coverage_for_primary_source(db_session, "unstop"))
+            (now - timedelta(hours=hours), _good_coverage_for_primary_source(db_session, "unstop"))
+            for hours in (1, 25)
         ],
         coverage=coverage,
     )
@@ -627,7 +654,7 @@ def test_github_lists_complete_inventory_closes_missing_and_inactive_but_partial
         "github-partial",
         adapter_key="github_lists",
         last_crawled_at=now - timedelta(hours=1),
-        crawl_runs=[(now - timedelta(hours=1), len(raw_listings))],
+        crawl_runs=[(now - timedelta(hours=hours), len(raw_listings)) for hours in (1, 25)],
         coverage=adapter.coverage(),
     )
     expire_missing_opportunities(db_session)
@@ -649,7 +676,9 @@ def test_complete_workday_search_never_absence_retires_listing(db_session: Sessi
     company = db_session.get(models.Company, opportunity.company_id)
     company.ats_type = "workday"
     source = db_session.scalar(
-        select(models.Source).where(models.Source.adapter_key == f"expire-test-adapter-{suffix}")
+        select(models.Source).where(
+            models.Source.slug == f"expire-test-source-workday-search-{suffix}"
+        )
     )
     source.adapter_key = "workday"
     opportunity.primary_source = "workday"

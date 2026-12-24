@@ -22,6 +22,13 @@ class Cadence:
     target_hours: int
 
 
+ROLLING_FEED_SOURCES = frozenset({"remoteok", "arbeitnow", "jobicy", "himalayas"})
+FreshnessState = Literal["fresh", "unconfirmed", "stale"]
+FreshnessReason = Literal[
+    "age", "verification", "source_window", "access_blocked", "never_confirmed"
+]
+
+
 DEFAULT_CADENCE = Cadence(2, 20, 24, 72, 240, 96)
 # Founder ruling: "10 months" means 305 days for stale-listing promotion.
 STALE_AFTER_DAYS = 305
@@ -117,6 +124,39 @@ def freshness_reason(
     ):
         return "verification"
     return None
+
+
+def public_freshness(
+    opportunity: models.Opportunity, now: datetime | None = None
+) -> tuple[FreshnessState, FreshnessReason | None, datetime | None]:
+    current = now or datetime.now(timezone.utc)
+    verified = last_verified(opportunity)
+    if is_age_stale(opportunity, current):
+        return "stale", "age", verified
+    if verified is None:
+        return "stale", "never_confirmed", None
+
+    policy = cadence(opportunity.primary_source)
+    elapsed = current - verified
+    if elapsed <= timedelta(hours=policy.target_hours):
+        return "fresh", None, verified
+
+    state = "stale" if elapsed > timedelta(hours=policy.stale_hours) else "unconfirmed"
+    facts = opportunity.destination_facts or {}
+    checked = _timestamp(facts.get("checked_at"))
+    observation = facts.get("observation") or {}
+    if (
+        checked
+        and checked > verified
+        and (
+            facts.get("status") == "sign_in_required"
+            or observation.get("http_status") in {401, 403, 429}
+        )
+    ):
+        return state, "access_blocked", verified
+    if opportunity.primary_source in ROLLING_FEED_SOURCES:
+        return state, "source_window", verified
+    return state, "verification", verified
 
 
 def is_stale(opportunity: models.Opportunity, now: datetime | None = None) -> bool:
