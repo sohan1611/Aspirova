@@ -63,6 +63,12 @@ test("chip labels reuse human country, role, category and role-signal labels", (
   ]);
 });
 
+test("collection chips are readable and leave out the India-first order", () => {
+  const links = emptyFilterLinks("/competitions", new URLSearchParams("category=hackathon&prefer_country=IN&collection_filter=open_hackathon"));
+  assert.deepEqual(links.map(link => link.label), ["Category: Hackathons", "Collection: Registration open now"]);
+  assert.equal(new URL(links[0].href, "https://example.com").searchParams.get("prefer_country"), "IN");
+});
+
 test("programme and competition chips use facet labels and category configuration", () => {
   const facets = {
     companies: [], locations: [],
