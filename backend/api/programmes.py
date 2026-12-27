@@ -151,7 +151,7 @@ def list_programmes(
     institution_type: list[FilterValue] | None = Query(None, max_length=50),
     q: str | None = Query(None, max_length=200),
     divisions: str | None = Query(None, max_length=500),
-    page: int = Query(1, ge=1, le=1_000),
+    page: int = Query(1, ge=1, le=10_000),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> ProgrammeListResponse:

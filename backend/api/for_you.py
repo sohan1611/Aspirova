@@ -212,7 +212,7 @@ def get_for_you(
     categories: str | None = Query(None, max_length=200),
     country: str | None = Query(None, min_length=2, max_length=2),
     scope: str | None = Query(None, pattern="^(abroad|domestic|both)$"),
-    page: int = Query(1, ge=1, le=1_000),
+    page: int = Query(1, ge=1, le=10_000),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
     reader: models.User | None = Depends(for_you_reader),
