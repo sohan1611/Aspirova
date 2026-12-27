@@ -33,7 +33,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: pip install uv
+        run: pip install uv==0.14.0
 
       - name: Install dependencies
         run: uv sync --frozen
