@@ -12,18 +12,16 @@ from core.opportunity_filters import open_opportunity_filters
 from core import models
 from core.db import make_engine
 from core.freshness import (
-    ROLLING_FEED_SOURCES,
+    SLO_EXCLUSIONS,
     SOURCE_CADENCE,
     cadence_value,
     stale_expression,
+    verification_age_hours,
     verified_expression,
+    within_verification_target,
 )
 from pipeline.retirement import ats_board_token
 
-SLO_EXCLUSIONS = {
-    **dict.fromkeys(ROLLING_FEED_SOURCES, "rolling_window"),
-    "workday": "bounded_workday",
-}
 BOARD_SOURCES = ("ashby", "lever", "greenhouse", "workable")
 BOARD_REPORT_LIMIT = 200
 MAX_BOARD_REPORT_LIMIT = 5000
@@ -42,10 +40,7 @@ def _source_label():
 def measure(connection: Connection | Session) -> list[dict]:
     verified_at = verified_expression()
     never_verified = verified_at.is_(None)
-    hours = case(
-        (never_verified, None),
-        else_=func.greatest(0, func.extract("epoch", func.now() - verified_at) / 3600.0),
-    )
+    hours = verification_age_hours()
     visible = (
         select(
             _source_label(),
@@ -54,7 +49,7 @@ def measure(connection: Connection | Session) -> list[dict]:
             hours.label("hours"),
             never_verified.label("never"),
             stale_expression().label("stale"),
-            (hours <= cadence_value("target_hours")).label("within_target"),
+            within_verification_target(hours).label("within_target"),
         )
         # Today's catalogue uses the Binding age rule alone. Measure impact on
         # that unchanged population, rather than silently dropping the new stale rows.
@@ -253,7 +248,7 @@ def report_boards(rows: list[dict]) -> None:
 
 
 def _slo_eligibility(key: str) -> str:
-    if key in ROLLING_FEED_SOURCES:
+    if SLO_EXCLUSIONS.get(key) == "rolling_window":
         return " verifiable=no reason=rolling_window"
     if key == "workday":
         return " verifiable=bounded reason=bounded_workday"

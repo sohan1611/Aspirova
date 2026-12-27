@@ -1,15 +1,12 @@
-"""GET /for-you - lightweight interest-based ranking over the existing FTS index.
+"""Rank interests and compare stated eligibility for authenticated Matches."""
 
-This is intentionally a query-time personalization layer: interest selections
-remain client-side, while Postgres' existing ``search_tsv`` and ``ts_rank``
-provide a fast, shared ranking primitive without adding per-user state or AI.
-"""
-
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.orm import Session
 
+from api.auth import get_current_user
 from api.deps import get_db
+from core.eligibility_profile import reader_requirements
 from core.opportunity_filters import (
     exclude_closed_now,
     exclude_experienced_only_opportunities,
@@ -17,6 +14,7 @@ from core.opportunity_filters import (
     exclude_listing_conflicts,
     exclude_stale_opportunities,
     location_scope_filters,
+    stated_eligibility_overlap,
 )
 from api.opportunity_loading import load_opportunity_page
 from api.schemas import FeedResponse, OpportunityListItem
@@ -123,6 +121,39 @@ MAX_SELECTED_SKILLS = 30
 MAX_SELECTED_TERMS = 30
 
 
+def for_you_reader(
+    authorization: str | None = Header(None), db: Session = Depends(get_db)
+) -> models.User | None:
+    return get_current_user(authorization, db) if authorization is not None else None
+
+
+def eligibility_rank(requirements: dict[str, list]):
+    """SQL equivalent of the overlap comparison, using only stored facts."""
+    matches, conflicts = [], []
+    for key, requested in requirements.items():
+        if not requested:
+            continue
+        stated, overlap = stated_eligibility_overlap(key, requested)
+        matches.append(stated & overlap)
+        conflicts.append(stated & ~overlap)
+    if not matches:
+        return literal(1) if requirements else None
+    return case((or_(*conflicts), 2), (or_(*matches), 0), else_=1)
+
+
+def preferred_location_rank(locations: list[str]):
+    """Prefer a literal substring of the stored location, with bounded inputs."""
+    terms = [
+        value.strip()[:80] for value in locations[:10] if isinstance(value, str) and value.strip()
+    ]
+    if not terms:
+        return None
+    matches = or_(
+        *(models.Opportunity.location.icontains(value, autoescape=True) for value in terms)
+    )
+    return case((matches, 0), else_=1)
+
+
 def _selected_keywords(fields: str | None) -> list[str]:
     """Expand known CSV field keys into a stable, de-duplicated keyword list."""
     keywords: list[str] = []
@@ -184,6 +215,7 @@ def get_for_you(
     page: int = Query(1, ge=1, le=1_000),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    reader: models.User | None = Depends(for_you_reader),
 ) -> FeedResponse:
     selected_categories = _selected_categories(categories)
     user_skills = _selected_skills(skills)
@@ -216,7 +248,21 @@ def get_for_you(
     total_count = func.count().over().label("total_count")
     query = select(models.Opportunity.id, total_count).where(*base_filters)
 
-    query = rank_profile_query(query, keywords, user_skills)
+    # Keep the anonymous and legacy no-details query shape exactly as before.
+    rank = (
+        eligibility_rank(reader_requirements(reader)) if isinstance(reader, models.User) else None
+    )
+    if rank is not None:
+        mode = (reader.field_profile or {}).get("eligibility_mode")
+        if mode == "hide_conflicts":
+            query = query.where(rank < 2)
+        elif mode == "stated_only":
+            query = query.where(rank == 0)
+    profile = reader.field_profile if isinstance(reader, models.User) else None
+    locations = profile.get("preferred_locations") if isinstance(profile, dict) else None
+    location_rank = preferred_location_rank(locations) if isinstance(locations, list) else None
+    first = [key for key in (rank, location_rank) if key is not None]
+    query = rank_profile_query(query, keywords, user_skills, first=first)
 
     rows = db.execute(query.offset((page - 1) * limit).limit(limit)).all()
     opportunities = load_opportunity_page(db, [row.id for row in rows])

@@ -4,6 +4,7 @@ import { browsePages, type BrowseCategory } from "@/lib/browse";
 export default function BrowseLinks({ category }: { category: BrowseCategory }) {
   return (
     <nav className="mt-12 space-y-6 border-t border-border pt-6" aria-label="Browse by city and role">
+      <Link href="/collections" className="text-sm underline underline-offset-4">Browse collections</Link>
       {(["place", "role"] as const).map((kind) => (
         <div key={kind}>
           <h2 className="eyebrow">{kind === "place" ? "Browse by city" : "Browse by role"}</h2>

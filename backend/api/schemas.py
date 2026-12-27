@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 
 from core.opportunity_filters import ROLE_TERMS
 from core import models
+from core.eligibility_profile import validate_eligibility_details
 from core.freshness import FreshnessReason, FreshnessState, cadence, public_freshness
 from core.destination import DestinationKind, classify_destination
 from core.eligibility_facts import campus_restriction
@@ -784,11 +785,13 @@ class AccountUpdate(BaseModel):
         elif stream is not None:
             stream = None
 
-        profile: dict[str, object] = {
-            "stream": stream,
-            "divisions": cls._normalize_field_profile_keys(value.get("divisions")),
-            "interests": cls._normalize_field_profile_keys(value.get("interests")),
-        }
+        profile: dict[str, object] = validate_eligibility_details(value)
+        if not profile or {"stream", "divisions", "interests"} & value.keys():
+            profile.update(
+                stream=stream,
+                divisions=cls._normalize_field_profile_keys(value.get("divisions")),
+                interests=cls._normalize_field_profile_keys(value.get("interests")),
+            )
         # The browsing country (spec A-09), kept only when the client sent the
         # key: update_account_me carries the stored country forward when it is
         # absent, so an older client saving interests cannot erase it.

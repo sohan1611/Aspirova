@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { BROWSE_PAGES, isIndexableBrowsePage, loadBrowsePage } from "@/lib/browse";
+import { COLLECTION_INDEX, collectionPath, loadCollection } from "@/lib/collections";
 import { snapshotHeaders } from "@/lib/listingFetch";
 import { sitemapApiUrl, sitemapSiteUrl } from "@/lib/sitemap";
 
@@ -8,6 +9,8 @@ const STATIC_ROUTES = [
   "/pricing",
   "/referral",
   "/report",
+  "/trust",
+  "/collections",
   "/terms",
   "/privacy",
   "/refunds",
@@ -115,7 +118,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     programmes = [];
   }
 
+  const collectionEntries = await Promise.all(COLLECTION_INDEX.map(async ({ slug }) => {
+    const data = await loadCollection(slug).then(result => result.data, () => null);
+    return isIndexableBrowsePage(data?.total) ? [{ url: sitemapSiteUrl(collectionPath(slug)) }] : [];
+  }));
+
   return [
+    ...collectionEntries.flat(),
     ...STATIC_ROUTES.map((route) => ({ url: sitemapSiteUrl(route) })),
     ...await browseEntries(),
     ...companies

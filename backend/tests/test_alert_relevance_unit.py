@@ -58,6 +58,22 @@ def test_only_explicit_batch_mismatch_excludes_and_unknown_is_honest():
     assert "Open to" not in eligibility_for(opportunity, user).text
 
 
+@pytest.mark.parametrize(
+    "reader_degree,required,excluded",
+    [
+        ("master", "bachelor", False),
+        ("doctorate", "master", False),
+        ("bachelor", "master", True),
+        ("master", "diploma", True),
+    ],
+)
+def test_alert_degree_requirement_accepts_higher_degrees(reader_degree, required, excluded):
+    user = models.User(field_profile={"degree": reader_degree})
+    opportunity = _opportunity(1, "internship")
+    opportunity.eligibility_facts = {"degree_levels": {"value": [required]}}
+    assert eligibility_for(opportunity, user).excluded is excluded
+
+
 def test_work_authorization_requires_explicit_structured_source_evidence():
     user = models.User(field_profile={"country": "IN"})
     opportunity = _opportunity(1, "internship")

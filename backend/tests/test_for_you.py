@@ -808,3 +808,75 @@ def test_for_you_pagination_reports_total_for_each_nonempty_page(
     assert {item["slug"] for item in first_body["items"]}.isdisjoint(
         {item["slug"] for item in second_body["items"]}
     )
+
+
+def test_matches_profile_ranking_modes_and_clear(client, db_session, monkeypatch):
+    from api.schemas import AccountUpdate
+    from core.eligibility_profile import merge_field_profile
+
+    token = uuid.uuid4().hex
+    keyword = "student" + token
+    now = datetime.now(UTC)
+    reader = models.User(
+        college="KIIT",
+        graduation_year=2028,
+        field_profile={
+            "stage": "undergraduate",
+            "degree": "bachelor",
+        },
+    )
+    monkeypatch.setattr(for_you, "get_current_user", lambda *_: reader)
+    fixtures = (
+        ("batch-2028", "2028 batch only"),
+        ("undergraduate", "Open to undergraduate students."),
+        ("unstated", ""),
+        ("batch-2026", "2026 batch only"),
+        ("other-campus", "Only open to students from IIT Delhi."),
+    )
+    for index, (slug, description) in enumerate(fixtures):
+        location = "Bengaluru, India" if slug in {"batch-2028", "batch-2026"} else "Delhi, India"
+        db_session.add(
+            models.Opportunity(
+                slug=slug + "-" + token,
+                title=keyword + " Intern",
+                description_raw=description,
+                location=location,
+                category="internship",
+                status="active",
+                last_seen_at=now + timedelta(minutes=index),
+                apply_url="https://example.test/" + token + "/" + slug,
+            )
+        )
+    db_session.flush()
+
+    def slugs(auth=True):
+        headers = {"Authorization": "Bearer matches-test"} if auth else {}
+        response = client.get("/for-you", params={"terms": keyword}, headers=headers)
+        assert response.status_code == 200
+        if auth:
+            assert response.headers["Cache-Control"] == "private, no-store"
+        return [item["slug"].removesuffix("-" + token) for item in response.json()["items"]]
+
+    neutral = slugs(auth=False)
+    assert slugs() == ["undergraduate", "batch-2028", "unstated", "other-campus", "batch-2026"]
+    reader.field_profile["preferred_locations"] = ["bEnGaLuRu"]
+    assert slugs() == ["batch-2028", "undergraduate", "unstated", "batch-2026", "other-campus"]
+    reader.field_profile["preferred_locations"] = ["Ben%uru"]
+    assert slugs() == ["undergraduate", "batch-2028", "unstated", "other-campus", "batch-2026"]
+    reader.field_profile["preferred_locations"] = ["bEnGaLuRu"]
+    reader.field_profile["eligibility_mode"] = "hide_conflicts"
+    assert slugs() == ["batch-2028", "undergraduate", "unstated"]
+    reader.field_profile["eligibility_mode"] = "stated_only"
+    assert slugs() == ["batch-2028", "undergraduate"]
+
+    patch = AccountUpdate(
+        field_profile={
+            "stage": None,
+            "degree": None,
+            "eligibility_mode": None,
+            "preferred_locations": None,
+        }
+    )
+    reader.field_profile = merge_field_profile(reader.field_profile, patch.field_profile)
+    reader.graduation_year = reader.college = None
+    assert slugs() == neutral

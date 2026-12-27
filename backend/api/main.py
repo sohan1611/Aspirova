@@ -43,6 +43,7 @@ from api import (
     sitemap,
     stats,
     trending,
+    trust,
     waitlist,
 )
 from api.middleware import (
@@ -150,6 +151,7 @@ app.include_router(reports.router)
 app.include_router(csp_reports.router)
 app.include_router(sitemap.router)
 app.include_router(stats.router)
+app.include_router(trust.router)
 app.include_router(trending.router)
 app.include_router(funnel.router)
 app.include_router(waitlist.router)

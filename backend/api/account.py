@@ -31,6 +31,7 @@ from core.account_deletion import (
     finish_external_cleanup,
     tombstone_account,
 )
+from core.eligibility_profile import merge_field_profile
 from core.email_client import send_email
 from core.gating import active_subscription_filters, active_subscription_order, get_features
 from core.ratelimit import check_rate_limit
@@ -438,6 +439,10 @@ def update_account_me(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> AccountMe:
+    if "field_profile" in request.model_fields_set:
+        # Serialize concurrent JSON patches without conflicting with the auth
+        # dependency's key-share lock. Read the current JSON after acquiring it.
+        db.refresh(user, attribute_names=["field_profile"], with_for_update={"key_share": True})
     for field in ("display_name", "college", "graduation_year"):
         if field in request.model_fields_set:
             setattr(user, field, getattr(request, field))
@@ -452,13 +457,7 @@ def update_account_me(
         _validate_resume_metadata(request.resume)
 
     if "field_profile" in request.model_fields_set:
-        profile = request.field_profile
-        stored = user.field_profile if isinstance(user.field_profile, dict) else {}
-        if isinstance(profile, dict) and "country" not in profile and stored.get("country"):
-            # A client that does not send the country (an older tab saving
-            # interests) must not erase the one the member chose.
-            profile = {**profile, "country": stored["country"]}
-        user.field_profile = profile
+        user.field_profile = merge_field_profile(user.field_profile, request.field_profile)
 
     for field in ("skills", "exposure", "resume"):
         if field in request.model_fields_set:

@@ -22,6 +22,9 @@ import { type FeedResultData, loadFeedData, parseFeedRequest } from "@/lib/feedQ
 import { useListingResults } from "@/lib/listingResults";
 import { matchesResearchIntent } from "@/lib/programmes";
 import type { ReactNode } from "react";
+import { useEligibilityAccount } from "@/lib/useEligibilityAccount";
+import MatchesMode from "@/components/MatchesMode";
+import { hasComparisonDetails } from "@/lib/eligibilityComparison";
 
 const SearchBestMatches = dynamic(() => import("@/components/SearchBestMatches"));
 const SourceCompanyCard = dynamic(() => import("@/components/SourceCompanyCard"));
@@ -47,10 +50,15 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
   // the HTML ships with real listings in it.
   const query = new URLSearchParams(searchParams.toString());
   const request = parseFeedRequest(query);
+  const { account, session, resolved, accessToken } = useEligibilityAccount();
+  const privateMatches = request.isForYou && !request.q && Boolean(accessToken);
+  const details = request.isForYou && !request.q ? account?.details : null;
+  const mode = details?.eligibility_mode ?? "show";
 
   const { countryCode, preferredCountry, hydrated } = useFeedPreference();
   const preferenceApplies =
     !request.q &&
+    !request.filters.prefer_country &&
     !request.isForYou &&
     !query.has("scope") &&
     !query.has("country") &&
@@ -63,22 +71,23 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
   // lib/listingResults.ts for why component state could not hold them on these
   // statically prerendered, useSearchParams-reading routes.
   const { settled, retry } = useListingResults(
-    "/",
+    privateMatches ? "/matches/" + session?.user.id + "/" + (account?.revision ?? 0) : "/",
     queryKey,
     !request.canReusePrerenderedFeed || shouldRefetch,
-    () => loadFeedData({ ...request, prefer_country }),
-    initialData,
+    () => loadFeedData({ ...request, prefer_country }, undefined, undefined, privateMatches ? accessToken : undefined),
+    privateMatches ? null : initialData,
     request.q,
-    hydrated,
+    hydrated && (!request.isForYou || resolved),
   );
 
   // A preference-only fetch keeps the prerendered list visible while it settles.
   const isLoading = !request.canReusePrerenderedFeed && (!settled || settled.status === "loading");
   const data = settled?.data ?? initialData;
+  const modeControl = details && hasComparisonDetails(details) && accessToken && <MatchesMode mode={mode} accessToken={accessToken} />;
 
   const sourceCompany = request.q ? findExternalCompany(request.q) : undefined;
   const showResearch = request.q ? matchesResearchIntent(request.q) : false;
-  if (!data) return <ListingFailure retry={retry} pending={settled?.status === "loading"} />;
+  if (!data) return <>{modeControl}<ListingFailure retry={retry} pending={settled?.status === "loading"} /></>;
   const totalPages = Math.max(1, Math.ceil(data.total / request.limit));
 
   return (
@@ -92,6 +101,7 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
           </div>
         </div>
 
+        {modeControl}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <p className="min-h-10 text-sm text-muted-foreground">
             {!isLoading && !settled?.error ? (!request.q && !request.isForYou && typeof data.open_total === "number"
@@ -143,6 +153,7 @@ export default function FeedResults({ initialData, mostViewed }: FeedResultsProp
             emptyQuery={query.toString()}
             suggestion={data.total === 0 ? data.suggestion : undefined}
             items={data.items}
+            eligibilityDetails={details}
             reserveRows
             cols={request.cols}
             skeletonCount={data.items.length || Math.min(request.limit, 9)}

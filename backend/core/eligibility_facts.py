@@ -196,6 +196,7 @@ _DEGREE_LEVELS = (
     ("doctorate", _PHD),
     ("diploma", r"diploma"),
 )
+DEGREE_LEVELS = frozenset(key for key, _ in _DEGREE_LEVELS)
 _DEGREE_ANY = rf"(?:{_DEGREE_LEVELS[0][1]}|{_DEGREE_LEVELS[1][1]}|{_PHD}|diploma)"
 _DEGREE_REQ = re.compile(
     rf"^(?:[-*•·]\s*)?(?:(?P<edu>education(?:al)?(?:\s+qualifications?)?\s*:\s*)|[\w ]{{2,30}}:\s*)?"
@@ -572,23 +573,96 @@ def student_requirement_conflict(
     authorization: list[str] | None = None,
 ) -> str | None:
     """Return the first stated contradiction with a reader's supplied information."""
+    comparison = compare_student_requirements(
+        facts,
+        grad_year=grad_year,
+        stage=stage,
+        degree=degree,
+        campus=campus,
+        country=country,
+        authorization=authorization,
+    )
+    return next((key for key, fact in comparison.items() if fact["state"] == "conflict"), None)
+
+
+def student_requirements(
+    *,
+    grad_year: int | None = None,
+    stage: str | None = None,
+    degree: str | None = None,
+    campus: str | None = None,
+    country: str | None = None,
+    authorization: list[str] | None = None,
+) -> dict[str, list]:
+    """Comparable values supplied by the reader, never inferred from one another."""
+    accepted_degrees = {
+        "diploma": ["diploma"],
+        "bachelor": ["bachelor"],
+        "master": ["master", "bachelor"],
+        "doctorate": ["doctorate", "master", "bachelor"],
+    }
+    return {
+        "grad_years": [grad_year] if grad_year is not None else [],
+        "stages": [stage] if stage else [],
+        "degree_levels": accepted_degrees.get(degree, []),
+        "campuses": [campus_key(campus)] if campus else [],
+        "remote_regions": regions_for_country(country) if country else [],
+        "work_authorization": authorization or [],
+    }
+
+
+_REQUIREMENTS = {
+    "grad_years": ("Graduation year", "Listing names other graduation years"),
+    "stages": ("Study level", "Listing names other study levels"),
+    "degree_levels": ("Degree", "Listing names other degrees"),
+    "campuses": ("Campus", "Listing names other campuses"),
+    "remote_regions": ("Remote region", "Listing limits remote work to other regions"),
+    "work_authorization": (
+        "Work authorization",
+        "Listing asks for authorization in other countries",
+    ),
+}
+
+
+def compare_student_requirements(facts: dict | None, **details) -> dict[str, dict]:
+    """Compare the stated dimensions, preserving their evidence even without a comparison."""
     facts = facts or {}
-    for key, requested in (
-        ("grad_years", [grad_year] if grad_year is not None else []),
-        ("stages", [stage] if stage else []),
-        ("degree_levels", [degree] if degree else []),
-        ("campuses", [campus_key(campus)] if campus else []),
-        ("remote_regions", regions_for_country(country) if country else []),
-        ("work_authorization", authorization or []),
-    ):
-        values = facts.get(key, {}).get("value")
-        if not isinstance(values, list) or not values or not requested:
-            continue
-        if key == "campuses":
-            values = [campus_key(value) for value in values]
-        if set(values).isdisjoint(requested):
-            return key
-    return None
+    result = {}
+    for key, requested in student_requirements(**details).items():
+        label, conflict = _REQUIREMENTS[key]
+        fact = facts.get(key) or {}
+        values = fact.get("value")
+        state = "unknown"
+        reason = f"{label} not stated"
+        if not values and fact.get("evidence"):
+            reason = f"Listing gives no comparable {label.lower()}"
+        if isinstance(values, list) and values:
+            reason = f"Add your {label.lower()} to compare"
+            if requested:
+                comparable = (
+                    [campus_key(value) for value in values] if key == "campuses" else values
+                )
+                state = "conflict" if set(comparable).isdisjoint(requested) else "match"
+                reason = (
+                    conflict
+                    if state == "conflict"
+                    else (
+                        f"Open to {requested[0]} graduates"
+                        if key == "grad_years"
+                        else (
+                            "Open to undergraduates"
+                            if key == "stages" and requested[0] == "undergraduate"
+                            else f"{label} matches your details"
+                        )
+                    )
+                )
+        result[key] = {"state": state, "reason": reason, "quote": fact.get("evidence")}
+    return result
+
+
+def student_match_state(comparison: dict[str, dict]) -> str:
+    states = {fact["state"] for fact in comparison.values()}
+    return "conflict" if "conflict" in states else "match" if "match" in states else "unknown"
 
 
 def extract_eligibility_facts(

@@ -55,6 +55,8 @@ export default function AppFooter() {
                   Programmes
                 </HoverPrefetchLink>
               </li>
+              <li><HoverPrefetchLink className={FOOTER_LINK_CLASSES} href="/collections">Collections</HoverPrefetchLink></li>
+              <li><HoverPrefetchLink className={FOOTER_LINK_CLASSES} href="/trust">Trust Center</HoverPrefetchLink></li>
               <li>
                 <HoverPrefetchLink className={FOOTER_LINK_CLASSES} href="/calendar">
                   Hiring Calendar

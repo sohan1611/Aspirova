@@ -10,6 +10,7 @@ import { useSession } from "@/lib/useSession";
 
 interface ShareButtonProps {
   slug: string;
+  path?: string;
   title: string;
 }
 
@@ -18,7 +19,7 @@ interface CachedInviteCode {
   inviteCode: string;
 }
 
-export default function ShareButton({ slug, title }: ShareButtonProps) {
+export default function ShareButton({ slug, title, path = "/opportunity/" + encodeURIComponent(slug) }: ShareButtonProps) {
   const session = useSession();
   const hydrated = useHydrated();
   const fallbackInputRef = useRef<HTMLInputElement>(null);
@@ -26,9 +27,7 @@ export default function ShareButton({ slug, title }: ShareButtonProps) {
   const [loading, setLoading] = useState(false);
 
   const origin = hydrated && typeof window !== "undefined" ? window.location.origin : "";
-  const baseUrl = origin
-    ? `${origin}/opportunity/${encodeURIComponent(slug)}`
-    : `/opportunity/${encodeURIComponent(slug)}`;
+  const baseUrl = origin + path;
 
   function whatsappUrl(link: string): string {
     const url = new URL(link, "https://www.aspirova.org");
@@ -87,7 +86,7 @@ export default function ShareButton({ slug, title }: ShareButtonProps) {
     setLoading(true);
     try {
       const accessToken = session?.access_token;
-      const inviteCode = accessToken ? await getInviteCode(accessToken) : null;
+      const inviteCode = accessToken && path.startsWith("/opportunity/") ? await getInviteCode(accessToken) : null;
       const link = inviteCode ? `${baseUrl}?ref=${encodeURIComponent(inviteCode)}` : baseUrl;
       if (navigator.share) {
         try {
@@ -100,7 +99,7 @@ export default function ShareButton({ slug, title }: ShareButtonProps) {
       const result = await copyLink(link);
 
       if (result === "copied") {
-        toast.success("Link copied — share it to invite friends");
+        toast.success("Link copied");
       } else {
         toast("Link selected");
       }
@@ -115,7 +114,7 @@ export default function ShareButton({ slug, title }: ShareButtonProps) {
     setLoading(true);
     try {
       const accessToken = session?.access_token;
-      const inviteCode = accessToken ? await getInviteCode(accessToken) : null;
+      const inviteCode = accessToken && path.startsWith("/opportunity/") ? await getInviteCode(accessToken) : null;
       const link = inviteCode ? `${baseUrl}?ref=${encodeURIComponent(inviteCode)}` : baseUrl;
       const href = whatsappUrl(link);
       if (popup && !popup.closed) {
@@ -134,7 +133,7 @@ export default function ShareButton({ slug, title }: ShareButtonProps) {
         variant="outline"
         onClick={handleShare}
         disabled={loading}
-        aria-label="Share this opportunity"
+        aria-label={"Share " + title}
       >
         <Share2 aria-hidden="true" />
         Share

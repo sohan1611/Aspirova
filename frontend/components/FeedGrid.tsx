@@ -1,6 +1,8 @@
 "use client";
 
 import { ListingEmpty } from "@/components/ListingFeedback";
+import type { CollectionSlug } from "@/lib/collectionSlugs";
+import type { ReaderDetails } from "@/lib/eligibilityComparison";
 import OpportunityCard from "@/components/OpportunityCard";
 import OpportunityCardSkeleton from "@/components/OpportunityCardSkeleton";
 import { useFeedNavigation } from "@/components/FeedNavigation";
@@ -15,6 +17,8 @@ const COLS_LG: Record<number, string> = {
 
 interface FeedGridProps {
   items: OpportunityListItem[];
+  eligibilityDetails?: ReaderDetails | null;
+  collectionOrigin?: CollectionSlug;
   cols: number;
   skeletonCount: number;
   competitionSkeleton?: boolean;
@@ -30,6 +34,8 @@ interface FeedGridProps {
 
 export default function FeedGrid({
   items,
+  eligibilityDetails,
+  collectionOrigin,
   cols,
   skeletonCount,
   competitionSkeleton = false,
@@ -63,7 +69,7 @@ export default function FeedGrid({
     return (
       <div className={gridClassName + rowClass}>
         {items.map((item) => (
-          <OpportunityCard key={item.slug} item={item} />
+          <OpportunityCard key={item.slug} item={item} eligibilityDetails={eligibilityDetails} collectionOrigin={collectionOrigin} />
         ))}
       </div>
     );
