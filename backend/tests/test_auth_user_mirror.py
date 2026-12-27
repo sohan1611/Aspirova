@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 import api.auth as auth_module
 from api.auth import get_current_user
 from core import models
+from tests.auth_helpers import fake_bearer
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ def test_simultaneous_first_requests_create_one_user(engine, auth_payload: dict)
     def authenticate(_: int) -> uuid.UUID:
         with Session(bind=engine) as session:
             barrier.wait(timeout=30)
-            return get_current_user(authorization="Bearer x", db=session).id
+            return get_current_user(authorization=fake_bearer(), db=session).id
 
     # Separate connections must see committed rows; an outer rollback cannot clean these up.
     try:
@@ -113,7 +114,7 @@ def test_new_user_provider_display_name(
 ) -> None:
     auth_payload.update(auth_fields)
 
-    user = get_current_user(authorization="Bearer x", db=db_session)
+    user = get_current_user(authorization=fake_bearer(), db=db_session)
 
     assert user.id == uuid.UUID(auth_payload["id"])
     assert user.display_name == expected
@@ -134,7 +135,7 @@ def test_existing_user_keeps_display_name(
     db_session.flush()
     auth_payload["user_metadata"] = {"full_name": "Provider Name"}
 
-    user = get_current_user(authorization="Bearer x", db=db_session)
+    user = get_current_user(authorization=fake_bearer(), db=db_session)
 
     assert user.id == existing_user.id
     db_session.refresh(user)
@@ -151,7 +152,7 @@ def test_email_owned_by_another_id_returns_conflict(
 
     with caplog.at_level("WARNING", logger="api.auth"):
         with pytest.raises(HTTPException) as exc_info:
-            get_current_user(authorization="Bearer x", db=db_session)
+            get_current_user(authorization=fake_bearer(), db=db_session)
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "Account conflict. Please contact support."
@@ -159,3 +160,33 @@ def test_email_owned_by_another_id_returns_conflict(
     assert db_session.get(models.User, existing_id) is not None
     assert str(new_id) in caplog.text
     assert auth_payload["email"] not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"is_anonymous": True},
+        {"is_anonymous": True, "confirmed_at": "2026-01-01"},
+        {"confirmed_at": None},
+        {"email_confirmed_at": None},
+        {"email_confirmed_at": "", "confirmed_at": None, "phone_confirmed_at": None},
+    ],
+)
+def test_unverified_or_anonymous_accounts_are_not_mirrored(db_session, auth_payload, fields):
+    auth_payload.update(fields)
+    with pytest.raises(HTTPException) as exc:
+        get_current_user(authorization=fake_bearer(), db=db_session)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "email_unverified"
+    assert db_session.get(models.User, uuid.UUID(auth_payload["id"])) is None
+
+
+@pytest.mark.parametrize("key", ["confirmed_at", "email_confirmed_at", "phone_confirmed_at"])
+def test_confirmation_allows_a_previously_unverified_account(db_session, auth_payload, key):
+    auth_payload["email_confirmed_at"] = None
+    with pytest.raises(HTTPException) as exc:
+        get_current_user(authorization=fake_bearer(), db=db_session)
+    assert exc.value.status_code == 403
+    auth_payload[key] = "2026-01-01T00:00:00Z"
+    user = get_current_user(authorization=fake_bearer(), db=db_session)
+    assert str(user.id) == auth_payload["id"]

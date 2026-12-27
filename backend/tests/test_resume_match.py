@@ -92,6 +92,13 @@ def client(db_session, seeded):
         app.dependency_overrides.pop(get_current_user, None)
 
 
+@pytest.mark.parametrize("length", [0, 100_001])
+def test_resume_upload_bounds_text_before_matching(client, length):
+    response = client.post("/resume", json={"resume_text": "x" * length})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "resume_text"]
+
+
 def test_save_resume_truncates_text_and_increments_version(
     db_session: Session, seeded, monkeypatch
 ) -> None:

@@ -30,7 +30,7 @@ def _eligible_sitemap_opportunity_filters() -> tuple:
 
 @router.get("/sitemap-opportunities", response_model=list[SitemapOpportunity])
 def get_sitemap_opportunities(
-    page: int = Query(0, ge=0),
+    page: int = Query(0, ge=0, le=10_000),
     db: Session = Depends(get_db),
 ) -> list[SitemapOpportunity]:
     rows = db.execute(

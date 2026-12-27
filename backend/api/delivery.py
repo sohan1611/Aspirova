@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from api.deps import get_db
 from core import models
@@ -111,8 +112,12 @@ async def resend_webhook(request: Request, db: Session = Depends(get_db)) -> dic
             raise ValueError("Invalid event")
     except (ValueError, UnicodeError):
         raise HTTPException(400, "Invalid webhook signature or payload") from None
+    return await run_in_threadpool(_apply_resend_webhook, db, request.headers["svix-id"], payload)
+
+
+def _apply_resend_webhook(db: Session, event_id: str, payload: dict) -> dict:
     try:
-        apply_event(db, request.headers["svix-id"], payload)
+        apply_event(db, event_id, payload)
         db.commit()
     except (ValueError, TypeError, AttributeError):
         db.rollback()

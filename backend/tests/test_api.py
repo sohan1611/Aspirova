@@ -10,11 +10,62 @@ codes, ordering, pagination math) rather than asserting exact counts that
 would break the moment the crawler runs again.
 """
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "path", ["/feed", "/for-you", "/search", "/company/example", "/programmes"]
+)
+def test_list_pages_have_an_upper_bound(path):
+    params = {"q": "engineer"} if path == "/search" else {}
+    response = client.get(path, params={**params, "page": 10_001})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "page"]
+
+
+@pytest.mark.parametrize(
+    "path,keys",
+    [
+        ("/feed", ["company", "location", "stage", "comp_type", "organiser_type", "mode"]),
+        ("/search", ["company", "location", "stage", "comp_type", "organiser_type", "mode"]),
+        ("/calendar", ["category", "status"]),
+        ("/facets", ["category"]),
+        ("/programmes", ["category", "status", "field", "organiser", "institution_type"]),
+    ],
+)
+def test_list_filters_bound_count_and_individual_values(path, keys):
+    params = {}
+    if path == "/search":
+        params["q"] = "engineer"
+    if path == "/calendar":
+        params.update({"from": "2027-01-01", "to": "2027-02-01"})
+    repeated = {key: ["x"] * 51 for key in keys}
+    response = client.get(path, params={**params, **repeated})
+    assert response.status_code == 422
+    assert {error["loc"][1] for error in response.json()["detail"]} == set(keys)
+
+    long_values = {key: "x" * 301 for key in keys}
+    if path in {"/feed", "/search"}:
+        long_values.update({"work_authorization": "x" * 301, "registration": "x" * 65})
+    response = client.get(path, params={**params, **long_values})
+    assert response.status_code == 422
+    assert {error["loc"][1] for error in response.json()["detail"]} == set(long_values)
+
+
+def test_every_page_the_site_links_to_is_allowed():
+    """/jobs alone had 2,957 pages of 20 on 2026-12-28, so the bound must sit well above that."""
+    assert client.get("/feed", params={"kind": "roles", "page": 5_000}).status_code == 200
+
+
+def test_company_search_bounds_text_before_trimming():
+    response = client.get("/companies/search", params={"q": " " * 511 + "ab"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "q"]
 
 
 def test_health() -> None:
@@ -93,7 +144,7 @@ def test_search_deep_page_does_not_spuriously_trigger_fallback() -> None:
     match would) - see api/search.py."""
     shallow = client.get("/search", params={"q": "software engineer", "page": 1}).json()
     deep = client.get(
-        "/search", params={"q": "software engineer", "page": 9999, "limit": 10}
+        "/search", params={"q": "software engineer", "page": 1000, "limit": 100}
     ).json()
     assert deep["items"] == []
     assert deep["total"] == shallow["total"]  # NOT silently re-counted via the trigram fallback

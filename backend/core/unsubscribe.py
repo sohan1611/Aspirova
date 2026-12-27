@@ -48,6 +48,10 @@ from core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+NOTIFICATION_PREFERENCE_KEYS = frozenset(
+    {"daily_digest", "hackathon_digest", "instant_alerts", "closing_soon", "weekly_report"}
+)
+
 _DOMAIN = b"aspirova.unsubscribe.v1"
 _SIG_LENGTH = 32  # hex chars of SHA-256 => 128 bits, far beyond brute force
 _fallback_warning_lock = threading.Lock()

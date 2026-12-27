@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from api.deps import get_db
-from api.schemas import ProgrammeDetail, ProgrammeListItem, ProgrammeListResponse
+from api.schemas import FilterValue, ProgrammeDetail, ProgrammeListItem, ProgrammeListResponse
 from core import models
 from core.entity_search import PROGRAMME_MATCH_ORDER, match_programme
 from core.programme_labels import PROGRAMME_CATEGORY_LABELS
@@ -134,15 +134,15 @@ def _tags_for_divisions(selected_divisions: list[str]) -> list[str]:
 
 @router.get("/programmes", response_model=ProgrammeListResponse)
 def list_programmes(
-    category: list[str] | None = Query(None),
+    category: list[FilterValue] | None = Query(None, max_length=50),
     country: str | None = Query(None, min_length=2, max_length=2),
-    status: list[str] | None = Query(None),
-    field: list[str] | None = Query(None),
-    organiser: list[str] | None = Query(None),
-    institution_type: list[str] | None = Query(None),
+    status: list[FilterValue] | None = Query(None, max_length=50),
+    field: list[FilterValue] | None = Query(None, max_length=50),
+    organiser: list[FilterValue] | None = Query(None, max_length=50),
+    institution_type: list[FilterValue] | None = Query(None, max_length=50),
     q: str | None = Query(None, max_length=200),
     divisions: str | None = Query(None, max_length=500),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> ProgrammeListResponse:

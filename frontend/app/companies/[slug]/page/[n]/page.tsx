@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 import CompanyOpportunities from "@/components/CompanyOpportunities";
 import { getCompanyPage } from "@/lib/api";
+import { MAX_PAGE } from "@/lib/pagination";
 
 const LIMIT = 20;
 
@@ -32,7 +33,7 @@ function companyPagePath(slug: string, page: number): string {
 }
 
 function parsePage(value: string): number {
-  return Math.max(1, Number(value) || 1);
+  return Math.min(MAX_PAGE, Math.max(1, Number(value) || 1));
 }
 
 function totalPagesFor(total: number): number {

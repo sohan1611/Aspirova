@@ -18,7 +18,11 @@ from core.listing_safety import safety_flag
 from core.listing_quality import derive_listing_quality, findings
 from core.listing_corrections import public_corrections, public_listing_meta
 from core.posting_dates import PostedAtKind
+from core.referral import ReferralReason
 from core.role_level import RoleLevel, RoleLevelSource, classify_role_level
+from core.unsubscribe import NOTIFICATION_PREFERENCE_KEYS
+
+FilterValue = Annotated[str, Field(max_length=300)]
 
 
 class CompanySummary(BaseModel):
@@ -337,19 +341,19 @@ class BookmarkStatusUpdate(BaseModel):
 class SavedSearchParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    q: str | None = None
-    category: str | None = None
-    kind: str | None = None
+    q: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=64)
+    kind: str | None = Field(default=None, max_length=64)
     remote: bool | None = None
-    scope: str | None = None
-    country: str | None = None
-    source: str | None = None
-    experience: str | None = None
+    scope: str | None = Field(default=None, max_length=64)
+    country: str | None = Field(default=None, max_length=2)
+    source: str | None = Field(default=None, max_length=64)
+    experience: str | None = Field(default=None, max_length=64)
     grad_year: int | None = Field(default=None, ge=2015, le=2035)
     stage: (
         list[Literal["school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"]]
         | None
-    ) = None
+    ) = Field(default=None, max_length=50)
     degree: Literal["diploma", "bachelor", "master", "doctorate"] | None = None
     campus: str | None = Field(default=None, max_length=120)
     work_authorization: list[Annotated[str, Field(pattern="^[A-Za-z]{2}$")]] | None = Field(
@@ -358,19 +362,19 @@ class SavedSearchParams(BaseModel):
     eligibility_stated: bool | None = None
     visa: Literal["needs"] | None = None
     location: list[Annotated[str, Field(max_length=80)]] | None = Field(default=None, max_length=5)
-    role: str | None = None
+    role: str | None = Field(default=None, max_length=64)
     paid: bool | None = None
     min_stipend: int | None = None
     part_time: bool | None = None
     max_duration: int | None = None
     job_offer: bool | None = None
-    comp_type: list[str] | None = None
-    registration: str | None = None
+    comp_type: list[FilterValue] | None = Field(default=None, max_length=50)
+    registration: str | None = Field(default=None, max_length=64)
     deadline_within: int | None = None
-    organiser_type: list[str] | None = None
-    mode: list[str] | None = None
+    organiser_type: list[FilterValue] | None = Field(default=None, max_length=50)
+    mode: list[FilterValue] | None = Field(default=None, max_length=50)
     prize_min: int | None = None
-    status: str | None = None
+    status: str | None = Field(default=None, max_length=64)
 
 
 class SavedSearchCreate(BaseModel):
@@ -401,14 +405,14 @@ class SavedSearchUpdate(BaseModel):
 
 
 class ResumeUploadRequest(BaseModel):
-    resume_text: str
+    resume_text: str = Field(min_length=1, max_length=100_000)
 
 
 class ResumeUploadResponse(BaseModel):
     version: int
 
 
-ReferralClaimReason = Literal["ok", "already_referred", "self_referral", "unknown_code"]
+ReferralClaimReason = ReferralReason
 
 
 class ReferralMeResponse(BaseModel):
@@ -575,8 +579,8 @@ class DreamCompanyItem(BaseModel):
 
 
 class DreamCompaniesUpdate(BaseModel):
-    company_slugs: list[str] = Field(min_length=1, max_length=20)
-    roles: list[str] = Field(max_length=12)
+    company_slugs: list[FilterValue] = Field(min_length=1, max_length=20)
+    roles: list[Annotated[str, Field(max_length=64)]] = Field(max_length=12)
 
     @field_validator("roles")
     @classmethod
@@ -720,8 +724,8 @@ class AccountMe(BaseModel):
 
 
 class AccountUpdate(BaseModel):
-    display_name: str | None = None
-    college: str | None = None
+    display_name: str | None = Field(default=None, max_length=512)
+    college: str | None = Field(default=None, max_length=512)
     graduation_year: int | None = None
     notification_prefs: dict[str, bool] | None = None
     field_profile: dict | None = None
@@ -758,6 +762,8 @@ class AccountUpdate(BaseModel):
             not isinstance(item_value, bool) for item_value in value.values()
         ):
             raise ValueError("notification_prefs values must be bool")
+        if not value.keys() <= NOTIFICATION_PREFERENCE_KEYS:
+            raise ValueError("Unknown notification preference")
         return value
 
     @field_validator("field_profile", mode="before")
@@ -770,6 +776,8 @@ class AccountUpdate(BaseModel):
 
         stream = value.get("stream")
         if isinstance(stream, str):
+            if len(stream) > 512:
+                raise ValueError("field_profile.stream is too long")
             stream = stream.strip() or None
             if stream is not None and len(stream) > 64:
                 raise ValueError("field_profile.stream must be at most 64 characters")
@@ -786,6 +794,8 @@ class AccountUpdate(BaseModel):
         # absent, so an older client saving interests cannot erase it.
         if "country" in value:
             country = value.get("country")
+            if isinstance(country, str) and len(country) > 512:
+                raise ValueError("field_profile.country is too long")
             country = country.strip().upper() if isinstance(country, str) else ""
             profile["country"] = country if re.fullmatch(r"[A-Z]{2}", country) else None
         return profile
@@ -794,12 +804,16 @@ class AccountUpdate(BaseModel):
     def _normalize_field_profile_keys(value: object) -> list[str]:
         if not isinstance(value, list):
             return []
+        if len(value) > 500:
+            raise ValueError("field_profile lists must have at most 500 entries")
 
         normalized: list[str] = []
         seen: set[str] = set()
         for item in value:
             if not isinstance(item, str):
                 continue
+            if len(item) > 512:
+                raise ValueError("field_profile key is too long")
             key = item.strip()
             if not key:
                 continue
@@ -821,6 +835,8 @@ class AccountUpdate(BaseModel):
             return None
         if not isinstance(value, list):
             raise ValueError("skills must be a list")
+        if len(value) > 500:
+            raise ValueError("skills must have at most 500 entries")
 
         normalized: list[dict[str, str]] = []
         for item in value:
@@ -829,6 +845,8 @@ class AccountUpdate(BaseModel):
             name = item.get("name")
             if not isinstance(name, str):
                 continue
+            if len(name) > 512:
+                raise ValueError("skill name is too long")
             name = name.strip()
             if not 1 <= len(name) <= 80:
                 continue
@@ -861,6 +879,8 @@ class AccountUpdate(BaseModel):
         if not isinstance(value, str):
             return None
 
+        if len(value) > 4_000:
+            raise ValueError("exposure text is too long")
         normalized = value.strip()
         if len(normalized) > 2_000:
             raise ValueError("exposure text must be at most 2000 characters")
@@ -868,7 +888,7 @@ class AccountUpdate(BaseModel):
 
 
 class WaitlistSignupRequest(BaseModel):
-    email: str
+    email: str = Field(max_length=254)
 
 
 class WaitlistSignupResponse(BaseModel):
@@ -876,11 +896,11 @@ class WaitlistSignupResponse(BaseModel):
 
 
 class BugReportRequest(BaseModel):
-    category: str
-    message: str
-    opportunity_slug: str | None = None
-    page_url: str | None = None
-    contact_email: str | None = None
+    category: str = Field(max_length=40)
+    message: str = Field(max_length=4_000)
+    opportunity_slug: str | None = Field(default=None, max_length=300)
+    page_url: str | None = Field(default=None, max_length=2_000)
+    contact_email: str | None = Field(default=None, max_length=254)
 
 
 class BugReportResponse(BaseModel):

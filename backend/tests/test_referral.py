@@ -5,18 +5,20 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.deps import get_db
 from api.main import app
 from core import models
+from core.config import get_settings
 from core.gating import can
 from core.referral import (
     INVITE_CODE_ALPHABET,
     INVITE_CODE_LENGTH,
     ReferralResult,
+    canonical_mailbox,
     get_or_create_invite_code,
     record_referral,
 )
@@ -157,6 +159,138 @@ def test_referral_claim_endpoint_returns_ok_for_valid_code(
 
     assert response.status_code == 200
     assert response.json() == {"referred": True, "reason": "ok"}
+
+
+def test_claim_limit_is_five_per_user_per_minute(client, seeded, monkeypatch):
+    monkeypatch.setattr(get_settings(), "rate_limit_backend", "memory")
+    monkeypatch.setattr("core.ratelimit._now", lambda: 120.0)
+    path = "/referral/claim"
+    for _ in range(5):
+        assert client.post(path, json={"code": "unknown"}).status_code == 200
+    limited = client.post(path, json={"code": "different"})
+    assert limited.status_code == 429
+    assert limited.headers["Retry-After"] == "60"
+    app.dependency_overrides[get_current_user] = lambda: seeded["other"]
+    assert client.post(path, json={"code": "unknown"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "email,expected",
+    [
+        ("  A.B+tag@GoogleMail.com ", "ab@gmail.com"),
+        ("a.b+tag@gmail.com", "ab@gmail.com"),
+        ("A.B+tag@Example.com", "a.b@example.com"),
+        (None, None),
+        ("  ", None),
+    ],
+)
+def test_canonical_mailbox(email, expected):
+    assert canonical_mailbox(email) == expected
+
+
+@pytest.mark.parametrize(
+    "age,reason",
+    [
+        (timedelta(days=7, minutes=1), "not_new"),
+        (timedelta(days=-1), "not_new"),
+        (None, "unverified"),
+    ],
+)
+def test_claim_checks_the_current_account_row(client, db_session, seeded, age, reason):
+    code = get_or_create_invite_code(db_session, seeded["referrer"])
+    claimant = seeded["referred"]
+    assert claimant.email and claimant.created_at
+    changes = {"email": None} if age is None else {"created_at": datetime.now(timezone.utc) - age}
+    db_session.execute(
+        update(models.User)
+        .where(models.User.id == claimant.id)
+        .values(**changes)
+        .execution_options(synchronize_session=False)
+    )
+    app.dependency_overrides[get_current_user] = lambda: claimant
+    response = client.post("/referral/claim", json={"code": code})
+
+    assert response.status_code == 200
+    assert response.json() == {"referred": False, "reason": reason}
+    assert claimant.referred_by is None
+    assert not _comp_subscriptions(db_session, seeded["referrer"])
+
+
+def test_claim_locks_both_users_in_id_order(db_session, seeded):
+    code = get_or_create_invite_code(db_session, seeded["referrer"])
+    locks = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        if "FROM users" in statement and "FOR " in statement:
+            locks.append(" ".join(statement.split()))
+
+    event.listen(db_session.bind, "before_cursor_execute", capture)
+    try:
+        result = record_referral(db_session, seeded["referred"], code)
+    finally:
+        event.remove(db_session.bind, "before_cursor_execute", capture)
+
+    assert result.referred
+    assert len(locks) == 1
+    assert "ORDER BY users.id FOR NO KEY UPDATE" in locks[0]
+
+
+def test_matching_referrer_mailbox_is_self_referral(db_session, seeded):
+    referrer, claimant = seeded["referrer"], seeded["referred"]
+    suffix = uuid.uuid4().hex
+    referrer.email = f"first.last{suffix}+one@googlemail.com"
+    claimant.email = f"FirstLast{suffix}@gmail.com"
+    code = get_or_create_invite_code(db_session, referrer)
+
+    assert record_referral(db_session, claimant, code) == ReferralResult(False, "self_referral")
+    assert claimant.referred_by is None
+    assert not _comp_subscriptions(db_session, referrer)
+
+
+def test_referrer_receives_credit_once_per_mailbox(db_session, seeded):
+    referrer, first, second = seeded["referrer"], seeded["referred"], seeded["other"]
+    suffix = uuid.uuid4().hex
+    first.email = f"student{suffix}@example.com"
+    second.email = f"Student{suffix}+school@example.com"
+    code = get_or_create_invite_code(db_session, referrer)
+
+    assert record_referral(db_session, first, code) == ReferralResult(True, "ok")
+    assert record_referral(db_session, second, code) == ReferralResult(False, "already_referred")
+    assert second.referred_by is None
+    assert len(_comp_subscriptions(db_session, referrer)) == 1
+
+
+def test_rolling_year_limits_grants_but_keeps_referrals(db_session, seeded):
+    referrer = seeded["referrer"]
+    code = get_or_create_invite_code(db_session, referrer)
+    now = datetime.now(timezone.utc)
+    for age in [366, *range(1, 12)]:
+        db_session.add(
+            models.Subscription(
+                user_id=referrer.id,
+                plan_id=seeded["plans"]["pro_lite"].id,
+                status="canceled",
+                created_at=now - timedelta(days=age),
+            )
+        )
+    db_session.add(
+        models.Subscription(
+            user_id=referrer.id,
+            plan_id=seeded["plans"]["pro_lite"].id,
+            status="active",
+            razorpay_sub_id=f"sub_{uuid.uuid4().hex}",
+        )
+    )
+    first = seeded["referred"]
+    first.created_at = now - timedelta(days=6, hours=23)
+    db_session.flush()
+
+    assert record_referral(db_session, first, code) == ReferralResult(True, "ok")
+    # One older grant plus twelve within the current year.
+    assert len(_comp_subscriptions(db_session, referrer)) == 13
+    assert record_referral(db_session, seeded["other"], code) == ReferralResult(True, "ok")
+    assert seeded["other"].referred_by == referrer.id
+    assert len(_comp_subscriptions(db_session, referrer)) == 13
 
 
 def test_first_claim_sets_referrer_and_grants_one_pro_lite_comp_sub(

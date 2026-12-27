@@ -25,9 +25,10 @@ from typing import NoReturn
 
 import razorpay
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from api.auth import get_current_user
 from api.deps import get_db
@@ -35,14 +36,21 @@ from core import email_outbox, models
 from core.config import get_settings
 from core.email_client import send_email
 from core.email_templates import subscription_layout, text_footer
-from core.gating import active_subscription_filters
+from core.gating import (
+    active_subscription_filters,
+    active_subscription_order,
+    paid_subscription,
+)
 from core.mail_recipients import lock_recipient
 from core.plans import RETIRED_PLAN_KEYS
+from core.ratelimit import check_rate_limit
+from core.redis_client import get_redis
 
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
 
+CHECKOUT_PER_MINUTE = 5
 _TOTAL_COUNT_BY_BILLING = {"monthly": 120, "annual": 10}
 PLAN_CHANGE_POLICY_DETAIL = (
     "Plan changes aren't supported while a subscription is active - Razorpay "
@@ -157,15 +165,13 @@ def _razorpay_client() -> razorpay.Client:
 
 
 class UpgradeVerificationRequest(BaseModel):
-    razorpay_order_id: str
-    razorpay_payment_id: str
-    razorpay_signature: str
+    razorpay_order_id: str = Field(max_length=256)
+    razorpay_payment_id: str = Field(max_length=256)
+    razorpay_signature: str = Field(max_length=512)
 
 
-class AnnualSwitchVerificationRequest(BaseModel):
-    razorpay_order_id: str
-    razorpay_payment_id: str
-    razorpay_signature: str
+class AnnualSwitchVerificationRequest(UpgradeVerificationRequest):
+    pass
 
 
 def _send_upgrade_reconciliation_alert(
@@ -492,11 +498,28 @@ def create_annual_switch(
     _refuse_plan_change(plan_key)
 
 
+async def enforce_checkout_limit(user: models.User = Depends(get_current_user)) -> models.User:
+    result = await check_rate_limit(
+        get_redis(),
+        bucket="checkout",
+        identifier=str(user.id),
+        max_requests=CHECKOUT_PER_MINUTE,
+        window_seconds=60,
+    )
+    if not result.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": str(result.retry_after_seconds)},
+        )
+    return user
+
+
 @router.post("/payments/checkout/{plan_key}")
 def create_checkout(
     plan_key: str,
     db: Session = Depends(get_db),
-    user: models.User = Depends(get_current_user),
+    user: models.User = Depends(enforce_checkout_limit),
 ) -> dict:
     db.execute(select(models.User.id).where(models.User.id == user.id).with_for_update()).one()
 
@@ -518,9 +541,10 @@ def create_checkout(
         select(models.Subscription)
         .where(
             models.Subscription.user_id == user.id,
+            paid_subscription(),
             *active_subscription_filters(),
         )
-        .order_by(models.Subscription.created_at.desc())
+        .order_by(*active_subscription_order())
         .limit(1)
     )
     if active_subscription is not None:
@@ -590,6 +614,10 @@ async def razorpay_webhook(
         raise HTTPException(status_code=400, detail="Invalid signature") from exc
 
     payload = await request.json()
+    return await run_in_threadpool(_apply_razorpay_webhook, db, payload)
+
+
+def _apply_razorpay_webhook(db: Session, payload: dict) -> dict:
     event = payload.get("event", "")
     new_status = _STATUS_BY_EVENT.get(event)
     if new_status is None:

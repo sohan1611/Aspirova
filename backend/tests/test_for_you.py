@@ -34,6 +34,11 @@ def client(db_session: Session, monkeypatch):
         app.dependency_overrides.pop(get_db, None)
 
 
+def test_for_you_uses_first_thirty_nonempty_terms():
+    terms = [f"term{index}" for index in range(35)]
+    assert for_you._selected_terms(", , ".join(terms)) == terms[:30]
+
+
 def test_for_you_ranks_fts_matches_and_excludes_nonmatches(
     client: TestClient,
     db_session: Session,

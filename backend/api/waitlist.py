@@ -11,11 +11,14 @@ import re
 from html import escape
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
 
+from api.deps import get_db
 from api.middleware import client_ip
 from api.schemas import WaitlistSignupRequest, WaitlistSignupResponse
 from core.config import get_settings
 from core.email_client import send_email
+from core.founder_mail import can_queue_founder_mail, waitlist_queued_today
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
 
@@ -46,21 +49,27 @@ async def enforce_waitlist_rate_limit(request: Request) -> None:
     response_model=WaitlistSignupResponse,
     dependencies=[Depends(enforce_waitlist_rate_limit)],
 )
-def join_waitlist(body: WaitlistSignupRequest) -> WaitlistSignupResponse:
+def join_waitlist(
+    body: WaitlistSignupRequest, db: Session = Depends(get_db)
+) -> WaitlistSignupResponse:
     if not _EMAIL_RE.match(body.email):
         raise HTTPException(status_code=422, detail="Invalid email address")
 
     settings = get_settings()
     if settings.waitlist_notify_email:
+        identity = body.email.strip().lower()
+        if not can_queue_founder_mail(db, "waitlist"):
+            if waitlist_queued_today(db, settings.waitlist_notify_email, identity):
+                return WaitlistSignupResponse()
+            raise HTTPException(status_code=503, detail="Please try again tomorrow.")
         send_email(
             to=settings.waitlist_notify_email,
             subject="Aspirova pricing waitlist signup",
             html=f"<p>New waitlist signup: {escape(body.email, quote=True)}</p>",
             text=f"New waitlist signup: {body.email}",
             kind="waitlist",
-            identity=body.email.strip().lower(),
+            identity=identity,
+            session=db,
         )
-    # Always ok=True regardless of email delivery - a public marketing
-    # page should never surface an internal notification failure to the
-    # visitor (same fail-open spirit as core/email_client.py itself).
+    # Provider delivery can be retried once the outbox has the signup.
     return WaitlistSignupResponse()

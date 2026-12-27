@@ -77,6 +77,40 @@ def test_get_account_me_returns_free_plan(client) -> None:
     assert payload["resume"] is None
 
 
+def test_account_me_shows_paid_plan_before_a_newer_grant(client, db_session, user):
+    now = datetime.now(timezone.utc)
+    paid, grant = [
+        models.Plan(
+            key=f"account-{uuid.uuid4().hex}",
+            price_paise=price,
+            billing="monthly",
+            features={"copilot": enabled},
+        )
+        for price, enabled in [(4900, True), (3900, False)]
+    ]
+    db_session.add_all([paid, grant])
+    db_session.flush()
+    db_session.add_all(
+        [
+            models.Subscription(
+                user_id=user.id,
+                plan_id=paid.id,
+                status="active",
+                razorpay_sub_id=f"sub_{uuid.uuid4().hex}",
+                created_at=now - timedelta(days=1),
+                cancel_at_period_end=True,
+            ),
+            models.Subscription(user_id=user.id, plan_id=grant.id, status="active", created_at=now),
+        ]
+    )
+    db_session.flush()
+
+    plan = client.get("/account/me").json()["plan"]
+    assert plan["key"] == paid.key
+    assert plan["cancel_at_period_end"] is True
+    assert plan["features"] == paid.features
+
+
 def test_account_me_treats_subscription_expired_beyond_grace_as_free(
     client,
     db_session: Session,
@@ -141,6 +175,48 @@ def test_patch_account_updates_profile_and_merges_preferences(
 
     db_session.refresh(user)
     assert user.notification_prefs == payload["notification_prefs"]
+
+
+def test_account_accepts_product_preferences_and_preserves_legacy_keys(client, db_session, user):
+    user.notification_prefs = {"legacy": False}
+    db_session.flush()
+    assert client.get("/account/me").json()["notification_prefs"] == {"legacy": False}
+
+    prefs = {
+        "daily_digest": True,
+        "weekly_report": False,
+        "hackathon_digest": False,
+        "instant_alerts": True,
+        "closing_soon": False,
+    }
+    saved = client.patch("/account/me", json={"notification_prefs": prefs})
+    assert saved.json()["notification_prefs"] == {"legacy": False, **prefs}
+    invalid = client.patch(
+        "/account/me", json={"notification_prefs": {"legacy": True, "daily_digest": False}}
+    )
+    assert invalid.status_code == 422
+    db_session.refresh(user)
+    assert user.notification_prefs == {"legacy": False, **prefs}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"display_name": " " * 512 + "a"},
+        {"college": " " * 512 + "a"},
+        {"skills": [{"name": "a"}] * 501},
+        {"skills": [{"name": " " * 512 + "a"}]},
+        {"field_profile": {"stream": " " * 512 + "a"}},
+        {"field_profile": {"country": " " * 511 + "IN"}},
+        {"field_profile": {"interests": ["a"] * 501}},
+        {"field_profile": {"divisions": ["a"] * 501}},
+        {"field_profile": {"divisions": [" " * 512 + "a"]}},
+        {"exposure": {"experience": " " * 4_000 + "a"}},
+        {"exposure": {"notes": " " * 4_000 + "a"}},
+    ],
+)
+def test_account_bounds_profile_input_before_normalization(client, payload):
+    assert client.patch("/account/me", json=payload).status_code == 422
 
 
 def test_patch_account_keeps_the_browsing_country_in_the_field_profile(client) -> None:

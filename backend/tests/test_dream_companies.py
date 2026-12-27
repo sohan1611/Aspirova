@@ -240,6 +240,15 @@ def test_put_rejects_invalid_roles(client, seeded, roles):
     assert client.get("/dream-companies").json() == []
 
 
+@pytest.mark.parametrize("field,maximum", [("company_slugs", 300), ("roles", 64)])
+def test_company_follow_bounds_each_value(client, field, maximum):
+    body = {"company_slugs": ["example"], "roles": []}
+    body[field] = ["x" * (maximum + 1)]
+    response = client.put("/dream-companies", json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field, 0]
+
+
 @pytest.mark.parametrize("count", [0, 21])
 def test_put_rejects_invalid_company_count(client, count):
     response = client.put(

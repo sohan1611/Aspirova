@@ -120,6 +120,7 @@ FIELD_KEYWORDS: dict[str, list[str]] = {
 
 VALID_CATEGORIES = frozenset({"internship", "job", "hackathon", "competition", "scholarship"})
 MAX_SELECTED_SKILLS = 30
+MAX_SELECTED_TERMS = 30
 
 
 def _selected_keywords(fields: str | None) -> list[str]:
@@ -136,7 +137,8 @@ def _selected_keywords(fields: str | None) -> list[str]:
 
 def _selected_terms(terms: str | None) -> list[str]:
     """Parse CSV search terms supplied by the field-profile feed."""
-    return [term.strip() for term in (terms or "").split(",") if term.strip()]
+    selected = [term.strip() for term in (terms or "").split(",") if term.strip()]
+    return selected[:MAX_SELECTED_TERMS]
 
 
 def _selected_skills(skills: str | None) -> list[str]:
@@ -179,7 +181,7 @@ def get_for_you(
     categories: str | None = Query(None, max_length=200),
     country: str | None = Query(None, min_length=2, max_length=2),
     scope: str | None = Query(None, pattern="^(abroad|domestic|both)$"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> FeedResponse:

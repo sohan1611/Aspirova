@@ -168,6 +168,27 @@ def test_razorpay_subscription_inside_grace_grants_paid_features(db_session, pla
     assert can(db_session, user, "copilot") is True
 
 
+def test_paid_subscription_precedes_newer_complimentary_grant(db_session, plans, user) -> None:
+    now = datetime.now(timezone.utc)
+    db_session.add_all(
+        [
+            models.Subscription(
+                user_id=user.id,
+                plan_id=plans["pro"].id,
+                status="active",
+                razorpay_sub_id=f"sub_{uuid.uuid4().hex}",
+                created_at=now - timedelta(days=1),
+            ),
+            models.Subscription(
+                user_id=user.id, plan_id=plans["pro_lite"].id, status="active", created_at=now
+            ),
+        ]
+    )
+    db_session.flush()
+
+    assert get_features(db_session, user) == plans["pro"].features
+
+
 def test_most_recent_subscription_wins_when_multiple_exist(db_session, plans, user) -> None:
     from datetime import datetime, timedelta, timezone
 

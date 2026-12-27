@@ -25,7 +25,7 @@ from api.programmes import (
     PROGRAMME_STATUS_LABELS,
     VALID_PROGRAMME_CATEGORIES,
 )
-from api.schemas import FacetOption, FacetsResponse
+from api.schemas import FacetOption, FacetsResponse, FilterValue
 from core import models
 from core.organisers import (
     ORGANISER_TYPE_LABELS,
@@ -64,7 +64,7 @@ def _selected_category_values(
 @router.get("/facets", response_model=FacetsResponse)
 def get_facets(
     kind: str | None = Query(None, pattern="^(roles|competitions)$"),
-    category: list[str] | None = Query(None),
+    category: list[FilterValue] | None = Query(None, max_length=50),
     source: str | None = Query(None, pattern="^(opportunities|programmes)$"),
     db: Session = Depends(get_db),
 ) -> FacetsResponse:
