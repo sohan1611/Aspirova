@@ -10,9 +10,10 @@ import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from api import account, middleware, trust
 from api.for_you import eligibility_rank, preferred_location_rank
@@ -24,7 +25,11 @@ from core.alert_relevance import eligibility_for
 from core.cache import reset_l1_cache
 from core.eligibility_facts import compare_student_requirements, student_match_state
 from core.eligibility_profile import ELIGIBILITY_KEYS, reader_requirements
-from core.opportunity_filters import collection_filters
+from core.opportunity_filters import (
+    ELIGIBLE_EXPERIENCED_ONLY_META_KEY,
+    collection_filters,
+    open_opportunity_filters,
+)
 
 SHARED = json.loads(
     (
@@ -390,3 +395,49 @@ def test_location_rank_uses_bounded_literal_case_insensitive_terms():
     assert "WHERE" not in sql
     reader = models.User(field_profile={"country": "IN", "preferred_locations": ["Bengaluru"]})
     assert reader_requirements(reader) == {}
+
+
+def test_open_count_matches_the_shared_rule_without_reading_metadata_again(engine):
+    query = Mock()
+    query.execute.return_value.mappings.return_value = []
+    trust._listing_counts(query)
+    compiled = str(query.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+    counted = compiled.split("FROM opportunities")[0]
+    assert "opportunities.meta" not in counted, "each metadata read unpacks every listing"
+
+    now = datetime.now(UTC)
+    with Session(engine) as db:
+        source = f"trust-{uuid.uuid4().hex[:8]}"
+        for number, (seen, extra) in enumerate(
+            (
+                (now, {}),
+                (now - timedelta(days=60), {}),
+                (now, {"closed_at": now}),
+                (now, {"is_hidden": True}),
+                (now, {"meta": {ELIGIBLE_EXPERIENCED_ONLY_META_KEY: True}}),
+            )
+        ):
+            db.add(
+                models.Opportunity(
+                    slug=f"{source}-{number}",
+                    apply_url=f"https://example.com/{source}-{number}",
+                    title="Software Engineer",
+                    title_normalized="software engineer",
+                    category="job",
+                    primary_source=source,
+                    status="active",
+                    first_seen_at=seen,
+                    last_seen_at=seen,
+                    **extra,
+                )
+            )
+        db.flush()
+        counts = trust._listing_counts(db)[source]
+        shared = db.scalar(
+            select(func.count())
+            .select_from(models.Opportunity)
+            .where(models.Opportunity.primary_source == source, *open_opportunity_filters())
+        )
+        db.rollback()
+    assert (counts["population"], counts["open_listings"]) == (2, 1)
+    assert counts["open_listings"] == shared
