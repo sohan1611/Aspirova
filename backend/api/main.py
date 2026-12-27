@@ -3,12 +3,14 @@
 This is the ASGI entry point Render starts (``uvicorn api.main:app``).
 """
 
+import json
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+from sqlalchemy.exc import DataError, TimeoutError as PoolTimeoutError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -168,6 +170,34 @@ async def database_busy(_request: Request, _exc: PoolTimeoutError) -> JSONRespon
         status_code=503,
         headers={"Retry-After": "5", "Cache-Control": "no-store"},
     )
+
+
+# Values the database cannot store: a null character (psycopg refuses it before
+# sending, so without a state), a number too large for its column, broken Unicode.
+_UNSTORABLE_VALUE_STATES = {None, "22003", "22021", "22P02", "22P05"}
+
+
+@app.exception_handler(DataError)
+async def unstorable_value(_request: Request, exc: DataError) -> JSONResponse:
+    """The caller sent a value no row can hold. Any other data error is our bug."""
+    if getattr(exc.orig, "sqlstate", None) not in _UNSTORABLE_VALUE_STATES:
+        raise exc
+    return JSONResponse(
+        {"detail": "The request contains a value that is not allowed."},
+        status_code=422,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> Response:
+    """Say what is wrong without repeating what was sent.
+
+    FastAPI's own handler echoes the input, and fails on input JSON cannot
+    carry back, such as infinity or half of a surrogate pair.
+    """
+    errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    return Response(json.dumps({"detail": errors}), status_code=422, media_type="application/json")
 
 
 @app.get("/health")

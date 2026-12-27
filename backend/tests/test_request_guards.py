@@ -1,13 +1,16 @@
 """Who a request is counted as, what is limited by default, and how large it may be."""
 
+import asyncio
+
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from sqlalchemy.exc import DataError
 from starlette.requests import Request as StarletteRequest
 
 from api import middleware
-from api.main import app, settings
+from api.main import app, settings, unstorable_value
 
 WORKER = "2a06:98c0:3600::103"
 client = TestClient(app)
@@ -127,3 +130,44 @@ def test_every_response_carries_the_security_headers() -> None:
         assert response.headers["X-Frame-Options"] == "DENY"
         assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
         assert response.headers["Strict-Transport-Security"].startswith("max-age=")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/search?q=%00",
+        "/opportunity/%00",
+        "/programme/a%00b",
+        "/for-you?skills=%00",
+        "/feed?top=99999999999999999999",
+        "/search?q=engineer&min_stipend=9223372036854775808",
+        "/search?q=engineer&campus=%00",
+    ],
+)
+def test_values_the_database_cannot_hold_are_refused(path) -> None:
+    response = TestClient(app, raise_server_exceptions=False).get(path)
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], str)
+
+
+def test_a_data_error_of_our_own_is_still_an_error() -> None:
+    class Overlong(Exception):
+        sqlstate = "22001"
+
+    error = DataError("INSERT", {}, Overlong())
+    with pytest.raises(DataError):
+        asyncio.run(unstorable_value(_request(), error))
+
+
+@pytest.mark.parametrize(
+    "body", [b'{"email": 1e999}', b'"\\ud800"', b'{"email": {"secret-looking": "\\ud800"}}']
+)
+def test_a_refused_body_is_explained_without_being_repeated(body) -> None:
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/waitlist", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert {frozenset(error) for error in response.json()["detail"]} == {
+        frozenset({"type", "loc", "msg"})
+    }
+    assert "secret-looking" not in response.text
