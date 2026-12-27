@@ -25,12 +25,15 @@ above, not just an assertion of it.
 import logging
 import time
 from collections.abc import Iterable, Iterator
+from ipaddress import IPv6Address, ip_address, ip_network
 
 from fastapi.routing import APIRoute
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Match
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.cache import build_cache_key, cache_get, cache_set
 from core.config import get_settings
@@ -132,16 +135,54 @@ def _private_request(request: Request) -> bool:
     )
 
 
+# Where Cloudflare says every request from a Worker to another zone comes from:
+# https://developers.cloudflare.com/fundamentals/reference/http-headers/
+_WORKER_ADDRESS = "2a06:98c0:3600::103"
+
+
+def _address_key(value: str) -> str | None:
+    """One key per visitor: an IPv4 address, or the /64 network of an IPv6 one.
+
+    A single IPv6 connection owns a whole /64, so counting each of its
+    addresses separately would give one visitor an unlimited supply."""
+    try:
+        address = ip_address(value.strip())
+    except ValueError:
+        return None
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is None:
+            return str(ip_network((address, 64), strict=False))
+        address = address.ipv4_mapped
+    return str(address)
+
+
 def client_ip(request: Request) -> str:
-    """First hop of X-Forwarded-For. Trusted ONLY because Render always
-    terminates the public connection and proxies to this process -
-    otherwise request.client.host would be Render's proxy for every
-    request, collapsing every real visitor into one shared bucket (Doc
-    handoffs/PHASE-2-HANDOFF.md sec 11.3)."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """The visitor's address, as the rate-limit key.
+
+    Render sits behind Cloudflare, which sets CF-Connecting-IP itself and
+    refuses requests that arrive with their own. X-Forwarded-For can carry
+    whatever the caller sent, so it is only the fallback for a deployment
+    without that header (local runs, or a change of host)."""
+    direct = request.client.host if request.client else "unknown"
+    for value in (
+        request.headers.get("cf-connecting-ip", ""),
+        request.headers.get("x-forwarded-for", "").split(",")[0],
+    ):
+        if key := _address_key(value):
+            return key
+    return _address_key(direct) or direct
+
+
+def _is_own_site(request: Request) -> bool:
+    """True for pages our own Cloudflare Worker is rendering.
+
+    Cloudflare sends every cross-zone Worker request from one fixed address
+    and names the Worker's zone in CF-Worker. Both must match: the address
+    cannot be sent from outside, and the zone tells our Worker from others."""
+    return (
+        request.headers.get("cf-connecting-ip") == _WORKER_ADDRESS
+        and request.headers.get("cf-worker", "").lower() == get_settings().site_worker_zone
+    )
 
 
 def _match_rate_limit(path: str) -> tuple[str, str] | None:
@@ -231,22 +272,31 @@ def _cache_control_header(path: str) -> str:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Per-IP limits on the public read routes and CSP reporting. Bookmark writes
-    are limited separately, per-user, via a route dependency in
-    api/bookmarks.py - that needs the *authenticated* user, which only
-    exists after FastAPI's dependency injection has already run, so it
-    cannot be enforced at this ASGI layer."""
+    """Per-visitor limits on every route except /health. Public reads and CSP
+    reporting have their own buckets; everything else shares a generous
+    default, so no route is ever unlimited. Tighter per-user write limits are
+    route dependencies (api/bookmarks.py and others): they need the
+    *authenticated* user, which only exists after FastAPI's dependency
+    injection has already run, so they cannot be enforced at this ASGI layer.
+
+    Pages our own site renders all arrive from one address. They get a
+    separate, much larger bucket, so a burst from one visitor cannot use up
+    the allowance every other visitor's pages depend on."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        match = None
-        if request.method == "GET":
-            match = _match_rate_limit(request.url.path)
-        elif request.method == "POST" and request.url.path == "/csp-report":
-            match = ("csp_report", "rate_limit_ip_csp_report_per_minute")
-        if match is None:
+        path = request.url.path
+        if path == "/health":
             return await call_next(request)
 
-        bucket, limit_attr = match
+        match = None
+        if _is_own_site(request):
+            match = ("own_site", "rate_limit_own_site_per_minute")
+        elif request.method == "GET":
+            match = _match_rate_limit(path)
+        elif request.method == "POST" and path == "/csp-report":
+            match = ("csp_report", "rate_limit_ip_csp_report_per_minute")
+
+        bucket, limit_attr = match or ("default", "rate_limit_ip_default_per_minute")
         settings = get_settings()
         max_requests = getattr(settings, limit_attr)
 
@@ -264,6 +314,49 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 headers={"Retry-After": str(result.retry_after_seconds)},
             )
         return await call_next(request)
+
+
+class BodyLimitMiddleware:
+    """Refuse request bodies larger than any real client sends.
+
+    Checks the declared length first, then counts what actually arrives, so
+    a missing or wrong Content-Length does not get a large body into memory.
+    The body is read here and handed on whole: every route reads all of it
+    anyway, and an error raised midway through BaseHTTPMiddleware's receive
+    reaches the client as a 400 or 500 instead of a 413."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        headers = Headers(scope=scope) if scope["type"] == "http" else {}
+        if "content-length" not in headers and "transfer-encoding" not in headers:
+            await self.app(scope, receive, send)
+            return
+
+        limit = get_settings().max_request_body_bytes
+        declared = headers.get("content-length", "")
+        body = bytearray()
+        more = True
+        too_large = declared.isdecimal() and int(declared) > limit
+        while more and not too_large:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            too_large = len(body) > limit
+        if too_large:
+            response = JSONResponse({"detail": "Request body is too large"}, status_code=413)
+            await response(scope, receive, send)
+            return
+
+        pending = [{"type": "http.request", "body": bytes(body), "more_body": False}]
+
+        async def replay() -> Message:
+            return pending.pop() if pending else await receive()
+
+        await self.app(scope, replay, send)
 
 
 class ReadCacheMiddleware(BaseHTTPMiddleware):

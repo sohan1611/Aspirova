@@ -46,6 +46,7 @@ from api import (
     waitlist,
 )
 from api.middleware import (
+    BodyLimitMiddleware,
     PrivateCacheMiddleware,
     RateLimitMiddleware,
     ReadCacheMiddleware,
@@ -58,31 +59,48 @@ settings = get_settings()
 
 RELEASE_HEADER = "X-Aspirova-Release"
 
+# On every response. This host also serves a few HTML pages (unsubscribe,
+# delivery health), and none of them may be framed or have its base changed.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
 
-class ReleaseHeaderMiddleware:
+
+class ResponseHeadersMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        async def send_with_release(message: Message) -> None:
+        async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                MutableHeaders(scope=message)[RELEASE_HEADER] = (
+                headers = MutableHeaders(scope=message)
+                headers[RELEASE_HEADER] = (
                     os.environ.get("RENDER_GIT_COMMIT")
                     or os.environ.get("ASPIROVA_RELEASE_SHA")
                     or "dev"
                 )
+                for name, value in SECURITY_HEADERS.items():
+                    headers.setdefault(name, value)
             await send(message)
 
-        await self.app(scope, receive, send_with_release)
+        await self.app(scope, receive, send_with_headers)
 
 
 class AspirovaAPI(FastAPI):
     def build_middleware_stack(self) -> ASGIApp:
         # Stamp preflight responses and 500s handled by Starlette itself.
-        return ReleaseHeaderMiddleware(super().build_middleware_stack())
+        return ResponseHeadersMiddleware(super().build_middleware_stack())
 
 
-app = AspirovaAPI(title="Aspirova API", version="0.1.0")
+# The interactive docs load scripts from a third-party CDN, so they stay local.
+_docs = {} if settings.env != "production" else {"docs_url": None, "redoc_url": None}
+app = AspirovaAPI(title="Aspirova API", version="0.1.0", **_docs)
 
 # Order matters: Starlette makes the LAST-added user middleware the outermost
 # one. ReadCache and RateLimit are added first (innermost -> middle), then
@@ -92,6 +110,7 @@ app = AspirovaAPI(title="Aspirova API", version="0.1.0")
 # the way out (Doc handoffs/PHASE-2-HANDOFF.md sec 11.5), or the browser
 # hides it as a CORS failure.
 app.add_middleware(ReadCacheMiddleware)
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(PrivateCacheMiddleware)
 app.add_middleware(TimingMiddleware)
