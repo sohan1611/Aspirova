@@ -30,6 +30,12 @@ export function deadlineTimeLabel(deadline: string, timezone = DEFAULT_DEADLINE_
     .map((part) => part.type === "timeZoneName" && name ? name : part.value).join("");
 }
 
+/** True when the reader's own clock already shows the source's time. */
+export function isLocalDeadlineZone(deadline: string, timezone = DEFAULT_DEADLINE_ZONE): boolean {
+  const clock = (timeZone?: string) => new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "short", timeStyle: "short" }).format(new Date(deadline));
+  return clock() === clock(timezone);
+}
+
 export function localDeadlineTime(deadline: string): string {
   return new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",

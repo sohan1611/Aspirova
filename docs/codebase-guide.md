@@ -284,6 +284,7 @@ All tables are defined in `backend/core/models.py` and created by `backend/migra
 | Group | Tables | Notes |
 |---|---|---|
 | Catalogue | `opportunities`, `companies`, `sources`, `opportunity_sources`, `raw_listings`, `tags`, `opportunity_tags` | One canonical `opportunities` row per real-world opening; `opportunity_sources` records every source that listed it; `meta` (JSONB) carries source-specific facts |
+| Career calendar | `preparation_items`, `calendar_feeds` | A reader's own checklist state and the hash of their private calendar link. `core/career_calendar.py` feeds the page, the link and the reminders. Official requirements live in `data/programme_requirements.json`, each with its quote, source and review date |
 | Programmes | `programmes`, `programme_editions`, `programme_watches` | Curated recurring programmes. No code path may set an edition to `open`; only a human can |
 | Users | `users`, `bookmarks`, `saved_searches`, `dream_companies`, `resume_profiles`, `notifications` | `users.id` is the Supabase Auth user id |
 | Billing | `plans`, `subscriptions`, `subscription_upgrades` | Feature limits live in `plans.features` and are read only through `can()` |

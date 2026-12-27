@@ -1,7 +1,7 @@
 "use client";
 
 import type { User } from "@supabase/supabase-js";
-import { Bookmark, FileSearch, Gift, LogOut, Settings } from "lucide-react";
+import { Bookmark, CalendarRange, FileSearch, Gift, LogOut, Settings } from "lucide-react";
 import Link from "next/link";
 import AccountAvatar from "@/components/account/AccountAvatar";
 import {
@@ -50,6 +50,12 @@ export default function AccountMenu({ user }: { user: User }) {
           <Link href="/saved">
             <Bookmark aria-hidden="true" />
             Saved
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link href="/my-calendar">
+            <CalendarRange aria-hidden="true" />
+            My calendar
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>

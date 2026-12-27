@@ -184,7 +184,8 @@ export default function SavedPage() {
           Saved opportunities & applications
         </h1>
         <p className="mt-4 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">
-          Plan your next step and track each application from saved to a decision.
+          Plan your next step and track each application from saved to a decision.{" "}
+          <Link href="/my-calendar" className="text-primary underline underline-offset-4">See the dates on your calendar</Link>
         </p>
       </header>
 

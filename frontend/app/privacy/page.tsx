@@ -80,6 +80,12 @@ export default function PrivacyPage() {
           <li>Your bookmarks and their application stage.</li>
           <li>Your notification preferences.</li>
           <li>
+            Programmes you watch, and the preparation tasks, notes and dates you add to your
+            career calendar. If you create a private calendar link, anyone holding it can see
+            the titles and dates on that calendar. We store only a one-way fingerprint of the
+            link, and you can replace it or turn it off at any time.
+          </li>
+          <li>
             We keep daily totals for actions like sign-ups and saves, grouped by broad source,
             for up to 400 days. The counts use no visitor ID or cookie. Your browser keeps the
             broad source for the tab and the date of your last visit, and we skip all of this
@@ -235,7 +241,7 @@ export default function PrivacyPage() {
           and turn off emails in your notification preferences. Under Account → Security,
           choose Delete account and type DELETE to permanently delete your profile,
           saved and tracked listings, saved searches, followed companies, watched
-          programmes, notifications, resume file and embedding, referral links, and
+          programmes, preparation tasks, private calendar link, notifications, resume file and embedding, referral links, and
           bug reports tied to your account. Cancel any renewing paid subscription under
           Subscription first so it will not renew; deletion can proceed once it is
           scheduled to cancel. We may ask you to sign in again. We attempt one deletion

@@ -16,6 +16,7 @@ from api import (
     account,
     bookmarks,
     calendar,
+    career_calendar,
     company,
     copilot,
     csp_reports,
@@ -126,6 +127,7 @@ app.include_router(payments.router)
 app.include_router(plans.router)
 app.include_router(programmes.router)
 app.include_router(calendar.router)
+app.include_router(career_calendar.router)
 app.include_router(programme_watches.router)
 app.include_router(referral.router)
 app.include_router(reports.router)

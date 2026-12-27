@@ -111,6 +111,7 @@ _PRIVATE_PREFIXES = (
     "/account",
     "/admin",
     "/bookmarks",
+    "/career-calendar",
     "/copilot",
     "/delivery-health",
     "/dream-companies",
@@ -362,7 +363,16 @@ class PrivateCacheMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         if _private_request(request):
             response.headers["Cache-Control"] = _PRIVATE_CACHE_CONTROL
-            if _is_cacheable(request.url.path) or request.url.path.rstrip("/") == "/reports":
+            path = request.url.path.rstrip("/")
+            if path == "/career-calendar/feed" or path.startswith("/career-calendar/feed/"):
+                response.headers["X-Robots-Tag"] = "noindex, nofollow"
+                response.headers["Referrer-Policy"] = "no-referrer"
+            if (
+                _is_cacheable(path)
+                or path == "/reports"
+                or path == "/career-calendar"
+                or path.startswith("/career-calendar/")
+            ):
                 response.headers.add_vary_header("Authorization")
         return response
 

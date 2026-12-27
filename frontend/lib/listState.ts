@@ -42,7 +42,8 @@ export function relativeResultTime(loadedAt: number, now = Date.now()): string {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
-const PRESENTATION = new Set(["page", "cols", "rows", "view", "sort", "from", "to", "period", "item"]);
+// prefer_country only changes the order, so it is not a filter to remove.
+const PRESENTATION = new Set(["prefer_country", "page", "cols", "rows", "view", "sort", "from", "to", "period", "item"]);
 const FACET_LABELS: Record<string, keyof Facets> = {
   category: "programme_categories", field: "programme_fields", organiser: "programme_organisers",
   institution_type: "programme_institution_types", status: "programme_statuses",
@@ -53,6 +54,7 @@ const FILTER_NAMES: Record<string, string> = {
   category: "Category", field: "Field", organiser: "Organiser", institution_type: "Institution type",
   status: "Application status", company: "Company", location: "Location", comp_type: "Type",
   organiser_type: "Organizer type", mode: "Mode", registration: "Registration", deadline_within: "Deadline",
+  collection_filter: "Collection",
 };
 const FILTER_VALUES: Record<string, Record<string, string>> = {
   category: { internship: "Internships", job: "Jobs", hackathon: "Hackathons", competition: "Competitions", ...PROGRAMME_CATEGORY_LABELS },
@@ -61,6 +63,10 @@ const FILTER_VALUES: Record<string, Record<string, string>> = {
   scope: { domestic: "Domestic", abroad: "Abroad", both: "Domestic and abroad" },
   status: { open: "Open now", closed: "Closed", expected: "Tentative", announced: "Official upcoming" },
   mode: { online: "Online", offline: "In person", hybrid: "Hybrid" },
+  collection_filter: {
+    summer_2027: "Summer 2027 internships", paid_remote: "Paid remote student roles",
+    machine_learning: "Machine learning roles", open_hackathon: "Registration open now",
+  },
 };
 
 function tidyFilterName(value: string): string {

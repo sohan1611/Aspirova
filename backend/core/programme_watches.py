@@ -36,14 +36,20 @@ def _boundary(
     return local.strftime("%Y-%m" if precision == "month" else "%Y-%m-%d")
 
 
-def programme_state(programme: Programme, *, now: datetime) -> dict:
+def programme_state(
+    programme: Programme, *, now: datetime, include_cancelled: bool = False
+) -> dict:
     """Snapshot all calendar occurrences without verification timestamps/wording."""
     meta = calendar_metadata(programme.slug, programme.name, programme.organiser)
     source = source_window(SLUG_BY_ROW_ID[meta["row_id"]]) if meta else {}
     rule = meta.get("recurrence")
     official_rule = bool(rule and recurrence_is_official(meta))
     editions = {edition.year: edition for edition in programme.editions}
-    if rule and any(edition.status != "discontinued" for edition in editions.values()):
+    if (
+        rule
+        and (programme.is_active is not False or not include_cancelled)
+        and any(edition.status != "discontinued" for edition in editions.values())
+    ):
         # The public calendar projects standing rules into unstored years too.
         # Baseline next year's occurrences now, so adding their stored edition
         # is quiet while the December -> January opening still reaches watchers.
@@ -52,7 +58,7 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
             editions.setdefault(year, ProgrammeEdition(year=year, status="expected"))
     windows = []
     for edition in sorted(editions.values(), key=lambda item: item.year):
-        if edition.status == "discontinued":
+        if edition.status == "discontinued" and not include_cancelled:
             continue
         evidence = edition.calendar_evidence or {}
         stored_precision = edition.closes_precision if not rule else rule["precision"]
@@ -105,14 +111,17 @@ def programme_state(programme: Programme, *, now: datetime) -> dict:
                     **(
                         {"opens_timezone": opens_timezone}
                         if precision["opens_at"] == "minute"
+                        or (include_cancelled and opens_timezone)
                         else {}
                     ),
                     "closes_at": _boundary(closing, precision["closes_at"], closes_timezone),
                     "opens_precision": precision["opens_at"],
                     "closes_precision": precision["closes_at"],
+                    **({"rolling": rolling_deadline} if include_cancelled else {}),
                     **(
                         {"closes_timezone": closes_timezone}
                         if precision["closes_at"] == "minute"
+                        or (include_cancelled and closes_timezone)
                         else {}
                     ),
                 }

@@ -28,7 +28,7 @@ function NotificationRow({
   onMarkRead: (id: number) => void;
   disabled: boolean;
 }) {
-  const href = item.programme_slug
+  const href = item.type === "career_reminder" ? "/my-calendar" : item.programme_slug
     ? `/programme/${encodeURIComponent(item.programme_slug)}`
     : item.opportunity_slug ? `/opportunity/${encodeURIComponent(item.opportunity_slug)}` : null;
   const safety = item.type === "saved_safety";

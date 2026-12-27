@@ -1,7 +1,7 @@
 "use client";
 
 import { EMAIL_CAPACITY_NOTICE } from "@/lib/emailCapacity";
-import { AlarmClock, AlertCircle, Building2, CalendarRange, Eye, Lock, Mail, Newspaper, Pencil, Plus, TriangleAlert, X } from "lucide-react";
+import { AlarmClock, AlertCircle, Building2, CalendarRange, Eye, ListChecks, Lock, Mail, Newspaper, Pencil, Plus, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { toast } from "@/lib/toast";
@@ -51,9 +51,14 @@ const NOTIFICATIONS = [
     label: "Saved listings",
     description: "Deadline reminders, early closures and safety warnings for listings you saved. Safety warnings also appear in-app when email is off.",
   },
+  {
+    key: "career_reminders",
+    label: "Career calendar reminders",
+    description: "One reminder within 3 days of your own task dates and the confirmed closing dates of programmes you watch. Off unless you turn it on.",
+  },
 ] as const;
 
-const NOTIFICATION_ICONS = { weekly_report: CalendarRange, instant_alerts: Building2, daily_digest: Newspaper, closing_soon: AlarmClock };
+const NOTIFICATION_ICONS = { weekly_report: CalendarRange, instant_alerts: Building2, daily_digest: Newspaper, closing_soon: AlarmClock, career_reminders: ListChecks };
 
 export default function NotificationsSection({
   account,
