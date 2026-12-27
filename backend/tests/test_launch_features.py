@@ -103,7 +103,7 @@ def test_legacy_preferences_clear_export_and_tombstone(monkeypatch):
 
     account.update_account_me(AccountUpdate(field_profile=DETAILS), db, user)
     user.college, user.graduation_year = "KIIT", 2028
-    db.scalar.side_effect = [user, None]
+    db.scalar.side_effect = [user, None, True]
     tombstone_account(db, user.id)
     assert user.field_profile is user.college is user.graduation_year is None
 
@@ -162,6 +162,10 @@ def test_rank_uses_stored_json_bounds_and_no_per_row_reads():
         ("running", None, False, 72, False, "disrupted"),
         ("success", "complete", True, 72, False, "disrupted"),
         ("success", "complete", True, 1, False, "working"),
+        ("success", "unknown", True, 1, False, "working"),
+        ("success", None, True, 1, False, "working"),
+        ("success", "unknown", True, 72, False, "disrupted"),
+        ("cancelled", "unknown", True, 1, False, "unknown"),
     ],
 )
 def test_source_state_is_independent_of_open_counts(

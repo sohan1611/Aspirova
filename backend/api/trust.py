@@ -153,9 +153,9 @@ def crawl_state(source, run, now):
         return "unknown"
     if status == "partial" or run["coverage"] == "partial":
         return "partial"
-    if status == "success" and (run["coverage"] == "complete" or run["batch"]):
-        return "working"
-    return "unknown"
+    # Some feeds never say how many listings they hold, so their coverage stays
+    # unknown. A run that finished without errors is still recent evidence.
+    return "working" if status == "success" else "unknown"
 
 
 def build_summary(counts, evidence, now) -> TrustSummary:

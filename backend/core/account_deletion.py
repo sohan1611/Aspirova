@@ -13,6 +13,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from core import models
+from core.career_calendar import tables_ready
 from core.config import get_settings
 from core.gating import active_subscription_filters
 
@@ -38,6 +39,8 @@ OWNED_MODELS = (
     models.Notification,
     models.EmailOutbox,
     models.ProgrammeWatch,
+    models.PreparationItem,
+    models.CalendarFeed,
     models.SavedSearch,
     models.Bookmark,
     models.DreamCompany,
@@ -75,7 +78,10 @@ def tombstone_account(db: Session, user_id: uuid.UUID) -> str | None:
         raise ActiveSubscriptionError
 
     email = user.email
+    calendar_available = tables_ready(db)
     for model in OWNED_MODELS:
+        if not calendar_available and model in (models.PreparationItem, models.CalendarFeed):
+            continue
         db.execute(delete(model).where(model.user_id == user_id))
     db.execute(
         update(models.User).where(models.User.referred_by == user_id).values(referred_by=None)

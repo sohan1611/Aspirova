@@ -133,7 +133,10 @@ export function ProgrammeWatchSummary() {
       {signedIn && ready && !error && <span className="text-xs text-muted-foreground">{items.length} of 50 watched</span>}
     </div>
     <p className="mt-2 text-sm leading-6 text-muted-foreground">{WATCH_UPDATES_COPY}</p>
-    <Link href="/account?section=notifications" className="inline-flex min-h-11 items-center text-xs text-primary underline underline-offset-4">Manage email preferences</Link>
+    <div className="flex flex-wrap gap-x-4">
+      <Link href="/my-calendar" className="inline-flex min-h-11 items-center text-xs text-primary underline underline-offset-4">Open my career calendar</Link>
+      <Link href="/account?section=notifications" className="inline-flex min-h-11 items-center text-xs text-primary underline underline-offset-4">Manage email preferences</Link>
+    </div>
     {error && <ListingFailure retry={reload} loadedAt={items.length ? loadedAt : null} />}
     {signedIn && !ready && !error && <p role="status" className="text-xs text-muted-foreground">Loading your watches…</p>}
     {signedIn && ready && items.length > 0 && <details className="mt-2 border-t border-border pt-2">

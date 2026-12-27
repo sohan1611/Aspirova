@@ -6,7 +6,9 @@ anonymous caller and someone else's preferences, so most of these tests are
 about what a forged or tampered token must NOT achieve.
 """
 
+import re
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy.orm import Session
@@ -463,3 +465,11 @@ def test_new_unsubscribe_confirmation_copy(key, expected):
     from api.notifications import _unsubscribe_detail
 
     assert _unsubscribe_detail(key) == expected
+
+
+def test_every_email_switch_on_the_account_page_can_be_saved() -> None:
+    """The API refuses unknown preferences, so a switch added only to the site would never save."""
+    source = Path(__file__).parents[2] / "frontend" / "lib" / "notificationPrefs.ts"
+    keys = re.search(r"NOTIFICATION_KEYS = \[(.*?)\]", source.read_text(encoding="utf-8"))[1]
+    switches = set(re.findall(r'"(\w+)"', keys))
+    assert switches and switches <= unsubscribe_module.NOTIFICATION_PREFERENCE_KEYS

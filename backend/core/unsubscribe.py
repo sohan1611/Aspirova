@@ -49,7 +49,14 @@ from core.config import get_settings
 logger = logging.getLogger(__name__)
 
 NOTIFICATION_PREFERENCE_KEYS = frozenset(
-    {"daily_digest", "hackathon_digest", "instant_alerts", "closing_soon", "weekly_report"}
+    {
+        "daily_digest",
+        "hackathon_digest",
+        "instant_alerts",
+        "closing_soon",
+        "career_reminders",
+        "weekly_report",
+    }
 )
 
 _DOMAIN = b"aspirova.unsubscribe.v1"

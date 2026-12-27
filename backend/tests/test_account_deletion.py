@@ -185,6 +185,10 @@ def seed_owned(db, user):
     rows = [
         models.Notification(user_id=user.id, type="digest", status="sent"),
         models.ProgrammeWatch(user_id=user.id, programme_id=programme.id),
+        models.PreparationItem(
+            user_id=user.id, programme_id=programme.id, edition_year=2027, title="Private task"
+        ),
+        models.CalendarFeed(user_id=user.id, token_hash="0" * 64),
         models.SavedSearch(user_id=user.id, params={"q": "Python"}),
         models.Bookmark(user_id=user.id, opportunity_id=opportunity.id, status="applied"),
         models.DreamCompany(user_id=user.id, company_id=company.id),

@@ -31,6 +31,7 @@ from core.account_deletion import (
     finish_external_cleanup,
     tombstone_account,
 )
+from core.career_calendar import tables_ready
 from core.eligibility_profile import merge_field_profile
 from core.email_client import send_email
 from core.gating import active_subscription_filters, active_subscription_order, get_features
@@ -265,6 +266,18 @@ def export_account(
         .where(models.ProgrammeWatch.user_id == user.id)
         .order_by(models.ProgrammeWatch.created_at, models.ProgrammeWatch.id)
     ).all()
+    preparation = []
+    calendar_link_created_at = None
+    if tables_ready(db):
+        preparation = db.execute(
+            select(models.PreparationItem, models.Programme.slug)
+            .join(models.Programme, models.Programme.id == models.PreparationItem.programme_id)
+            .where(models.PreparationItem.user_id == user.id)
+            .order_by(models.PreparationItem.created_at, models.PreparationItem.id)
+        ).all()
+        calendar_link_created_at = db.scalar(
+            select(models.CalendarFeed.created_at).where(models.CalendarFeed.user_id == user.id)
+        )
     subscription = db.execute(
         select(models.Subscription, models.Plan.key)
         .join(models.Plan, models.Plan.id == models.Subscription.plan_id)
@@ -327,6 +340,20 @@ def export_account(
             }
             for watch, programme in watches
         ],
+        "preparation_tasks": [
+            {
+                "programme_slug": slug,
+                "edition_year": item.edition_year,
+                "source_key": item.source_key,
+                "title": item.title,
+                "note": item.note,
+                "due_on": item.due_on,
+                "done_at": item.done_at,
+                "created_at": item.created_at,
+            }
+            for item, slug in preparation
+        ],
+        "private_calendar_link_created_at": calendar_link_created_at,
         "subscription": {
             "plan_key": subscription[1] if subscription else "free",
             "status": subscription[0].status if subscription else "free",
@@ -439,10 +466,11 @@ def update_account_me(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ) -> AccountMe:
-    if "field_profile" in request.model_fields_set:
+    json_fields = request.model_fields_set & {"field_profile", "notification_prefs"}
+    if json_fields:
         # Serialize concurrent JSON patches without conflicting with the auth
         # dependency's key-share lock. Read the current JSON after acquiring it.
-        db.refresh(user, attribute_names=["field_profile"], with_for_update={"key_share": True})
+        db.refresh(user, attribute_names=list(json_fields), with_for_update={"key_share": True})
     for field in ("display_name", "college", "graduation_year"):
         if field in request.model_fields_set:
             setattr(user, field, getattr(request, field))
