@@ -14,32 +14,36 @@ function httpOrigin(value: string | undefined): string | null {
   }
 }
 
-function reportOnlyPolicy(assetOrigin?: string): string {
+function contentSecurityPolicy(assetOrigin?: string): string {
   const api = httpOrigin(process.env.NEXT_PUBLIC_API_URL) ?? "http://localhost:8000";
   const supabase = httpOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const logos = httpOrigin(process.env.LOGO_PUBLIC_BASE_URL);
-  const checkout = "https://checkout.razorpay.com";
-  const razorpayApi = "https://api.razorpay.com";
-  const scripts = [checkout, "https://static.cloudflareinsights.com"];
-  const connections = [api, supabase, razorpayApi, "https://cloudflareinsights.com"];
+  // Checkout spreads its scripts, frames and calls over several Razorpay hosts.
+  const razorpay = "https://*.razorpay.com";
+  const scripts = [razorpay, "https://static.cloudflareinsights.com"];
+  // The router fetches stylesheets and chunks from the asset host as well.
+  const connections = [api, supabase, assetOrigin, razorpay, "https://cloudflareinsights.com"];
   const images = [
-    "data:", logos, supabase, "https://www.google.com", "https://t2.gstatic.com", "https://*.gstatic.com",
+    "data:", logos, supabase, razorpay, "https://www.google.com", "https://t2.gstatic.com", "https://*.gstatic.com",
     "https://lh3.googleusercontent.com", "https://avatars.githubusercontent.com",
   ];
   const assetSource = assetOrigin ? ` ${assetOrigin}` : "";
 
   return [
     "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
     // ISR serves shared HTML without per-request nonces, so inline boot scripts
-    // must still run. On enforcement this blocks scripts from unexpected hosts.
+    // must still run. This blocks scripts from, and data sent to, other hosts.
     `script-src 'self' 'unsafe-inline' ${scripts.join(" ")}${assetSource}`,
     `worker-src 'self'${assetOrigin ? " blob:" : ""}`,
     `connect-src 'self' ${connections.filter(Boolean).join(" ")}`,
     `img-src 'self' ${images.filter(Boolean).join(" ")}${assetSource}`,
     `style-src 'self' 'unsafe-inline'${assetSource}`,
     `font-src 'self'${assetSource}`,
-    `frame-src 'self' ${checkout} ${razorpayApi}`,
-    `form-action 'self' ${checkout} ${razorpayApi}`,
+    `frame-src 'self' ${razorpay}`,
+    `form-action 'self' ${razorpay}`,
     `report-uri ${api}/csp-report`,
   ].join("; ");
 }
@@ -62,21 +66,14 @@ const nextConfig = (assetOrigin?: string): NextConfig => ({
   // production, where /jobs/page/1 rendered the not-found page with a 200 while
   // /companies/:slug/page/1 correctly returned 308 purely because of the rule
   // below. Adding a landing page means adding its rule here too.
-  // SEC-03. Only directives that cannot break a page are enforced. A full
-  // script-src policy would need per-request nonces, which turns every
-  // ISR-cached page dynamic, so it is deliberately absent.
-  // `form-action` is left out because Razorpay's checkout may post from this
-  // origin.
+  // SEC-03, SAFE-11. Enforced since 2026-12-28, after 24 days of report-only.
+  // To undo in a hurry, rename the header to Content-Security-Policy-Report-Only.
   async headers() {
     return [
       {
         source: "/:path*",
         headers: [
-          {
-            key: "Content-Security-Policy",
-            value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
-          },
-          { key: "Content-Security-Policy-Report-Only", value: reportOnlyPolicy(assetOrigin) },
+          { key: "Content-Security-Policy", value: contentSecurityPolicy(assetOrigin) },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

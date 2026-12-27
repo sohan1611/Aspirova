@@ -51,6 +51,46 @@ def client(db_session: Session, seeded):
         app.dependency_overrides.pop(enforce_saved_search_write_limit, None)
 
 
+@pytest.mark.parametrize(
+    "key,maximum",
+    [
+        ("q", 200),
+        ("category", 64),
+        ("kind", 64),
+        ("scope", 64),
+        ("country", 2),
+        ("source", 64),
+        ("experience", 64),
+        ("role", 64),
+        ("registration", 64),
+        ("status", 64),
+    ],
+)
+def test_saved_search_schema_bounds_filter_text(client, key, maximum):
+    response = client.post("/saved-searches", json={"params": {key: "x" * (maximum + 1)}})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "params", key]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("stage", "school"),
+        ("comp_type", "case_competition"),
+        ("organiser_type", "iit"),
+        ("mode", "online"),
+    ],
+)
+def test_saved_search_schema_bounds_filter_lists(client, key, value):
+    response = client.post("/saved-searches", json={"params": {key: [value] * 51}})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "params", key]
+    if key != "stage":
+        response = client.post("/saved-searches", json={"params": {key: ["x" * 301]}})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "params", key, 0]
+
+
 def test_create_saved_search_persists_params(client, db_session, seeded) -> None:
     response = client.post(
         "/saved-searches",

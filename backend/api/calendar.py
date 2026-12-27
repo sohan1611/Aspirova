@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from api.deps import get_db
 from api.programmes import _selected_categories, _selected_statuses
+from api.schemas import FilterValue
 from core.calendar_public import CalendarResponse, build_calendar
 from core.calendar_reconciliation import CalendarRow, SkippedCalendarRow, reconcile_calendar
 from core.hiring_calendar import IST
@@ -67,8 +68,8 @@ def validate_range(start: date, end: date) -> None:
 def get_calendar(
     from_date: date = Query(..., alias="from"),
     to_date: date = Query(..., alias="to"),
-    category: list[str] | None = Query(None),
-    status: list[str] | None = Query(None),
+    category: list[FilterValue] | None = Query(None, max_length=50),
+    status: list[FilterValue] | None = Query(None, max_length=50),
     q: str | None = Query(None, max_length=200),
     db: Session = Depends(get_db),
 ) -> CalendarResponse:

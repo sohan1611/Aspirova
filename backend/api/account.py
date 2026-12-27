@@ -32,9 +32,9 @@ from core.account_deletion import (
     tombstone_account,
 )
 from core.career_calendar import tables_ready
-from core.email_client import send_email
 from core.eligibility_profile import merge_field_profile
-from core.gating import active_subscription_filters, get_features
+from core.email_client import send_email
+from core.gating import active_subscription_filters, active_subscription_order, get_features
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
 from pipeline.notifications import preview_daily_digest
@@ -86,7 +86,7 @@ def _active_subscription_query(user: models.User):
             models.Subscription.user_id == user.id,
             *active_subscription_filters(),
         )
-        .order_by(models.Subscription.created_at.desc())
+        .order_by(*active_subscription_order())
         .limit(1)
     )
 

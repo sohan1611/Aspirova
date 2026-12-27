@@ -1,5 +1,6 @@
 """Real local Postgres + fake Resend HTTP; never read credentials or contact Resend."""
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -499,6 +500,13 @@ def test_signed_endpoint_admin_auth_and_public_output(delivery_db, monkeypatch):
     secret = b"fake-webhook-signing-key"
     settings.resend_webhook_secret = "whsec_" + base64.b64encode(secret).decode()
     monkeypatch.setattr(delivery, "get_settings", lambda: settings)
+
+    def apply_off_loop(session, event_id, payload):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return apply_event(session, event_id, payload)
+
+    monkeypatch.setattr(delivery, "apply_event", apply_off_loop)
     send(db, user)
     item = row(db)
     body = json.dumps(

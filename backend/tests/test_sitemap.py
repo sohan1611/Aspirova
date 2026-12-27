@@ -41,6 +41,11 @@ def client(db_session: Session, monkeypatch):
         app.dependency_overrides.pop(get_db, None)
 
 
+def test_sitemap_allows_large_page_indexes_up_to_its_limit(client):
+    assert client.get("/sitemap-opportunities", params={"page": 10_000}).status_code == 200
+    assert client.get("/sitemap-opportunities", params={"page": 10_001}).status_code == 422
+
+
 def test_sitemap_opportunities_returns_active_slug_shape(
     client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -44,7 +44,7 @@ def external_companies(db: Session = Depends(get_db)) -> dict[str, CompanySummar
 
 @router.get("/companies/search", response_model=list[CompanyListItem])
 def search_companies(
-    q: str = Query(...),
+    q: str = Query(..., max_length=512),
     limit: int = Query(8, ge=1, le=20),
     db: Session = Depends(get_db),
 ) -> list[CompanyListItem]:
@@ -234,7 +234,7 @@ def list_companies(db: Session = Depends(get_db)) -> list[CompanyListItem]:
 @router.get("/company/{slug}", response_model=CompanyPage)
 def get_company_page(
     slug: str,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=10_000),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> CompanyPage:

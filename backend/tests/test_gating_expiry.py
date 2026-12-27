@@ -122,7 +122,7 @@ def test_active_subscription_without_period_end_grants_paid_features(
 
 
 @pytest.mark.parametrize("razorpay_backed", [False, True], ids=["manual", "razorpay"])
-def test_active_subscription_inside_grace_grants_paid_features(
+def test_only_razorpay_subscriptions_retain_features_during_grace(
     db_session: Session,
     plans: dict[str, models.Plan],
     user: models.User,
@@ -136,7 +136,8 @@ def test_active_subscription_inside_grace_grants_paid_features(
         razorpay_backed=razorpay_backed,
     )
 
-    _assert_paid_features(db_session, user)
+    expected = plans["pro"] if razorpay_backed else plans["free"]
+    assert get_features(db_session, user) == expected.features
 
 
 @pytest.mark.parametrize("razorpay_backed", [False, True], ids=["manual", "razorpay"])
@@ -181,3 +182,34 @@ def test_past_due_or_canceled_subscription_resolves_to_free_regardless_of_period
     )
 
     assert get_features(db_session, user) == plans["free"].features
+
+
+def test_prepaid_annual_switch_still_counts_as_paid(
+    db_session: Session, user: models.User, plans: dict[str, models.Plan]
+) -> None:
+    """The switch clears razorpay_sub_id, so its payment record is what marks it as paid."""
+    now = datetime.now(timezone.utc)
+    prepaid = models.Subscription(
+        user_id=user.id,
+        plan_id=plans["pro"].id,
+        status="active",
+        razorpay_sub_id=None,
+        current_period_end=now - timedelta(days=1),
+    )
+    db_session.add(prepaid)
+    db_session.flush()
+    assert get_features(db_session, user) == plans["free"].features
+
+    db_session.add(
+        models.SubscriptionUpgrade(
+            user_id=user.id,
+            subscription_id=prepaid.id,
+            from_plan_id=plans["pro"].id,
+            to_plan_id=plans["pro"].id,
+            amount_paise=49_900,
+            kind="monthly_to_annual_switch",
+            status="paid",
+        )
+    )
+    db_session.flush()
+    assert get_features(db_session, user) == plans["pro"].features

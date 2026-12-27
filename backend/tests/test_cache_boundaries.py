@@ -19,6 +19,9 @@ def cache_client(monkeypatch):
     cache_set = AsyncMock()
     monkeypatch.setattr(middleware, "cache_get", cache_get)
     monkeypatch.setattr(middleware, "cache_set", cache_set)
+    # This app's /feed takes no parameters. Remembering that for the real /feed
+    # would make every later test share one cached answer.
+    monkeypatch.setattr(middleware, "_ROUTE_QUERY_PARAM_CACHE", {})
     app = FastAPI()
     app.add_middleware(middleware.ReadCacheMiddleware)
     app.add_middleware(middleware.PrivateCacheMiddleware)

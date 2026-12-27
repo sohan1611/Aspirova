@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { type FeedParams, getFeed } from "@/lib/api";
 import { SERVER_DEFAULT_COUNTRY } from "@/lib/feedOrder";
 import type { OpportunityListingPath } from "@/lib/opportunityListingQuery";
-import { buildPagePath } from "@/lib/pagination";
+import { buildPagePath, MAX_PAGE } from "@/lib/pagination";
 
 export const LANDING_LIMIT = 20;
 
@@ -91,7 +91,7 @@ export function totalPagesFor(total: number): number {
 }
 
 export function parsePageSegment(value: string): number {
-  return Math.max(1, Number(value) || 1);
+  return Math.min(MAX_PAGE, Math.max(1, Number(value) || 1));
 }
 
 export async function loadLandingPage(

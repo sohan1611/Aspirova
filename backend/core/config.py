@@ -92,6 +92,17 @@ class Settings(BaseSettings):
     rate_limit_ip_report_per_minute: int = 5
     rate_limit_ip_csp_report_per_minute: int = 30
     rate_limit_ip_view_per_minute: int = 60
+    # Everything without its own bucket. Generous because a campus or a mobile
+    # carrier can put many readers behind one address.
+    rate_limit_ip_default_per_minute: int = 300
+    # Pages our own site renders, all visitors together. Twice what the site's
+    # firewall lets one address load (200 per 10 s), so one visitor at that
+    # ceiling still leaves room for everyone else.
+    rate_limit_own_site_per_minute: int = 2400
+    # The Cloudflare zone that owns the site's Worker (its CF-Worker header).
+    site_worker_zone: str = "aspirova.org"
+    # Resume PDFs go straight to storage; the largest real body here is resume text.
+    max_request_body_bytes: int = 1_048_576
     # The crawler runs once daily, so 15-minute feed/search staleness and
     # 6-hour sitemap/facet staleness are inside the real data change cadence.
     read_cache_ttl_seconds: int = 900

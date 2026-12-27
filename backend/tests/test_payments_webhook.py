@@ -5,6 +5,7 @@ own constructed payload with a test secret and confirm the handler
 verifies it exactly the same way Razorpay's own client library does.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -107,6 +108,24 @@ def _subscription_event_body(
         "created_at": created_at,
     }
     return json.dumps(payload).encode("utf-8")
+
+
+def test_subscription_lookup_runs_off_the_event_loop(client, db_session, monkeypatch):
+    lookups = []
+
+    def lookup(statement):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        lookups.append(statement)
+        return None
+
+    monkeypatch.setattr(db_session, "scalar", lookup)
+    body = _subscription_event_body("subscription.charged", "sub_test")
+    response = client.post(
+        "/payments/webhook", content=body, headers={"X-Razorpay-Signature": _sign(body)}
+    )
+    assert response.json()["status"] == "no_matching_subscription"
+    assert len(lookups) == 1
 
 
 def test_valid_signature_activates_a_subscription(client, db_session, plan, user) -> None:

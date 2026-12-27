@@ -68,6 +68,8 @@ def get_current_user(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
     token = authorization.split(" ", 1)[1]
+    if len(token) > 8_192 or token.count(".") != 2 or not all(token.split(".")):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     settings = get_settings()
     try:
@@ -84,8 +86,18 @@ def get_current_user(
     if response.status_code != 200:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-    auth_user = response.json()
-    user_id = uuid.UUID(auth_user["id"])
+    try:
+        auth_user = response.json()
+        user_id = uuid.UUID(auth_user["id"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token") from None
+
+    confirmation_known = "email_confirmed_at" in auth_user or "confirmed_at" in auth_user
+    confirmed = any(
+        auth_user.get(key) for key in ("email_confirmed_at", "confirmed_at", "phone_confirmed_at")
+    )
+    if auth_user.get("is_anonymous") is True or (confirmation_known and not confirmed):
+        raise HTTPException(status_code=403, detail="email_unverified")
 
     # FOR KEY SHARE: deletion's FOR UPDATE waits for in-flight requests and new
     # requests wait for it, but a user's parallel requests never block each other

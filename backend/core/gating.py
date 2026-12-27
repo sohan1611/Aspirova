@@ -3,25 +3,37 @@ plans.features via a single can(user, feature) helper. MUST NOT scatter
 if plan == 'pro' checks."). Every feature gate in the codebase goes
 through can() - never a scattered plan-string comparison.
 
-Reads the user's most recent subscription with status IN ('active',
-'trialing') whose period has not ended beyond the configured grace window.
-'past_due'/'canceled' subscriptions do NOT grant paid features, and neither
-does an ended period. The short grace window avoids locking out a paying user
-while a delayed Razorpay renewal webhook arrives. An unauthenticated user or
-one with no such subscription resolves to the 'free' plan's features - there
-is always a fallback, never a KeyError.
+Active and trialing paid subscriptions take precedence over complimentary
+grants, newest first within each group. An open-ended period remains eligible.
+Complimentary access stops at period end. Only paid subscriptions retain
+access during the configured grace window for delayed renewal webhooks.
+Unauthenticated users and users without eligible access get the free plan.
 """
 
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from core import models
 from core.config import get_settings
 
 FREE_PLAN_KEY = "free"
+
+
+def paid_subscription() -> ColumnElement[bool]:
+    """Someone paid for this subscription, as opposed to a complimentary grant.
+
+    Switching to a prepaid year clears razorpay_sub_id once the one-off payment
+    is taken, so those are recognised by their payment record instead."""
+    return or_(
+        models.Subscription.razorpay_sub_id.is_not(None),
+        select(models.SubscriptionUpgrade.id)
+        .where(models.SubscriptionUpgrade.subscription_id == models.Subscription.id)
+        .correlate(models.Subscription)
+        .exists(),
+    )
 
 
 def active_subscription_filters() -> list[Any]:
@@ -31,9 +43,20 @@ def active_subscription_filters() -> list[Any]:
         models.Subscription.status.in_(("active", "trialing")),
         or_(
             models.Subscription.current_period_end.is_(None),
-            models.Subscription.current_period_end > func.now() - grace_interval,
+            models.Subscription.current_period_end > func.now(),
+            and_(
+                paid_subscription(),
+                models.Subscription.current_period_end > func.now() - grace_interval,
+            ),
         ),
     ]
+
+
+def active_subscription_order() -> tuple:
+    return (
+        paid_subscription().desc(),
+        models.Subscription.created_at.desc(),
+    )
 
 
 def _free_features(db: Session) -> dict:
@@ -58,7 +81,7 @@ def get_features(db: Session, user: "models.User | None") -> dict:
             models.Subscription.user_id == user.id,
             *active_subscription_filters(),
         )
-        .order_by(models.Subscription.created_at.desc())
+        .order_by(*active_subscription_order())
         .limit(1)
     )
     return features if features is not None else _free_features(db)

@@ -104,6 +104,53 @@ def test_checkout_allows_user_without_active_subscription(
     assert created.status == "created"
 
 
+def test_checkout_allows_complimentary_subscription(
+    client, db_session, user, paid_plan, razorpay_calls
+):
+    db_session.add(models.Subscription(user_id=user.id, plan_id=paid_plan.id, status="active"))
+    db_session.flush()
+
+    assert client.post(f"/payments/checkout/{paid_plan.key}").status_code == 200
+    assert len(razorpay_calls) == 1
+
+
+def test_checkout_limit_is_five_per_user_per_minute(
+    client, db_session, paid_plan, razorpay_calls, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "rate_limit_backend", "memory")
+    monkeypatch.setattr("core.ratelimit._now", lambda: 120.0)
+    path = f"/payments/checkout/{paid_plan.key}"
+    for _ in range(5):
+        assert client.post(path).status_code == 200
+    limited = client.post(path)
+    assert limited.status_code == 429
+    assert limited.headers["Retry-After"] == "60"
+    assert len(razorpay_calls) == 5
+
+    other = models.User(email=f"checkout-other-{uuid.uuid4()}@example.com")
+    db_session.add(other)
+    db_session.flush()
+    app.dependency_overrides[get_current_user] = lambda: other
+    assert client.post(path).status_code == 200
+
+
+@pytest.mark.parametrize("route", ["upgrade", "switch-to-annual"])
+@pytest.mark.parametrize(
+    "field,maximum",
+    [("razorpay_order_id", 256), ("razorpay_payment_id", 256), ("razorpay_signature", 512)],
+)
+def test_payment_verification_bounds_provider_fields(client, route, field, maximum):
+    body = {
+        "razorpay_order_id": "order",
+        "razorpay_payment_id": "payment",
+        "razorpay_signature": "s",
+    }
+    body[field] = "x" * (maximum + 1)
+    response = client.post(f"/payments/{route}/verify", json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
 def test_checkout_rejects_active_subscription_without_calling_razorpay(
     client: TestClient,
     db_session: Session,

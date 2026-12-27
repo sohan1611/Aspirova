@@ -39,7 +39,7 @@ from core.opportunity_filters import (
 )
 from api.opportunity_loading import load_opportunity_page
 from api.landing import landing_feed_rows
-from api.schemas import FeedResponse, OpportunityListItem
+from api.schemas import FeedResponse, FilterValue, OpportunityListItem
 from core import models
 
 router = APIRouter()
@@ -263,8 +263,8 @@ def get_feed(
     ),
     kind: str | None = Query(None, pattern="^(roles|competitions)$"),
     remote: bool | None = Query(None),
-    company: list[str] | None = Query(None),
-    location: list[str] | None = Query(None),
+    company: list[FilterValue] | None = Query(None, max_length=50),
+    location: list[FilterValue] | None = Query(None, max_length=50),
     scope: str | None = Query(None, pattern="^(abroad|domestic|both)$"),
     country: str | None = Query(None, min_length=2, max_length=2),
     remote_abroad: bool = Query(False),
@@ -272,17 +272,17 @@ def get_feed(
     source: str | None = Query(None, pattern="^(direct|unstop|remoteok|devpost)$"),
     experience: str | None = Query(None, pattern="^(early|new_grad)$"),
     grad_year: int | None = Query(None, ge=2015, le=2035),
-    stage: list[str] | None = Query(None),
+    stage: list[FilterValue] | None = Query(None, max_length=50),
     degree: str | None = Query(None, pattern="^(diploma|bachelor|master|doctorate)$"),
     campus: str | None = Query(None, max_length=120),
-    work_authorization: list[str] | None = Query(None, max_length=12),
+    work_authorization: list[FilterValue] | None = Query(None, max_length=12),
     eligibility_stated: bool = Query(False),
     visa: str | None = Query(None, pattern="^needs$"),
-    comp_type: list[str] | None = Query(None),
-    registration: str | None = Query(None),
+    comp_type: list[FilterValue] | None = Query(None, max_length=50),
+    registration: str | None = Query(None, max_length=64),
     deadline_within: int | None = Query(None),
-    organiser_type: list[str] | None = Query(None),
-    mode: list[str] | None = Query(None),
+    organiser_type: list[FilterValue] | None = Query(None, max_length=50),
+    mode: list[FilterValue] | None = Query(None, max_length=50),
     prize_min: int | None = Query(None, ge=0),
     status: str | None = Query(None, pattern="^(open|closed)$"),
     deadline_confidence: str | None = Query(None, pattern="^explicit$"),
@@ -297,7 +297,7 @@ def get_feed(
     sort: str = Query("student", pattern="^(recent|deadline|student|prize|pay)$"),
     students: bool | None = Query(None),
     prefer_logos: bool = Query(False),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=10_000),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
     collection_filter: str | None = Query(None, pattern=COLLECTION_FILTER_PATTERN),

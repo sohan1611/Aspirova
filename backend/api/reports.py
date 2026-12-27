@@ -15,6 +15,7 @@ from api.schemas import BugReportRequest, BugReportResponse, ReportStatusRespons
 from core import models
 from core.config import get_settings
 from core.email_client import send_email
+from core.founder_mail import can_queue_founder_mail
 from core.ratelimit import check_rate_limit
 from core.redis_client import get_redis
 from core.report_receipts import REFERENCE_PATTERN, store_report
@@ -100,6 +101,7 @@ def _validated_fields(
 
 
 def _notify_founder(
+    db: Session,
     report: models.BugReport,
     *,
     opportunity: models.Opportunity | None,
@@ -135,7 +137,11 @@ def _notify_founder(
         f"<p><strong>Page URL:</strong> {escape(page_url)}</p>"
         f"<p><strong>Contact email:</strong> {escape(contact_email)}</p>"
     )
+    report_id = report.id
     try:
+        if not can_queue_founder_mail(db, "report_intake"):
+            logger.warning("Bug report %s saved at the daily founder mail limit", report_id)
+            return
         sent = send_email(
             to=settings.waitlist_notify_email,
             subject=(
@@ -148,16 +154,17 @@ def _notify_founder(
             kind="report_intake",
             identity=report.reference,
             user_id=report.user_id,
+            session=db,
         )
         if not sent:
             logger.warning(
                 "Bug report %s was saved but founder notification was not sent",
-                report.id,
+                report_id,
             )
     except Exception:
         logger.warning(
             "Bug report %s was saved but founder notification raised an error",
-            report.id,
+            report_id,
             exc_info=True,
         )
 
@@ -199,8 +206,9 @@ def create_bug_report(
         if opportunity
         else 0
     )
-    _notify_founder(report, opportunity=opportunity, open_reports=open_reports or 0)
-    return BugReportResponse(reference=report.reference)
+    reference = report.reference
+    _notify_founder(db, report, opportunity=opportunity, open_reports=open_reports or 0)
+    return BugReportResponse(reference=reference)
 
 
 @router.get(
