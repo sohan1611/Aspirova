@@ -384,12 +384,44 @@ export interface ResumeMeta {
   ats: AtsResult;
 }
 
+export type EligibilityMode = "show" | "hide_conflicts" | "stated_only";
+export type DegreeLevel = "diploma" | "bachelor" | "master" | "doctorate";
+export interface EligibilityDetails {
+  stage?: Stage | null;
+  degree?: DegreeLevel | null;
+  work_authorization?: string[] | null;
+  preferred_locations?: string[] | null;
+  eligibility_mode?: EligibilityMode | null;
+}
+
+export interface TrustSource {
+  name: string;
+  type: string;
+  covers: string;
+  open_listings: number | null;
+  last_completed_at: string | null;
+  boards_checked: number | null;
+  boards_total: number | null;
+  state: "working" | "partial" | "disrupted" | "unknown";
+  limitation: string;
+}
+
+export interface TrustSummary {
+  open_listings: number | null;
+  freshness_population: number | null;
+  within_target: number | null;
+  unconfirmed: number | null;
+  target_population: number | null;
+  target_within: number | null;
+  sources: TrustSource[];
+}
+
 export interface AccountMe {
   email: string | null;
   display_name: string | null;
   college: string | null;
   graduation_year: number | null;
-  field_profile: FieldProfile | null;
+  field_profile: (FieldProfile & EligibilityDetails) | null;
   skills: { name: string; source: "resume" | "manual" }[] | null;
   exposure: { experience: string | null; notes: string | null } | null;
   resume?: ResumeMeta | null;
@@ -431,7 +463,7 @@ export interface AccountUpdate {
   college?: string | null;
   graduation_year?: number | null;
   notification_prefs?: Record<string, boolean> | null;
-  field_profile?: FieldProfile | null;
+  field_profile?: (Partial<FieldProfile> & EligibilityDetails) | null;
   skills?: AccountMe["skills"];
   exposure?: AccountMe["exposure"];
   resume?: ResumeMeta | null;

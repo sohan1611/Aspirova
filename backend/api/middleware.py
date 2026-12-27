@@ -67,6 +67,7 @@ _IP_RATE_LIMITED_ROUTES: tuple[tuple[str, str, str], ...] = (
         "opportunity",
         "rate_limit_ip_opportunity_per_minute",
     ),
+    ("/trust", "opportunity", "rate_limit_ip_opportunity_per_minute"),
     ("/stats", "opportunity", "rate_limit_ip_opportunity_per_minute"),
 )
 
@@ -87,6 +88,7 @@ _CACHEABLE_PREFIXES = (
     "/sitemap-opportunities",
     "/sitemap-companies",
     "/stats",
+    "/trust",
 )
 
 _LONG_CACHE_PREFIXES = (
@@ -217,6 +219,8 @@ def _cache_ttl_seconds(path: str) -> int:
     settings = get_settings()
     if _is_long_cache_path(path):
         return settings.long_cache_ttl_seconds
+    if path == "/trust":
+        return 3600
     if path == "/stats":
         return settings.stats_cache_ttl_seconds
     return settings.read_cache_ttl_seconds
@@ -225,6 +229,8 @@ def _cache_ttl_seconds(path: str) -> int:
 def _cache_control_header(path: str) -> str:
     if _is_long_cache_path(path):
         return _LONG_CACHE_CONTROL
+    if path == "/trust":
+        return "public, max-age=3600, s-maxage=3600"
     if path == "/stats":
         return _STATS_CACHE_CONTROL
     return _READ_CACHE_CONTROL
@@ -286,7 +292,7 @@ class ReadCacheMiddleware(BaseHTTPMiddleware):
         # Next caches its own public snapshots. On regeneration it must read
         # the origin, since our L1/L2 entries may predate the write that caused
         # the invalidation. This is a public read with the same rate limits.
-        if request.headers.get("X-Aspirova-Snapshot") == "1":
+        if request.headers.get("X-Aspirova-Snapshot") == "1" and request.url.path != "/trust":
             response = await call_next(request)
             response.headers["Cache-Control"] = "no-store"
             return response

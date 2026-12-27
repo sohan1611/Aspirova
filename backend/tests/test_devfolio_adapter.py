@@ -55,6 +55,15 @@ def test_adapter_identity_and_default_health(adapter: DevfolioAdapter) -> None:
     assert adapter.health() == "ok"
 
 
+def test_collection_evidence_comes_from_open_application_filter(adapter, fixture_payload):
+    record = fixture_payload["result"][0]
+    upcoming = adapter._build_raw_listing(record, set(), "upcoming")
+    open_listing = adapter._build_raw_listing(record, set(), "application_open")
+    assert upcoming.content_hash != open_listing.content_hash
+    assert adapter.parse(upcoming).meta["registration_open_observed_epoch"] is None
+    assert isinstance(adapter.parse(open_listing).meta["registration_open_observed_epoch"], int)
+
+
 def test_parse_maps_real_shaped_record_to_hackathon_with_subdomain_apply_url(
     adapter: DevfolioAdapter,
     fixture_payload: dict,

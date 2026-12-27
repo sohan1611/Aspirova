@@ -6,6 +6,10 @@ import { ListingFailure, ListingEmpty } from "@/components/ListingFeedback";
 import HoverPrefetchLink from "@/components/HoverPrefetchLink";
 import SaveButton from "@/components/SaveButton";
 import { Button } from "@/components/ui/button";
+import { EligibilityMatchChip } from "@/components/EligibilityComparison";
+import MatchesMode from "@/components/MatchesMode";
+import { useEligibilityAccount } from "@/lib/useEligibilityAccount";
+import { hasComparisonDetails, type ReaderDetails } from "@/lib/eligibilityComparison";
 import { getForYou } from "@/lib/api";
 import { formatCompensation } from "@/lib/compensation";
 import { formatDate } from "@/lib/date";
@@ -26,7 +30,9 @@ export default function ProfileOpportunities({
   accountLoading: boolean;
 }) {
   const terms = buildFeedTerms(profile, skillNames);
-  const hasSignals = terms.length > 0 || skillNames.length > 0;
+  const { account, accessToken, session } = useEligibilityAccount();
+  const details = account?.details;
+  const hasSignals = terms.length > 0 || skillNames.length > 0 || Boolean(details);
   const request: ProfileFeedRequest = { terms, skills: skillNames, limit: 6 };
   const requestKey = JSON.stringify(request);
   const params = new URLSearchParams();
@@ -47,6 +53,7 @@ export default function ProfileOpportunities({
         Ranked by your chosen fields and saved skills.
       </p>
       <div className="mt-6">
+        {details && hasComparisonDetails(details) && accessToken && <MatchesMode mode={details.eligibility_mode ?? "show"} accessToken={accessToken} />}
         {accountLoading ? (
           <ProfileFeedSkeleton />
         ) : !hasSignals ? (
@@ -61,6 +68,9 @@ export default function ProfileOpportunities({
         ) : (
           <ProfileFeedResults
             requestKey={requestKey}
+            scope={session ? "/profile-opportunities/" + session.user.id + "/" + (account?.revision ?? 0) : "/profile-opportunities"}
+            accessToken={accessToken}
+            details={details}
           />
         )}
       </div>
@@ -77,8 +87,14 @@ export default function ProfileOpportunities({
   );
 }
 
-function ProfileFeedResults({ requestKey }: { requestKey: string }) {
-  const { settled, retry } = useListingResults("/profile-opportunities", requestKey, true, () => getForYou(JSON.parse(requestKey) as ProfileFeedRequest), null);
+function ProfileFeedResults({ requestKey, scope, accessToken, details }: {
+  requestKey: string;
+  scope: string;
+  accessToken?: string;
+  details?: ReaderDetails | null;
+}) {
+  const { settled, retry } = useListingResults(scope, requestKey, true, () =>
+    getForYou(JSON.parse(requestKey) as ProfileFeedRequest, undefined, accessToken), null);
   if (!settled || (settled.status === "loading" && !settled.data)) return <ProfileFeedSkeleton />;
   const items = settled.data?.items ?? [];
   if (settled.status === "empty") return <ListingEmpty description="Add skills or pick more fields to broaden your matches." />;
@@ -104,6 +120,7 @@ function ProfileFeedResults({ requestKey }: { requestKey: string }) {
                 <p className="mt-1 text-sm text-muted-foreground">
                   {[item.company?.name, summarizeLocation(item.location).short].filter(Boolean).join(" · ")}
                 </p>
+                {details && <EligibilityMatchChip facts={item.eligibility} location={item.location} details={details} />}
                 {detail && <p className="mt-3 text-sm text-muted-foreground">{detail}</p>}
               </div>
               <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-stretch">

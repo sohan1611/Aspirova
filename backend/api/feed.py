@@ -12,7 +12,9 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from api.deps import get_db
 from core.opportunity_filters import (
+    COLLECTION_FILTER_PATTERN,
     ROLE_QUERY_PATTERN,
+    collection_filters,
     SOURCE_GROUPS,
     competition_filters,
     competition_prize_expression,
@@ -78,6 +80,7 @@ def _feed_filters(
     posted_within: int | None,
     role: str | None,
     top: int | None,
+    collection_filter: str | None = None,
 ) -> list[ColumnElement[bool]]:
     """Visibility rules every listing must pass, then each filter the reader asked for."""
     base_filters = [
@@ -113,6 +116,7 @@ def _feed_filters(
         ),
     ]
     base_filters.extend(kind_filters(kind))
+    base_filters.extend(collection_filters(collection_filter))
     if deadline_confidence is not None:
         base_filters.extend(
             [
@@ -296,6 +300,7 @@ def get_feed(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    collection_filter: str | None = Query(None, pattern=COLLECTION_FILTER_PATTERN),
 ) -> FeedResponse:
     student_first = students if students is not None else sort == "student"
     # Listed once, so a filter cannot be applied yet missed by the landing check.
@@ -333,6 +338,7 @@ def get_feed(
         posted_within=posted_within,
         role=role,
         top=top,
+        collection_filter=collection_filter if isinstance(collection_filter, str) else None,
     )
     base_filters = _feed_filters(**filters)
 

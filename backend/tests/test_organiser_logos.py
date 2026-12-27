@@ -60,9 +60,9 @@ def sql(query):
 def test_programme_list_and_detail_expose_stored_company(linked):
     company = company_row(domain="acme.example", logo_url="https://logos.example/acme.png")
     programme = programme_row(company if linked else None)
-    Row = namedtuple("Row", "programme edition total_count match_count")
+    Row = namedtuple("Row", "programme edition total_count match_count effective_status")
     db = Mock()
-    db.execute.return_value.all.return_value = [Row(programme, None, 1, 0)]
+    db.execute.return_value.all.return_value = [Row(programme, None, 1, 0, None)]
     db.scalar.return_value = programme
     app = FastAPI()
     app.include_router(programmes_api.router)

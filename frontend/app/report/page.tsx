@@ -24,6 +24,7 @@ export default function ReportPage() {
           {" "}We review reports within 2 days. You can check progress with your report receipt.
         </p>
         <a href="/report/status" className="mt-3 inline-flex min-h-11 items-center text-sm text-primary underline underline-offset-4">Check report status</a>
+        <a href="/trust" className="ml-4 inline-flex min-h-11 items-center text-sm text-primary underline underline-offset-4">Trust Center</a>
       </header>
 
       <section

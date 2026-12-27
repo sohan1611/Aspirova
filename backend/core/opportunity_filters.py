@@ -592,6 +592,85 @@ def competition_filters(
 ROLE_QUERY_PATTERN = "^(" + "|".join(ROLE_TERMS) + ")$"
 
 
+COLLECTION_FILTER_PATTERN = "^(summer_2027|paid_remote|machine_learning|open_hackathon)$"
+
+
+def collection_filters(selection: str | None) -> list:
+    """Use indexed terms before checking titles, or use stored source evidence."""
+    opportunity = models.Opportunity
+    if selection == "summer_2027":
+        return [
+            opportunity.category == "internship",
+            opportunity.search_tsv.op("@@")(func.to_tsquery("english", "summer & 2027")),
+            func.left(opportunity.title, 300).op("~*")(
+                r"\m(summer[ -]+(of[ -]+|intern(ship)?([ -]+program(me)?)?[ -]+)?2027|2027[ -]+summer)\M"
+            ),
+        ]
+    if selection == "paid_remote":
+        compensation = opportunity.meta["compensation"]
+        return [
+            opportunity.is_remote.is_(True),
+            or_(
+                opportunity.category == "internship",
+                and_(
+                    opportunity.category == "job",
+                    or_(
+                        opportunity.eligibility_facts["stages"]["value"].contains(
+                            ["undergraduate"]
+                        ),
+                        opportunity.eligibility_facts["stages"]["value"].contains(
+                            ["recent_graduate"]
+                        ),
+                        func.left(opportunity.title_normalized, 300).op("~*")(
+                            NEW_GRAD_TITLE_PATTERN
+                        ),
+                    ),
+                ),
+            ),
+            or_(
+                compensation.contains({"paid": True}),
+                pay_rank_expression().is_not(None),
+            ),
+        ]
+    if selection == "machine_learning":
+        return [
+            opportunity.category.in_(("internship", "job")),
+            opportunity.search_tsv.op("@@")(
+                func.to_tsquery("english", "machine <-> learning | ml")
+            ),
+            func.to_tsvector("simple", func.left(opportunity.title, 300)).op("@@")(
+                func.to_tsquery("simple", "machine <-> learning | ml")
+            ),
+        ]
+    if selection == "open_hackathon":
+        meta = opportunity.meta
+        now_epoch = func.extract("epoch", func.now())
+
+        # The daily crawl can start hours late, so allow 36 hours between sightings.
+        sighting_window = 129_600
+
+        def registration_epoch(key):
+            return case((func.jsonb_typeof(meta[key]) == "number", meta[key].as_float()))
+
+        return [
+            opportunity.category == "hackathon",
+            or_(
+                and_(
+                    opportunity.primary_source == "unstop",
+                    registration_epoch("registration_start_epoch") <= now_epoch,
+                    registration_epoch("registration_end_epoch") > now_epoch,
+                ),
+                and_(
+                    opportunity.primary_source == "devfolio",
+                    registration_epoch("registration_open_observed_epoch")
+                    >= now_epoch - sighting_window,
+                    opportunity.deadline > func.now(),
+                ),
+            ),
+        ]
+    return []
+
+
 def role_match_expression(role: str):
     terms = ROLE_TERMS.get(role)
     if not terms:
@@ -753,6 +832,16 @@ def visa_filters(visa: str | None = None, country: str | None = None) -> list:
     return filters
 
 
+def stated_eligibility_overlap(key: str, requested: list):
+    value = models.Opportunity.eligibility_facts[key]["keys" if key == "campuses" else "value"]
+    stated = case(
+        (func.jsonb_typeof(value) == "array", func.jsonb_array_length(value) > 0),
+        else_=False,
+    )
+    matches = or_(*(value.contains([item]) for item in requested)).is_(True)
+    return stated, matches
+
+
 def eligibility_filters(
     grad_year: int | None = None,
     stage: list[str] | None = None,
@@ -763,7 +852,7 @@ def eligibility_filters(
     work_authorization: list[str] | None = None,
 ) -> list:
     """Missing facts are retained unless the reader explicitly requires evidence."""
-    from core.eligibility_facts import STAGES, campus_key
+    from core.eligibility_facts import DEGREE_LEVELS, STAGES, campus_key
 
     if grad_year is not None and not 2015 <= grad_year <= 2035:
         raise HTTPException(422, "grad_year must be between 2015 and 2035")
@@ -773,9 +862,8 @@ def eligibility_filters(
     )
     if any(value not in STAGES for value in stages):
         raise HTTPException(422, "Invalid stage")
-    facts = models.Opportunity.eligibility_facts
     filters = []
-    if degree and degree not in {"diploma", "bachelor", "master", "doctorate"}:
+    if degree and degree not in DEGREE_LEVELS:
         raise HTTPException(422, "Invalid degree")
     countries = [value.strip().upper() for value in (work_authorization or [])]
     if any(not re.fullmatch(r"[A-Z]{2}", value) for value in countries):
@@ -789,12 +877,7 @@ def eligibility_filters(
     ):
         if not requested:
             continue
-        value = facts[key]["keys" if key == "campuses" else "value"]
-        stated = case(
-            (func.jsonb_typeof(value) == "array", func.jsonb_array_length(value) > 0),
-            else_=False,
-        )
-        matches = or_(*[value.contains([item]) for item in requested]).is_(True)
+        stated, matches = stated_eligibility_overlap(key, requested)
         filters.append(and_(stated, matches) if eligibility_stated else or_(not_(stated), matches))
     return filters
 

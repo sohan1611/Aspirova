@@ -654,7 +654,16 @@ def compose_daily_digest(
     had_legacy_content = bool(opportunities or hackathons or programme_updates)
     has_profile = bool(profile.get("interests") or profile.get("divisions") or reader_skills(user))
     profile_reasons: dict[int, dict] = {}
-    if has_profile or user.college or user.graduation_year is not None or chosen_country(profile):
+    has_eligibility_details = any(
+        profile.get(key) for key in ("stage", "degree", "work_authorization")
+    )
+    if (
+        has_profile
+        or has_eligibility_details
+        or user.college
+        or user.graduation_year is not None
+        or chosen_country(profile)
+    ):
         opportunities = [o for o in opportunities if not eligibility_for(o, user).excluded]
         hackathons = [o for o in hackathons if not eligibility_for(o, user).excluded]
     if include_recommendations and has_profile and had_legacy_content:

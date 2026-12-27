@@ -244,6 +244,8 @@ class UnstopAdapter:
             # "type" is unreliable (internships come back with type="jobs"),
             # so category must be derived from the search opportunity type.
             item["_aspirova_opportunity"] = opportunity_type
+            if opportunity_type == "hackathons" or item.get("type") == "hackathons":
+                item["_aspirova_registration_v"] = 1
             item_listings = build_listings(
                 [item],
                 lambda item: RawListing(
@@ -365,6 +367,20 @@ class UnstopAdapter:
             meta.update(role_fields["meta"])
         elif category in {"competition", "hackathon", "scholarship"}:
             meta.update(unstop_team_fields(opportunity))
+            requirements = opportunity.get("regnRequirements")
+            if category == "hackathon" and isinstance(requirements, dict):
+                start = _parse_iso_datetime(
+                    requirements.get("start_regn_dt"), require_timezone=True
+                )
+                end = _parse_iso_datetime(requirements.get("end_regn_dt"), require_timezone=True)
+                if (
+                    start is not None
+                    and end is not None
+                    and start < end
+                    and is_plausible_deadline(end)
+                ):
+                    meta["registration_start_epoch"] = int(start.timestamp())
+                    meta["registration_end_epoch"] = int(end.timestamp())
 
         return NormalizedListing(
             source_slug=self.source_slug,
@@ -722,7 +738,7 @@ def _country_name(country: Any) -> str:
     return text
 
 
-def _parse_iso_datetime(value: Any) -> datetime | None:
+def _parse_iso_datetime(value: Any, *, require_timezone: bool = False) -> datetime | None:
     text = as_text(value)
     if not text:
         return None
@@ -731,7 +747,7 @@ def _parse_iso_datetime(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
+        return None if require_timezone else parsed.replace(tzinfo=UTC)
     return parsed
 
 

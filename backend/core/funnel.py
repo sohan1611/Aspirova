@@ -9,7 +9,23 @@ from sqlalchemy.orm import Session
 from core.models import FunnelDaily
 
 Event = Literal[
-    "landing", "gate", "signup", "source_click", "save", "watch", "waitlist", "return_visit"
+    "landing",
+    "gate",
+    "signup",
+    "source_click",
+    "save",
+    "watch",
+    "waitlist",
+    "return_visit",
+    "collection_visit",
+    "collection_source_click",
+]
+CollectionSlug = Literal[
+    "summer-2027-internships",
+    "paid-remote-student-roles",
+    "iit-research-internships",
+    "machine-learning-roles",
+    "upcoming-hackathons",
 ]
 Source = Literal[
     "direct",
@@ -27,7 +43,7 @@ Source = Literal[
 RETENTION_DAYS = 400
 
 
-def increment(db: Session, event: Event, source: Source) -> None:
+def increment(db: Session, event: Event, source: Source | CollectionSlug) -> None:
     statement = insert(FunnelDaily).values(
         day=datetime.now(UTC).date(), event=event, source=source, count=1
     )

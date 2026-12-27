@@ -24,6 +24,7 @@ from api.programmes import (
     PROGRAMME_CATEGORY_LABELS,
     PROGRAMME_STATUS_LABELS,
     VALID_PROGRAMME_CATEGORIES,
+    effective_programme_status,
 )
 from api.schemas import FacetOption, FacetsResponse
 from core import models
@@ -265,6 +266,7 @@ def _programme_institution_type_facets(
 
 def _programme_status_facets(db: Session, base_filters: list) -> list[FacetOption]:
     current_edition = aliased(models.ProgrammeEdition)
+    status = effective_programme_status(current_edition).label("effective_status")
     edition_for_max_year = aliased(models.ProgrammeEdition)
     current_edition_year = (
         select(func.max(edition_for_max_year.year))
@@ -278,7 +280,7 @@ def _programme_status_facets(db: Session, base_filters: list) -> list[FacetOptio
         .scalar_subquery()
     )
     rows = db.execute(
-        select(current_edition.status, func.count(models.Programme.id).label("count"))
+        select(status, func.count(models.Programme.id).label("count"))
         .select_from(models.Programme)
         .outerjoin(
             current_edition,
@@ -287,8 +289,8 @@ def _programme_status_facets(db: Session, base_filters: list) -> list[FacetOptio
                 current_edition.year == current_edition_year,
             ),
         )
-        .where(*base_filters, current_edition.status.in_(tuple(PROGRAMME_STATUS_LABELS)))
-        .group_by(current_edition.status)
+        .where(*base_filters, status.in_(tuple(PROGRAMME_STATUS_LABELS)))
+        .group_by("effective_status")
     ).all()
     counts = {value: count for value, count in rows if value in PROGRAMME_STATUS_LABELS}
     return [

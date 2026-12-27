@@ -1,5 +1,6 @@
 """Devfolio aggregator adapter using its public hackathon API."""
 
+from datetime import UTC, datetime
 from time import sleep
 from typing import Any, Literal
 
@@ -129,7 +130,7 @@ class DevfolioAdapter:
 
                 for record in records:
                     try:
-                        listing = self._build_raw_listing(record, seen_uuids)
+                        listing = self._build_raw_listing(record, seen_uuids, filter_name)
                     except (KeyError, TypeError, ValueError, AttributeError):
                         degraded = True
                         continue
@@ -192,6 +193,9 @@ class DevfolioAdapter:
             deadline=deadline,
             meta={
                 "platform": "devfolio",
+                "registration_open_observed_epoch": hackathon.get(
+                    "_aspirova_registration_open_observed_epoch"
+                ),
                 "attribution": "via Devfolio",
                 "tagline": tagline or None,
                 "status": hackathon.get("status"),
@@ -262,6 +266,7 @@ class DevfolioAdapter:
         self,
         record: Any,
         seen_uuids: set[str],
+        filter_name: str = "",
     ) -> RawListing | None:
         if not isinstance(record, dict):
             raise TypeError("hackathon is not an object")
@@ -274,12 +279,24 @@ class DevfolioAdapter:
             return None
 
         seen_uuids.add(external_id)
+        payload = dict(record)
+        fingerprint_evidence = None
+        if filter_name == "application_open":
+            observed = datetime.now(UTC)
+            payload["_aspirova_registration_open_observed_epoch"] = int(observed.timestamp())
+            # Refresh this source-specific result with the daily crawl. The
+            # exact observation time does not force repeated same-day writes.
+            fingerprint_evidence = observed.date().isoformat()
         return RawListing(
             source_slug=self.source_slug,
             external_id=external_id,
             source_url=source_url,
-            content_hash=content_hash(record),
-            raw_payload=record,
+            content_hash=content_hash(
+                {"record": record, "application_open_day": fingerprint_evidence}
+                if fingerprint_evidence
+                else record
+            ),
+            raw_payload=payload,
         )
 
     def _get_page(self, filter_name: str, page: int):

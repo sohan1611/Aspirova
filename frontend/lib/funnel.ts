@@ -1,4 +1,6 @@
-type FunnelEvent = "landing" | "gate" | "signup" | "source_click" | "save" | "watch" | "waitlist" | "return_visit";
+import type { CollectionSlug } from "./collectionSlugs";
+
+type FunnelEvent = "landing" | "gate" | "signup" | "source_click" | "save" | "watch" | "waitlist" | "return_visit" | "collection_visit";
 
 const CAMPAIGN_SOURCES = ["linkedin", "instagram", "whatsapp", "telegram", "reddit", "email", "github"] as const;
 type FunnelSource = (typeof CAMPAIGN_SOURCES)[number] | "direct" | "search" | "other" | "referral";
@@ -10,7 +12,7 @@ function isCampaignSource(source: string): source is (typeof CAMPAIGN_SOURCES)[n
   return CAMPAIGN_SOURCES.some(label => label === source);
 }
 
-function trackingAllowed(): boolean {
+export function trackingAllowed(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
   const browser = navigator as Navigator & { globalPrivacyControl?: boolean };
   return browser.doNotTrack !== "1" && browser.doNotTrack !== "yes" &&
@@ -53,7 +55,7 @@ export function funnelSource(): FunnelSource | undefined {
   return referrerSource();
 }
 
-export function countFunnel(event: FunnelEvent, source = funnelSource()) {
+export function countFunnel(event: FunnelEvent, source: FunnelSource | CollectionSlug | undefined = funnelSource()) {
   if (!source || !trackingAllowed()) return;
   // A string uses the CORS-safelisted text/plain type and avoids preflights.
   void fetch(`${API_URL}/funnel`, {

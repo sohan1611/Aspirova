@@ -72,6 +72,27 @@ def _raw_listing_for(opportunity: dict) -> RawListing:
     )
 
 
+def test_collection_evidence_requires_a_zoned_registration_window(adapter, fixture_payload):
+    start = datetime.now(UTC)
+    end = start + timedelta(days=1)
+    raw = {
+        **_fixture_items(fixture_payload)[0],
+        "_aspirova_opportunity": "hackathons",
+        "end_date": end.isoformat(),
+    }
+    assert "registration_end_epoch" not in adapter.parse(_raw_listing_for(raw)).meta
+
+    raw["regnRequirements"] = {
+        "start_regn_dt": start.replace(tzinfo=None).isoformat(),
+        "end_regn_dt": end.isoformat(),
+    }
+    assert "registration_start_epoch" not in adapter.parse(_raw_listing_for(raw)).meta
+    raw["regnRequirements"]["start_regn_dt"] = start.isoformat()
+    parsed = adapter.parse(_raw_listing_for(raw))
+    assert parsed.meta["registration_start_epoch"] == int(start.timestamp())
+    assert parsed.meta["registration_end_epoch"] == int(end.timestamp())
+
+
 def _payload_for(items: list[dict], *, total: int | None = None) -> dict:
     data: dict[str, object] = {"data": items}
     if total is not None:

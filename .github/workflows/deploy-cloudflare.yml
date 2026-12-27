@@ -28,6 +28,17 @@ jobs:
           fi
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The build reads the live API and caches what it gets. An API that is one
+      # release behind ignores new filters, so wait until it includes the last
+      # backend change. On a timeout this fails and the current site stays up.
+      - name: Wait for the matching API release
+        working-directory: .
+        env:
+          API_URL: ${{ vars.NEXT_PUBLIC_API_URL || secrets.NEXT_PUBLIC_API_URL }}
+        run: bash .github/scripts/wait-for-api-release.sh
 
       - uses: pnpm/action-setup@v4
         with:
