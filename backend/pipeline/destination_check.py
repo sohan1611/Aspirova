@@ -5,7 +5,6 @@ import socket
 from contextlib import AbstractContextManager
 from html import unescape
 from datetime import datetime, timezone
-from ipaddress import ip_address
 from time import monotonic
 from typing import Callable
 from urllib.parse import SplitResult, parse_qs, urljoin, urlsplit
@@ -21,6 +20,7 @@ from core.destination_facts import (
     registrable_domain,
     url_key,
 )
+from core.public_http import is_public_address
 
 MAX_REDIRECT_HOPS = 5
 MAX_BODY_BYTES = 65536
@@ -76,10 +76,7 @@ def public_dns(host: str, port: int) -> bool:
     """Reject private DNS answers too; never send a request to a known internal host."""
     try:
         answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        return bool(answers) and all(
-            ip_address(answer[4][0]).is_global and not ip_address(answer[4][0]).is_multicast
-            for answer in answers
-        )
+        return bool(answers) and all(is_public_address(answer[4][0]) for answer in answers)
     except (OSError, ValueError):
         return False
 

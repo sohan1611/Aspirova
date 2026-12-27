@@ -19,6 +19,7 @@ from crawlers.common import (
     extract_text,
 )
 from core.normalize import classify_category
+from core.public_http import public_client
 
 
 class WorkableAdapter(SourceAdapter):
@@ -33,7 +34,7 @@ class WorkableAdapter(SourceAdapter):
     ) -> None:
         self.board_token = board_token
         self.company_name = company_name
-        self.client = httpx.Client(
+        self.client = public_client(
             headers={"User-Agent": USER_AGENT},
             timeout=build_http_timeout(timeout),
         )

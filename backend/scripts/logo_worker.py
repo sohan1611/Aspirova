@@ -24,10 +24,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.robotparser import RobotFileParser
 
-import httpx
-
 from core.config import Settings, get_settings
 from core.domains import brand_label, clean_domain, http_url
+from core.public_http import public_client
 from pipeline.logo_store import (
     NormalizedLogo,
     best_logo,
@@ -1039,7 +1038,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.from_api_json:
-        with httpx.Client() as client:
+        with public_client() as client:
             run_offline(args, HttpFetcher(client))
         return 0
     settings: Settings = get_settings()
@@ -1056,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = make_engine()
     try:
         storage = None if args.dry_run else s3_client(settings)
-        with Session(engine) as session, httpx.Client() as client:
+        with Session(engine) as session, public_client() as client:
             run_db(
                 session,
                 args,

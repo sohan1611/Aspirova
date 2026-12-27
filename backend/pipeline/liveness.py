@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from core import models
 from core.freshness import RESCUE_DELAY_SECONDS, SOURCE_CADENCE
+from core.public_http import public_client
 from crawlers.common import USER_AGENT, retry_after_seconds
 from crawlers.workday import (
     PAGE_SIZE,
@@ -931,7 +932,7 @@ def check_listing_liveness(
         session.commit()
 
     client_context = (
-        httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_SECONDS)
+        public_client(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_SECONDS)
         if checker is None
         else nullcontext()
     )

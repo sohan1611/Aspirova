@@ -29,6 +29,7 @@ from core.hiring_calendar import (
     calendar_zone,
     parse_calendar_date,
 )
+from core.public_http import public_client
 from core.timeutil import as_utc
 from crawlers.common import USER_AGENT
 from crawlers.robots import RobotsCache
@@ -42,6 +43,7 @@ from pipeline.liveness import (
 DEFAULT_PROGRAMME_LIMIT = 200
 DEFAULT_PROGRAMME_MAX_SECONDS = 60
 DEFAULT_PROGRAMME_BATCH_SIZE = 20
+MAX_PAGE_BYTES = 5 * 1024 * 1024
 STALE_VERIFICATION_DAYS = 90
 PROGRAMMES_PATH = Path(__file__).resolve().parents[1] / "data" / "programmes.json"
 PROGRAMME_REVIEW_MONTHS_BY_SLUG: dict[str, tuple[int, ...]] = {
@@ -96,6 +98,10 @@ def _connect_error_class(exc: httpx.ConnectError) -> str:
     return "connect_error"
 
 
+class _PageTooLarge(httpx.HTTPError):
+    """RobotsCache treats an unreadable policy as unreachable."""
+
+
 class CalendarPageFetcher:
     """Serial, robots-aware fetcher, including policy checks after redirects."""
 
@@ -112,12 +118,25 @@ class CalendarPageFetcher:
         if elapsed < delay:
             self.sleeper(delay - elapsed)
         self.last_request[host] = self.clock()
-        return self.client.get(
+        with self.client.stream(
+            "GET",
             url,
             headers={"User-Agent": USER_AGENT},
             timeout=HTTP_TIMEOUT_SECONDS,
             follow_redirects=False,
-        )
+        ) as response:
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                if len(body) + len(chunk) > MAX_PAGE_BYTES:
+                    raise _PageTooLarge("Calendar response exceeds 5 MB")
+                body.extend(chunk)
+            # Both consumers need .text after the stream closes. iter_bytes
+            # has already decoded any compression, so don't decode it again.
+            headers = response.headers.copy()
+            headers.pop("content-encoding", None)
+            headers.pop("content-length", None)
+            headers.pop("transfer-encoding", None)
+            return httpx.Response(response.status_code, headers=headers, content=bytes(body))
 
     def fetch(self, url: str) -> CalendarPageResult:
         try:
@@ -152,6 +171,8 @@ class CalendarPageFetcher:
                     else None
                 )
                 return CalendarPageResult("alive", html)
+        except _PageTooLarge:
+            return CalendarPageResult("inconclusive", error_class="too_large")
         except httpx.TimeoutException:
             return CalendarPageResult("inconclusive", error_class="timeout")
         except httpx.ConnectError as exc:
@@ -423,7 +444,7 @@ def _find_dead_urls(
             break
 
         if checker is None:
-            with httpx.Client(
+            with public_client(
                 headers={"User-Agent": USER_AGENT},
                 timeout=HTTP_TIMEOUT_SECONDS,
                 follow_redirects=True,

@@ -729,8 +729,8 @@ def test_destination_worker_refreshes_only_positive_posting_evidence(
 
     client = httpx.Client
     monkeypatch.setattr(
-        liveness.httpx,
-        "Client",
+        liveness,
+        "public_client",
         lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
     )
     monkeypatch.setattr(liveness, "sleep", lambda _: None)
