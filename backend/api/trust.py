@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from core.freshness import (
     verification_age_hours,
     within_verification_target,
 )
-from core.opportunity_filters import open_opportunity_filters
+from core.opportunity_filters import exclude_stale_opportunities, open_opportunity_filters
 from core.timeutil import as_utc
 from core.trust import EMPLOYER, SOURCES
 from pipeline.crawl_safety import MIN_COMPLETE_BOARDS
@@ -61,7 +61,9 @@ def _listing_counts(db: Session) -> dict:
             func.count()
             .filter(within_verification_target(verification_age_hours()))
             .label("within"),
-            func.count().filter(and_(*open_opportunity_filters())).label("open_listings"),
+            # The WHERE clause already applies the other open-listing rules. Repeating
+            # them here unpacked every row's metadata and took 8 s on one CPU.
+            func.count().filter(exclude_stale_opportunities()).label("open_listings"),
         )
         .where(*open_opportunity_filters(require_recent_verification=False))
         .group_by(opportunity.primary_source)
