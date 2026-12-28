@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from core.db import make_engine
+from core.db import make_engine, require_local_database
 from core.models import Company, Opportunity
 
 # (slug, name, domain, global_rank, prestige_rank)
@@ -176,6 +176,7 @@ OPPORTUNITIES = [
 
 
 def main() -> None:
+    require_local_database("The CI seed")
     engine = make_engine()
     with Session(engine) as session:
         companies: dict[str, Company] = {}

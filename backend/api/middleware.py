@@ -345,7 +345,8 @@ class BodyLimitMiddleware:
         declared = headers.get("content-length", "")
         body = bytearray()
         more = True
-        too_large = declared.isdecimal() and int(declared) > limit
+        # Python refuses to read a number of thousands of digits.
+        too_large = declared.isdecimal() and (len(declared) > 18 or int(declared) > limit)
         while more and not too_large:
             message = await receive()
             if message["type"] == "http.disconnect":

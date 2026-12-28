@@ -20,8 +20,18 @@ from sqlalchemy import text
 
 from core import digest_consent
 from core.cache import reset_l1_cache, reset_l2_circuit
-from core.db import make_engine
+from core.config import get_settings
+from core.db import make_engine, require_local_database
 from core.ratelimit import _reset_memory_rate_limit_state
+
+
+def pytest_configure():
+    """Never run against production: tests write rows and delete leftovers."""
+    if get_settings().database_url:
+        try:
+            require_local_database("The test suite")
+        except RuntimeError as error:
+            pytest.exit(str(error), returncode=4)
 
 
 @pytest.fixture(autouse=True)
