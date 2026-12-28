@@ -381,6 +381,12 @@ _AGGREGATOR_SOURCES: dict[str, tuple[str, str, str]] = {
         "GitHub internship lists (SimplifyJobs)",
         "https://github.com/SimplifyJobs",
     ),
+    # Not one site: each event's own page is in data/curated_events.json.
+    "curated_events": (
+        "curated_events",
+        "Reviewed organiser events",
+        "https://www.aspirova.org/competitions",
+    ),
 }
 
 

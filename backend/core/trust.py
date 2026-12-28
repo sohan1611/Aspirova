@@ -3,6 +3,7 @@
 EMPLOYER = "Employer career pages through a hiring system"
 PUBLIC = "Public institution"
 COMPETITION = "Competition platform"
+ORGANISER = "Event organiser"
 AGGREGATOR = "Job board or aggregator"
 COMMUNITY = "Community list"
 
@@ -115,6 +116,12 @@ SOURCES = {
         COMPETITION,
         "Public competitions, hackathons and roles",
         "Coverage is limited to the listings the platform returns.",
+    ),
+    "curated_events": (
+        "Organisers' own event pages",
+        ORGANISER,
+        "Events we add after a person has checked the official page",
+        "Only a few events are covered.",
     ),
     "arbeitnow": (
         "Arbeitnow",

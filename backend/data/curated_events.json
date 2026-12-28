@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "how_to_add": "Organisers cannot post here. A person on our side opens the organiser's own page first and copies in only what it states. Every date must be stated on that site, with its time zone. registration_closes_at is the last moment someone can register, not the end of the event. confirm_text is wording that is in the page's HTML and would be gone if the event were cancelled or replaced: each crawl lists the event only while page_url answers 200 and still contains it. prizes holds cash only, one entry per prize; never partner credits or a headline value. Set checked_at to the day the page was read.",
+  "events": [
+    {
+      "external_id": "speed-demon-ii-2027",
+      "title": "Speed Demon II: Golden Gate Grand Prix",
+      "organiser": "Hackathon Raptors",
+      "organiser_domain": "raptors.dev",
+      "page_url": "https://speeddemon.dev/2027/",
+      "apply_url": "https://speeddemon.dev/2027/?utm_source=aspirova&utm_medium=listing",
+      "confirm_text": "Golden Gate Grand Prix",
+      "category": "hackathon",
+      "description": "Speed Demon II is a free online code optimisation race. Teams make programs on four tracks (reading a log file, searching an index, joining CSV files and walking a graph) run as fast as possible in slow languages such as Lua, Perl and Tcl, with just-in-time compilation off. Each push to your team's repository is timed, and the result sets the speed of your car in a 48-hour race. AI coding agents are allowed. Enter alone or in a team of up to four. Everyone must be aged 18 or over, and no experience is needed. Registration closes on 30 January 2027 at 15:00 UTC, but registering before kickoff on 29 January at 15:00 UTC gives you the full qualifying time. Cash prizes total $2,000, split into 16 prizes.",
+      "starts_at": "2027-01-29T15:00:00Z",
+      "ends_at": "2027-02-01T15:00:00Z",
+      "registration_closes_at": "2027-01-30T15:00:00Z",
+      "team_min": 1,
+      "team_size": 4,
+      "is_online": true,
+      "is_paid": false,
+      "eligibility": [
+        "Anyone aged 18 or over, from any country: students, professionals and company teams"
+      ],
+      "prizes": [
+        { "rank": "1st place", "cash": 700, "currency": "USD" },
+        { "rank": "2nd place", "cash": 300, "currency": "USD" },
+        { "rank": "3rd place", "cash": 150, "currency": "USD" },
+        { "rank": "Fastest lap", "cash": 100, "currency": "USD" },
+        { "rank": "Most hours leading", "cash": 100, "currency": "USD" },
+        { "rank": "Comeback", "cash": 100, "currency": "USD" },
+        { "rank": "Underdog", "cash": 100, "currency": "USD" },
+        { "rank": "Class winner", "cash": 50, "currency": "USD" },
+        { "rank": "Class winner", "cash": 50, "currency": "USD" },
+        { "rank": "Class winner", "cash": 50, "currency": "USD" },
+        { "rank": "Sector best", "cash": 50, "currency": "USD" },
+        { "rank": "Sector best", "cash": 50, "currency": "USD" },
+        { "rank": "Sector best", "cash": 50, "currency": "USD" },
+        { "rank": "Sector best", "cash": 50, "currency": "USD" },
+        { "rank": "Judges' award", "cash": 50, "currency": "USD" },
+        { "rank": "Judges' award", "cash": 50, "currency": "USD" }
+      ],
+      "checked_at": "2026-12-28"
+    }
+  ]
+}
