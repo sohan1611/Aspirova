@@ -23,3 +23,9 @@ test("only bounded same-origin listing paths can be used as Apply return targets
   }
   assert.equal(readAuthCallback("https://example.test/opportunity/a?apply_return=%2Fopportunity%2Fb").target, null);
 });
+
+test("a reset token is read only from the reset page's fragment", () => {
+  assert.equal(readAuthCallback("https://example.test/reset-password#token_hash=abc").tokenHash, "abc");
+  assert.equal(readAuthCallback("https://example.test/reset-password?token_hash=abc").tokenHash, null);
+  assert.equal(readAuthCallback("https://example.test/jobs#token_hash=abc").tokenHash, null);
+});

@@ -11,7 +11,10 @@ https://www.aspirova.org for the logo and footer links.
 | magic-link.html | Magic link | Your sign-in link |
 | change-email.html | Change email address | Confirm your new email |
 
-If a current template uses a custom link, such as a token_hash flow, keep that
-link in both the button and fallback text instead of replacing it with
-{{ .ConfirmationURL }}. Preserve the current authentication redirect behaviour.
+reset-password.html links to the site's own reset page with a one-time token
+({{ .RedirectTo }}#token_hash={{ .TokenHash }}), so the link works in any browser.
+Keep that link in both the button and the fallback text: {{ .ConfirmationURL }}
+finishes a reset only in the browser that asked for it. The other templates use
+{{ .ConfirmationURL }}. Deploy the site before pasting a template whose link it
+must understand.
 These are dashboard handover files. The preview script only writes files.

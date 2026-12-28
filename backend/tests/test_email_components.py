@@ -370,9 +370,14 @@ def test_preview_main_writes_gallery_and_auth_files_without_db_or_transport(tmp_
 def test_auth_tokens_hardcoded_site_and_committed_templates_match():
     directory = Path(__file__).resolve().parents[2] / "docs/email/supabase-auth"
     for slug, (_, html, text) in previews.auth_templates().items():
-        assert 'href="{{ .ConfirmationURL }}"' in html
-        assert html.count("{{ .ConfirmationURL }}") == 2
-        assert "{{ .ConfirmationURL }}" in text
+        link = (
+            "{{ .RedirectTo }}#token_hash={{ .TokenHash }}"
+            if slug == "reset-password"
+            else "{{ .ConfirmationURL }}"
+        )
+        assert f'href="{link}"' in html
+        assert html.count(link) == text.count(link) == 2
+        assert ("{{ .ConfirmationURL }}" in html + text) == (slug != "reset-password")
         assert "{{ .SiteURL }}" not in html
         assert 'src="https://www.aspirova.org/logo.png"' in html
         receiving = (

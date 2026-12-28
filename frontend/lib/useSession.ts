@@ -67,7 +67,7 @@ export type SessionState = {
    * needs this; `useSession` alone reports both as null.
    */
   resolved: boolean;
-  recovery?: { verified: boolean; target: string | null; userId?: string };
+  recovery?: { verified: boolean; target: string | null; userId?: string; tokenHash?: string | null };
   applyReturnFailed?: boolean;
 };
 
@@ -128,12 +128,13 @@ function watchSession() {
     if (callback?.recovery) {
       scrubAuthArtifactsFromUrl();
       // A new or failed link never inherits an earlier verification.
-      const saved = session && !callback.code && !callback.implicit && !callback.rejected
+      const tokenHash = callback.rejected ? null : callback.tokenHash;
+      const saved = session && !callback.code && !callback.implicit && !callback.rejected && !tokenHash
         ? recallRecovery(session.user.id) : null;
       const target = callback.target ?? saved?.target ?? null;
       if (verified && session) rememberRecovery(session.user.id, target);
       else if (!saved) forgetRecovery();
-      publish(session, true, { recovery: { verified: verified || !!saved, target, userId: session?.user.id } });
+      publish(session, true, { recovery: { verified: verified || !!saved, target, userId: session?.user.id, tokenHash } });
     } else if (callback?.target) {
       window.history.replaceState(window.history.state, "", callback.target);
       if (verified && session) {
@@ -169,6 +170,17 @@ function watchSession() {
     clearLegacyPendingApply();
     settle(null);
   }
+}
+
+/** Record the answer for an emailed reset token: the session it opened, or null if it was refused. */
+export function settleRecoveryToken(session: Session | null) {
+  const target = state.recovery?.target ?? null;
+  // The token is spent or dead. A reload should use the saved verification.
+  const url = new URL(window.location.href);
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
+  if (session) rememberRecovery(session.user.id, target);
+  const current = session ?? state.session;
+  publish(current, true, { recovery: { verified: !!session, target, userId: current?.user.id } });
 }
 
 export function useSessionState(): SessionState {

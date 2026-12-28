@@ -2,7 +2,7 @@
 
 import { AlertCircle, CheckCircle2, KeyRound, Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import HeaderAuth from "@/components/HeaderAuth";
 import { PasswordInput } from "@/components/PasswordInput";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,11 @@ import {
   CardHeader,
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { passwordUpdateErrorMessage } from "@/lib/authErrors";
+import { passwordUpdateErrorMessage, resetLinkRetryMessage } from "@/lib/authErrors";
 import { forgetRecovery, prepareApplyContinuation } from "@/lib/applyReturn";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password";
 import { createClient } from "@/lib/supabase/client";
-import { useSessionState } from "@/lib/useSession";
+import { settleRecoveryToken, useSessionState } from "@/lib/useSession";
 
 function Shell({ children }: { children: ReactNode }) {
   return (
@@ -35,9 +35,37 @@ export default function ResetPasswordPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [updatedUserId, setUpdatedUserId] = useState<string>();
   const verified = !!(recovery?.verified && session && recovery.userId === session.user.id);
+
+  // Pasting a newer link into this tab changes only the fragment, which does not
+  // load the page again by itself.
+  useEffect(() => {
+    function handleHashChange() {
+      if (new URLSearchParams(window.location.hash.slice(1)).has("token_hash")) window.location.reload();
+    }
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
+  // The token works once and mail scanners open links too, so it is spent only
+  // when the reader presses Continue.
+  async function handleContinue(tokenHash: string) {
+    setError(null);
+    setChecking(true);
+    try {
+      const { data, error: linkError } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" });
+      const retry = data.session ? null : resetLinkRetryMessage(linkError);
+      if (retry) setError(retry);
+      else settleRecoveryToken(data.session);
+    } catch (caught) {
+      setError(resetLinkRetryMessage(caught) ?? "We couldn't check your reset link. Please try again.");
+    } finally {
+      setChecking(false);
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -106,6 +134,30 @@ export default function ResetPasswordPage() {
               router.push(recovery.target);
             } else router.push("/");
           }}>{recovery?.target ? "Return to listing" : "Go to Aspirova"}</Button>
+        </CardFooter>
+      </Shell>
+    );
+  }
+
+  const tokenHash = recovery?.tokenHash;
+  if (tokenHash) {
+    return (
+      <Shell>
+        <CardHeader>
+          <KeyRound className="size-9 text-primary" aria-hidden="true" />
+          <h1 className="font-serif text-2xl font-semibold">Reset your password</h1>
+          <CardDescription>Continue to choose a new password for your Aspirova account.</CardDescription>
+        </CardHeader>
+        <CardFooter className="flex-col items-start gap-3">
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button disabled={checking} onClick={() => void handleContinue(tokenHash)}>
+            {checking && <Loader2 className="animate-spin" aria-hidden="true" />}
+            {checking ? "Checking…" : "Continue"}
+          </Button>
         </CardFooter>
       </Shell>
     );

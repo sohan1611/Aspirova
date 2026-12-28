@@ -46,6 +46,9 @@ export function readAuthCallback(href: string) {
   const target = safeApplyReturn(url.searchParams.get(RETURN_PARAM));
   return {
     recovery, rejected, code, implicit,
+    // The reset email carries its own one-time token, so the link works in a
+    // browser that never asked for the reset. A fragment never reaches a server.
+    tokenHash: recovery ? hash.get("token_hash") : null,
     target: target && (recovery || new URL(target, LOCAL_ORIGIN).pathname === url.pathname) ? target : null,
   };
 }
