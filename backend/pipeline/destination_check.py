@@ -21,6 +21,7 @@ from core.destination_facts import (
     url_key,
 )
 from core.public_http import is_public_address
+from core.scan_text import replace_tags
 
 MAX_REDIRECT_HOPS = 5
 MAX_BODY_BYTES = 65536
@@ -94,7 +95,7 @@ def is_login(url: str, body: str = "") -> bool:
 
 
 def _body_words(body: str) -> str:
-    return " ".join(re.findall(r"\w+", unescape(re.sub(r"<[^>]+>", " ", body)).casefold()))
+    return " ".join(re.findall(r"\w+", unescape(replace_tags(body, " ")).casefold()))
 
 
 def observation_liveness(observation: dict) -> str:
