@@ -80,6 +80,7 @@ DEFAULT_AGGREGATOR_SOURCE_RESERVE_SECONDS = 300.0
 # default covers future adapters without overcharging known fast sources.
 AGGREGATOR_SOURCE_RESERVE_SECONDS: dict[str, float] = {
     "arbeitnow": 200.0,
+    "curated_events": 60.0,
     # One robots-checked page read per open hackathon for its exact cutoff:
     # 64 hackathons took 165 s of fetch on 2026-12-10 (was ~130 s end to end).
     "devpost": 300.0,
