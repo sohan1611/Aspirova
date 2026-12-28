@@ -200,3 +200,25 @@ def test_parse_is_remote_comes_directly_from_api_boolean(
 )
 def test_classify_category_word_boundary_safety(title: str, expected: str) -> None:
     assert classify_category(title) == expected
+
+
+def test_pictures_pasted_into_a_job_do_not_hide_the_text_after_them(
+    adapter: AshbyAdapter, fixture_jobs: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real Ashby job had a 298,000-letter picture in the middle of its text."""
+    plain, with_picture = dict(fixture_jobs[0]), dict(fixture_jobs[0])
+    picture = "data:image/png;base64," + "iVBORw0KGgo" * 27_000
+    plain["descriptionPlain"] = "How we work:\n\n\n\nWhat you need: a degree."
+    with_picture["descriptionPlain"] = f"How we work:\n\n[{picture}]\n\nWhat you need: a degree."
+    with_picture["descriptionHtml"] = f'<p>How we work</p><img src="{picture}">'
+    stored_hash = content_hash(with_picture)
+    monkeypatch.setattr(
+        adapter._client, "get", lambda _url: StubResponse({"jobs": [plain, with_picture]})
+    )
+
+    listings = adapter.fetch()
+
+    assert adapter.parse(listings[1]).description_raw == plain["descriptionPlain"]
+    assert "base64" not in json.dumps(listings[1].raw_payload)
+    assert listings[0].content_hash == content_hash(plain)
+    assert listings[1].content_hash != stored_hash  # so a stored copy is refreshed

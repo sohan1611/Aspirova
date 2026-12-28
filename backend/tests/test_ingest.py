@@ -1567,3 +1567,33 @@ def test_listing_quality_override_survives_reingest(db_session, seeded):
     )
     assert same.listing_quality == saved_quality
     assert not changed_slugs
+
+
+def test_stored_picture_goes_when_the_listing_is_read_again(db_session: Session, seeded) -> None:
+    """A picture made the stored text longer than any clean copy of it."""
+    source, _other, company = seeded
+    raw = _raw("picture", "https://acme.example/jobs/picture", "v1")
+    normalized = _normalized("Data Intern", raw.source_url, "Analyse data.\n\nKnow Python.")
+    opportunity, _ = _ingest(db_session, source.id, company.id, raw, normalized)
+    picture = "data:image/png;base64," + "iVBORw0KGgo" * 500
+    opportunity.description_raw = f"Analyse data.\n\n[{picture}]\n\nKnow Python."
+    db_session.flush()
+
+    changed_slugs: set[str] = set()
+    again = raw.model_copy(update={"content_hash": "v2"})
+    _ingest(
+        db_session,
+        source.id,
+        company.id,
+        again,
+        normalized,
+        seen_opportunity_ids=set(),
+        changed_slugs=changed_slugs,
+    )
+
+    db_session.expire_all()
+    refreshed = db_session.get(models.Opportunity, opportunity.id)
+    assert "base64" not in refreshed.description_raw
+    assert refreshed.description_raw.split() == ["Analyse", "data.", "Know", "Python."]
+    assert "Python" in refreshed.skills
+    assert refreshed.slug in changed_slugs

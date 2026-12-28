@@ -9,6 +9,8 @@ import ftfy
 _UNSTORABLE = re.compile("[\\x00\\ud800-\\udfff]")
 _CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f]")
 
+_EMBEDDED_PICTURE = re.compile(r"\[?data:image/[\w.+-]{1,40};base64,[a-z0-9+/=]*\]?", re.I)
+
 
 def storable(value: Any) -> Any:
     """JSON-like data without what Postgres refuses: null characters, half of a
@@ -32,6 +34,13 @@ def link_text(value: str) -> str:
     """A link without line breaks and other control characters. Python's URL
     parser skips them, so a checked link could still add lines to an email."""
     return _CONTROL.sub("", value)
+
+
+def without_pictures(value: str | None) -> str | None:
+    """Text without the pictures pasted into it. Each is one unbroken run of up
+    to 300,000 letters, which readers would see and which would hide the text
+    after it from everything that reads only the start."""
+    return _EMBEDDED_PICTURE.sub("", value) if value else value
 
 
 def fix_text(value: str | None) -> str | None:

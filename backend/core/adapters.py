@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from core.destination_facts import public_host
 from core.posting_dates import PostedAtKind
-from core.textclean import link_text, storable
+from core.textclean import link_text, storable, without_pictures
 
 # Far above any real listing. Postgres refuses to index a longer text, and one
 # refused listing would leave its whole source marked incomplete.
@@ -78,7 +78,7 @@ class NormalizedListing(BaseModel):
     def _text_can_be_stored(self) -> "NormalizedListing":
         self.title = self.title[:MAX_NAME_CHARS]
         self.company_name = self.company_name[:MAX_NAME_CHARS]
-        self.description_raw = self.description_raw[:MAX_DESCRIPTION_CHARS]
+        self.description_raw = without_pictures(self.description_raw)[:MAX_DESCRIPTION_CHARS]
         self.meta = storable(self.meta)
         return self
 
