@@ -12,6 +12,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from core.adapters import NormalizedListing, RawListing
+from core.destination_facts import public_host
 from crawlers.common import (
     USER_AGENT,
     as_text,
@@ -146,7 +147,7 @@ class DevpostAdapter:
         official = None
         if (
             self._deadline_pages
-            and url.startswith("https://")
+            and _is_devpost_page(url)
             and sum(self._deadline_counts.values()) < _MAX_DEADLINE_PAGES
         ):
             official = self._official_deadline(url)
@@ -241,6 +242,10 @@ class DevpostAdapter:
             "note": None if self._expected_total is not None else "source declares no total",
             "details": {"deadline_pages": dict(self._deadline_counts)},
         }
+
+
+def _is_devpost_page(url: str) -> bool:
+    return url.startswith("https://") and (public_host(url) or "").endswith(".devpost.com")
 
 
 def official_deadline_from_page(page: str) -> tuple[str, str] | None:

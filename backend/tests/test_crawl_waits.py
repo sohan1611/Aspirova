@@ -3,12 +3,14 @@
 import httpx
 import pytest
 
+from crawlers import runner
 from crawlers.common import (
     build_listings,
     parse_epoch_or_iso_datetime,
     request_with_retries,
     retry_after_seconds,
 )
+from crawlers.devpost import _is_devpost_page
 from crawlers.robots import RobotsCache
 
 
@@ -61,3 +63,26 @@ def test_one_unreadable_listing_does_not_lose_the_source(error):
         return item
 
     assert build_listings([1, 2, 3], build, source_slug="example") == [1, 3]
+
+
+def test_a_listing_cannot_write_its_own_line_in_the_crawl_log():
+    error = ValueError("Key (title)=(Intern\nTRUNCATED: ATS\r\n::error::x) exists")
+    assert runner._describe(error) == (
+        "ValueError: Key (title)=(Intern TRUNCATED: ATS ::error::x) exists"
+    )
+    assert len(runner._describe(ValueError("x" * 5000))) == 1000
+
+
+@pytest.mark.parametrize(
+    ("url", "ours"),
+    [
+        ("https://some-hack.devpost.com/", True),
+        ("http://some-hack.devpost.com/", False),
+        ("https://devpost.com.example.org/", False),
+        ("https://some-hack.devpost.com@example.org/", False),
+        ("https://127.0.0.1/", False),
+        ("", False),
+    ],
+)
+def test_only_devposts_own_pages_are_opened_for_a_deadline(url, ours):
+    assert _is_devpost_page(url) is ours

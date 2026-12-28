@@ -18,6 +18,7 @@ import hashlib
 import os
 import signal
 import sys
+import textwrap
 import threading
 import time
 import traceback
@@ -117,6 +118,12 @@ def _emit(text: str, *, stream: TextIO | None = None) -> None:
         output = stream if stream is not None else sys.stdout
         output.write(text + "\n")
         output.flush()
+
+
+def _describe(exc: BaseException) -> str:
+    """The error on one line. Its text can quote a listing, and a line of its own
+    could pass for this crawl's status or for a GitHub Actions command."""
+    return " ".join(f"{type(exc).__name__}: {exc}".split())[:1000]
 
 
 @dataclass(frozen=True)
@@ -232,7 +239,7 @@ def _record_crawl_run_or_warn(
             info["ats_recorded_status"] = fields["status"]
     except Exception as exc:
         _rollback_quietly(session)
-        _emit(f"WARNING: failed to record crawl_runs for {label}: {exc}")
+        _emit(f"WARNING: failed to record crawl_runs for {label}: {_describe(exc)}")
 
 
 def _fail_source(session: Session, result: dict, activity: str, exc: Exception) -> None:
@@ -249,11 +256,11 @@ def _fail_source(session: Session, result: dict, activity: str, exc: Exception) 
     _rollback_quietly(session)
     result["status"] = "failed"
     result["errors"] += 1
-    result["failure_reason"] = f"{type(exc).__name__}: {exc}"
+    result["failure_reason"] = _describe(exc)
     _emit(
-        f"    {activity} FAILED: {type(exc).__name__}: {exc}",
+        f"    {activity} FAILED: {_describe(exc)}",
     )
-    _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
+    _emit(textwrap.indent(traceback.format_exc().rstrip("\n"), "    | "), stream=sys.stderr)
 
 
 def _print_coverage_summary(coverage_by_source: dict[str, list[dict[str, Any]]]) -> None:
@@ -433,7 +440,7 @@ def _ingest_ats_board(
     except Exception as exc:
         # Last-resort isolation includes session setup/teardown failures and
         # preserves slugs committed before an unexpected board exception.
-        _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {exc}")
+        _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {_describe(exc)}")
         return _AtsBoardOutcome(None, changed_slugs)
     return _AtsBoardOutcome(result, changed_slugs, recorded_status)
 
@@ -569,7 +576,7 @@ def _fetch_company_board(
     except Exception as exc:
         # Persist an error run through the normal ingest path, rather than
         # dropping the run and accidentally preserving a dead-board streak.
-        _emit(f"ERROR: {activity} fetch failed: {type(exc).__name__}: {exc}")
+        _emit(f"ERROR: {activity} fetch failed: {_describe(exc)}")
         adapter.last_board_state = "error"
         listings, health, empty_after_retry = [], "degraded", False
     watchdog.beat(f"{activity}:fetched")
@@ -641,7 +648,7 @@ def _prefetch_ats_boards(
                         prefetched[job.company_slug] = board
                 except Exception as exc:
                     _emit(
-                        f"ERROR: {job.company_slug} fetch failed: {type(exc).__name__}: {exc}",
+                        f"ERROR: {job.company_slug} fetch failed: {_describe(exc)}",
                     )
 
             stopped = _is_stop_requested(should_stop)
@@ -933,7 +940,7 @@ def crawl_company_board(
         def note_error(exc: Exception, external_id: str | None) -> None:
             result["errors"] += 1
             _emit(
-                f"    {activity} listing error ({external_id}): {type(exc).__name__}: {exc}",
+                f"    {activity} listing error ({external_id}): {_describe(exc)}",
             )
 
         def ingest(raw: RawListing) -> None:
@@ -1404,7 +1411,7 @@ def crawl_aggregator(
 
         def note_error(exc: Exception, external_id: str | None) -> None:
             result["errors"] += 1
-            _emit(f"    listing error ({external_id}): {type(exc).__name__}: {exc}")
+            _emit(f"    listing error ({external_id}): {_describe(exc)}")
 
         def ingest_one_by_one(raws: list[RawListing]) -> None:
             for raw in raws:
@@ -1526,7 +1533,7 @@ def _refresh_prestige_matches(engine) -> dict[str, object] | None:
             result = match_prestige(session)
     except Exception as exc:
         _emit(
-            "WARNING: prestige match after crawl failed: " f"{type(exc).__name__}: {exc}",
+            f"WARNING: prestige match after crawl failed: {_describe(exc)}",
         )
         return None
 
@@ -1994,7 +2001,9 @@ def _run_aggregator_phase(
                 )
             except Exception as exc:
                 _rollback_quietly(session)
-                _emit(f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}")
+                _emit(
+                    f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {_describe(exc)}"
+                )
                 continue
             programme_company_changed |= bool(result.get("programme_company_changed"))
             _emit(f"{adapter_key} (aggregator): {result}")

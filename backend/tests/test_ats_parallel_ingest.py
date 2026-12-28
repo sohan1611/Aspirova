@@ -282,7 +282,10 @@ def test_worker_exception_preserves_committed_slugs_and_other_boards(monkeypatch
     assert Counter(ran) == Counter(company.slug for company in companies)
     assert notified == [{f"committed-{company.slug}" for company in companies}]
     assert sum(session.rollbacks for session in sessions) == 1
-    assert "ERROR: company-3 crawl raised unexpectedly: board exploded" in capsys.readouterr().out
+    assert (
+        "ERROR: company-3 crawl raised unexpectedly: RuntimeError: board exploded"
+        in capsys.readouterr().out
+    )
 
 
 def test_coverage_keeps_board_order_including_failed_fetches(monkeypatch, capsys):
