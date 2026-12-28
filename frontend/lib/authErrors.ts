@@ -7,6 +7,16 @@ import {
 
 export const AUTH_CONNECTION_ERROR = "We couldn't reach the sign-in service. Check your connection and try again.";
 
+/** What to say when a reset link could not be checked, or null when the link itself was refused. */
+export function resetLinkRetryMessage(error: unknown): string | null {
+  if (isAuthRetryableFetchError(error) && error.status >= 500) {
+    return "We couldn't check your reset link. Please try again.";
+  }
+  if (isAuthRetryableFetchError(error) || error instanceof TypeError) return AUTH_CONNECTION_ERROR;
+  if (isAuthError(error) && error.status === 429) return "Too many attempts. Wait a minute and try again.";
+  return null;
+}
+
 export function passwordUpdateErrorMessage(error: unknown, context: "reset" | "account"): string {
   const code = isAuthError(error) ? error.code : undefined;
   const status = isAuthError(error) ? error.status : undefined;

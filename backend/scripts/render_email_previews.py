@@ -29,6 +29,10 @@ NOW = datetime(2026, 11, 8, 9, tzinfo=timezone.utc)
 UNSUBSCRIBE = "https://aspirova-api.onrender.com/notifications/unsubscribe?token=PREVIEW"
 AUTH_SITE = "https://www.aspirova.org"
 CONFIRMATION_TOKEN = "{{ .ConfirmationURL }}"
+# {{ .ConfirmationURL }} only finishes a reset in the browser that asked for it.
+# This link carries its own one-time token to the site's reset page instead, in a
+# fragment so that it never reaches a server log.
+AUTH_LINKS = {"reset-password": "{{ .RedirectTo }}#token_hash={{ .TokenHash }}"}
 AUTH_RECEIVING = (
     "You're receiving this because this address was used on Aspirova. "
     "If that wasn't you, you can ignore this email."
@@ -70,8 +74,8 @@ class AuthDetails(NamedTuple):
     answer: str
 
 
-# The site signs in with PKCE, so a link opened in another browser cannot finish
-# a reset, and confirms a new address there without signing the reader in.
+# The site signs in with PKCE, so a sign-up link opened in another browser confirms
+# the address there without signing the reader in.
 AUTH_DETAILS = {
     "confirm-signup": AuthDetails(
         "Confirm this email address to finish creating your account. Then you can save "
@@ -84,8 +88,7 @@ AUTH_DETAILS = {
     "reset-password": AuthDetails(
         "We got a request to reset the password for your Aspirova account. "
         "Use the button below to choose a new one. It only takes a minute.",
-        "The link works once and expires soon. "
-        "Open it in the same browser where you asked for the reset.",
+        "The link works once and expires soon. You can open it on any device.",
         "Didn't ask for this?",
         "You can ignore this email. Your password stays the same until you choose a new one.",
     ),
@@ -104,9 +107,12 @@ https://www.aspirova.org for the logo and footer links.
 | magic-link.html | Magic link | Your sign-in link |
 | change-email.html | Change email address | Confirm your new email |
 
-If a current template uses a custom link, such as a token_hash flow, keep that
-link in both the button and fallback text instead of replacing it with
-{{ .ConfirmationURL }}. Preserve the current authentication redirect behaviour.
+reset-password.html links to the site's own reset page with a one-time token
+({{ .RedirectTo }}#token_hash={{ .TokenHash }}), so the link works in any browser.
+Keep that link in both the button and the fallback text: {{ .ConfirmationURL }}
+finishes a reset only in the browser that asked for it. The other templates use
+{{ .ConfirmationURL }}. Deploy the site before pasting a template whose link it
+must understand.
 These are dashboard handover files. The preview script only writes files.
 """
 
@@ -196,6 +202,7 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
     placeholder = "https://email-template.invalid/confirmation"
     for slug, title, label, message in AUTH_VARIANTS:
         details = AUTH_DETAILS.get(slug)
+        link = AUTH_LINKS.get(slug, CONFIRMATION_TOKEN)
         receiving = AUTH_DETAILED_RECEIVING if details else AUTH_RECEIVING
         body = (
             f'<p class="em-ink" style="color:{INK};font-size:15px;line-height:23px;margin:0">'
@@ -214,7 +221,7 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
         fallback = (
             f'<p class="em-muted" style="color:{MUTED};font-size:12px;line-height:18px;'
             'overflow-wrap:anywhere">Button not working? Paste this link into your browser:<br>'
-            f"{CONFIRMATION_TOKEN}</p>"
+            f"{link}</p>"
         )
         html = email_layout(
             title=title,
@@ -233,14 +240,12 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
         )
         # Keep these beneath the button, inside the white card.
         marker = '</td></tr><tr><td class="em-muted em-page"'
-        html = html.replace(marker, reassurance + fallback + marker, 1).replace(
-            placeholder, CONFIRMATION_TOKEN
-        )
+        html = html.replace(marker, reassurance + fallback + marker, 1).replace(placeholder, link)
         intro = f"{message}\n\n{details.body}" if details else message
         notes = f"{details.link_note}\n\n{details.question} {details.answer}\n\n" if details else ""
         text = (
-            f"Hi there,\n\n{intro}\n\n{label}: {CONFIRMATION_TOKEN}\n\n{notes}"
-            f"Button not working? Paste this link into your browser:\n{CONFIRMATION_TOKEN}\n\n"
+            f"Hi there,\n\n{intro}\n\n{label}: {link}\n\n{notes}"
+            f"Button not working? Paste this link into your browser:\n{link}\n\n"
             f"{receiving}\n"
             f"Aspirova · Every opportunity. One place. · aspirova.org ({AUTH_SITE})"
         )

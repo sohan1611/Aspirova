@@ -64,7 +64,7 @@ function browser({ href = "https://example.test/jobs", storage = {}, session = n
       },
     },
   }, { window, URL });
-  const { useSessionState } = load("lib/useSession.ts");
+  const { useSessionState, settleRecoveryToken } = load("lib/useSession.ts");
   const flush = async () => {
     for (const effect of effects) effect();
     effects.clear();
@@ -72,6 +72,8 @@ function browser({ href = "https://example.test/jobs", storage = {}, session = n
   };
   return {
     useSessionState,
+    settleRecoveryToken,
+    href: () => window.location.href,
     flush,
     sdkLoads: () => sdkLoads,
     redirects,
@@ -231,4 +233,55 @@ test("a verified reset survives a reload of the same tab, and only for the same 
   await visit(`${page}?code=good`, alice, true);
   assert.equal((await visit(page, { user: { id: "bob" } })).verified, false);
   assert.equal((await visit(page, alice)).verified, false);
+});
+
+test("an emailed reset token works in a browser that never asked for the reset, and only once accepted", async () => {
+  const target = "/opportunity/student-role?q=1";
+  const page = `https://example.test/reset-password?apply_return=${encodeURIComponent(target)}`;
+  const alice = { user: { id: "alice" } };
+  const bob = { user: { id: "bob" } };
+  // Signed out, and signed in to another account whose own reset was verified in this tab.
+  for (const session of [null, bob]) {
+    const tabStorage = new Map([["aspirova:password-recovery", JSON.stringify({ userId: "bob", target: null })]]);
+    const storage = session ? { "sb-test-auth-token": "stored" } : {};
+    const tab = browser({ href: `${page}#token_hash=pkce_abc`, session, tabStorage, storage });
+    tab.useSessionState();
+    await tab.flush();
+    await tab.flush();
+    const waiting = tab.useSessionState();
+    assert.equal(waiting.resolved, true);
+    assert.equal(waiting.recovery.tokenHash, "pkce_abc");
+    assert.equal(waiting.recovery.verified, false);
+    // A reload before Continue must still find the unspent token.
+    assert.equal(tab.href(), `${page}#token_hash=pkce_abc`);
+
+    tab.settleRecoveryToken(alice);
+    const accepted = tab.useSessionState();
+    assert.equal(accepted.session, alice);
+    assert.deepEqual({ ...accepted.recovery }, { verified: true, target, userId: "alice" });
+    assert.equal(tab.href(), page);
+
+    const reloaded = browser({ href: page, session: alice, tabStorage, storage: { "sb-test-auth-token": "stored" } });
+    reloaded.useSessionState();
+    await reloaded.flush();
+    await reloaded.flush();
+    assert.equal(reloaded.useSessionState().recovery.verified, true);
+  }
+});
+
+test("a refused reset token leaves the reader signed in but never verified", async () => {
+  const bob = { user: { id: "bob" } };
+  const tab = browser({
+    href: "https://example.test/reset-password#token_hash=used",
+    session: bob, storage: { "sb-test-auth-token": "stored" },
+  });
+  tab.useSessionState();
+  await tab.flush();
+  await tab.flush();
+  tab.settleRecoveryToken(null);
+  const { session, recovery } = tab.useSessionState();
+  assert.equal(session, bob);
+  assert.equal(recovery.verified, false);
+  assert.equal(recovery.tokenHash, undefined);
+  assert.equal(tab.href(), "https://example.test/reset-password");
 });
