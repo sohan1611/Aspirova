@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -25,6 +26,7 @@ def isolated_settings(monkeypatch):
 def _configure(monkeypatch) -> None:
     monkeypatch.setenv("REVALIDATE_URL", "https://frontend.example/api/revalidate")
     monkeypatch.setenv("REVALIDATE_SECRET", "test-shared-secret")
+    monkeypatch.delenv("SMOKE_BYPASS_TOKEN", raising=False)
 
 
 def test_notify_changed_is_noop_when_configuration_is_absent(monkeypatch) -> None:
@@ -323,3 +325,61 @@ def test_notify_changed_loads_founder_dotenv_settings(monkeypatch, tmp_path):
     assert result["status"] == "ok" and len(requests) == 1
     assert requests[0][0] == "https://frontend.example/api/revalidate"
     assert requests[0][1]["headers"] == {"Authorization": "Bearer test-only"}
+
+
+def test_firewall_pass_rides_with_every_request_when_set(monkeypatch) -> None:
+    _configure(monkeypatch)
+    monkeypatch.setenv("SMOKE_BYPASS_TOKEN", " test-pass ")
+    sent: list[dict] = []
+
+    def recording_post(url, **kwargs):
+        sent.append(kwargs["headers"])
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(revalidate.httpx, "post", recording_post)
+
+    revalidate.notify_changed({"software-engineer"})
+
+    expected = {"Authorization": "Bearer test-shared-secret", "X-Aspirova-Smoke": "test-pass"}
+    assert sent == [expected, expected]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "reason"),
+    [
+        (403, {"cf-mitigated": "challenge"}, "HTTP 403, firewall challenge"),
+        (401, {}, "HTTP 401"),
+    ],
+)
+def test_refusal_log_names_the_status_but_no_secret(
+    monkeypatch, caplog, status, headers, reason
+) -> None:
+    _configure(monkeypatch)
+    monkeypatch.setenv("SMOKE_BYPASS_TOKEN", "test-pass")
+
+    def refusing_post(url, **kwargs):
+        return httpx.Response(status, headers=headers, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(revalidate.httpx, "post", refusing_post)
+
+    with caplog.at_level("WARNING"):
+        result = revalidate.notify_changed({"software-engineer"})
+
+    assert result["status"] == "failed"
+    assert f"error={reason})" in caplog.text
+    assert "test-pass" not in caplog.text
+    assert "test-shared-secret" not in caplog.text
+
+
+def test_every_workflow_that_refreshes_pages_carries_the_firewall_pass() -> None:
+    workflows = Path(__file__).parents[2] / ".github" / "workflows"
+    secret = "REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}"
+    firewall_pass = "SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}"
+    checked = 0
+    for workflow in sorted(workflows.glob("*.yml")):
+        lines = [line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()]
+        for index, line in enumerate(lines):
+            if line == secret:
+                assert lines[index + 1] == firewall_pass, workflow.name
+                checked += 1
+    assert checked >= 11

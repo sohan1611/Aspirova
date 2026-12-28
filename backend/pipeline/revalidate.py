@@ -19,6 +19,9 @@ API_REFRESH_TIMEOUT_SECONDS = 5.0
 MAX_SLUG_LENGTH = 120
 MAX_ATTEMPTS = 3
 SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*")
+# Cloudflare's "Challenge cloud-hosted scrapers" rule refuses GitHub runners hosted on AWS.
+# The zone skips that rule for this header; smoke/conftest.py sends the same one.
+FIREWALL_PASS_HEADER = "X-Aspirova-Smoke"
 LOCAL_REVALIDATION_WARNING = (
     "Frontend revalidation is not configured locally (REVALIDATE_URL / "
     "REVALIDATE_SECRET missing from backend/.env). The listing page may stay stale for up to 7 days."
@@ -54,12 +57,28 @@ def notify_opportunity_catalog() -> None:
     notify_changed((), paths=("/opportunity/[slug]",))
 
 
+def _request_headers(secret: str) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {secret}"}
+    firewall_pass = os.getenv("SMOKE_BYPASS_TOKEN", "").strip()
+    if firewall_pass:
+        headers[FIREWALL_PASS_HEADER] = firewall_pass
+    return headers
+
+
+def _failure_reason(exc: Exception) -> str:
+    """Name the failure without repeating the URL, headers or body."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return type(exc).__name__
+    challenged = exc.response.headers.get("cf-mitigated") == "challenge"
+    return f"HTTP {exc.response.status_code}" + (", firewall challenge" if challenged else "")
+
+
 def _notify_batch(url: str, secret: str, key: str, entries: list[str]) -> bool:
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             response = httpx.post(
                 url,
-                headers={"Authorization": f"Bearer {secret}"},
+                headers=_request_headers(secret),
                 json={key: entries},
                 timeout=REQUEST_TIMEOUT_SECONDS,
             )
@@ -75,7 +94,7 @@ def _notify_batch(url: str, secret: str, key: str, entries: list[str]) -> bool:
                     key,
                     len(entries),
                     attempt,
-                    type(exc).__name__,
+                    _failure_reason(exc),
                 )
                 return False
             time.sleep(0.25 * attempt)
