@@ -172,20 +172,18 @@ def test_one_bad_listing_does_not_cascade_fail_the_rest(db_session, seeded, monk
     - a real GitHub Actions run showed per-listing commits were far too
     slow under this network's latency (one 484-listing company alone
     consumed most of a 25-minute job). With only 3 fake listings here, none
-    of them reach the batch threshold, so listing 1 and listing 2 are both
-    still uncommitted when listing 2 fails - rolling back listing 1's work
-    too (the intentional batch-blast-radius tradeoff), while listing 3 (a
-    fresh, uncontaminated transaction after the rollback) survives via the
-    trailing commit. The key regression being guarded against is that the
-    failure does NOT cascade past its own batch into listing 3."""
+    of them reach the batch threshold, so listing 1 is still uncommitted when
+    listing 2 fails and is rolled back with it. It must then be saved again:
+    a listing that fails on every crawl would otherwise hide the same
+    neighbours every day. Listing 3 starts a fresh transaction."""
     source, company = seeded
     monkeypatch.setattr(runner, "ingest_one", _ingest_with_forced_db_failure_on_listing_2)
 
     result = runner.crawl_company_board(db_session, source, company, _FakeAdapter)
 
     assert result["errors"] == 1
-    assert result["new_opps"] == 1
-    assert result["changed_slugs"] == 1
+    assert result["new_opps"] == 2
+    assert result["changed_slugs"] == 2
     assert result["listings_found"] == 3
 
     titles = set(
@@ -193,7 +191,7 @@ def test_one_bad_listing_does_not_cascade_fail_the_rest(db_session, seeded, monk
             select(models.Opportunity.title).where(models.Opportunity.company_id == company.id)
         ).all()
     )
-    assert titles == {"Fake Job 3"}
+    assert titles == {"Fake Job 1", "Fake Job 3"}
 
 
 def test_failure_in_a_later_batch_does_not_roll_back_an_earlier_committed_batch(
@@ -222,3 +220,62 @@ def test_failure_in_a_later_batch_does_not_roll_back_an_earlier_committed_batch(
         ).all()
     )
     assert titles == {f"Fake Job {i}" for i in range(1, 26)} | {"Fake Job 27"}
+
+
+def _titles(session: Session, company: models.Company) -> set[str]:
+    return set(
+        session.scalars(
+            select(models.Opportunity.title).where(models.Opportunity.company_id == company.id)
+        )
+    )
+
+
+def test_a_bad_listing_on_a_shared_job_site_costs_no_other_company_its_listing(
+    db_session, seeded, monkeypatch
+):
+    """Anyone can post on these sites, so one listing that always fails must not
+    take down the up to 24 others saved in the same batch."""
+    source, company = seeded
+    board = _make_fake_adapter_class(30)
+    monkeypatch.setattr(runner, "ingest_one", _make_forced_failure_ingest("24"))
+
+    class _Aggregator(board):
+        def __init__(self) -> None:
+            super().__init__("", company.name)
+
+    result = runner.crawl_aggregator(db_session, source, _Aggregator)
+
+    assert (result["errors"], result["new_opps"], result["status"]) == (1, 29, "partial")
+    assert _titles(db_session, company) == {f"Fake Job {i}" for i in range(1, 31) if i != 24}
+
+
+def test_text_the_database_refuses_is_cleaned_instead_of_failing(db_session, seeded):
+    """Null characters, half a surrogate pair, NaN and a text too long to index
+    each used to make Postgres reject the listing."""
+    source, company = seeded
+    board = _make_fake_adapter_class(2)
+
+    class _HostileText(board):
+        def fetch(self):
+            listings = super().fetch()
+            listings[0] = listings[0].model_copy()
+            payload = {"id": "1", "a\x00": ["b\x00c", "\ud800"], "pay": float("nan"), "n": 1.5}
+            return [RawListing(**{**dict(listings[0]), "raw_payload": payload}), listings[1]]
+
+        def parse(self, raw):
+            normalized = dict(super().parse(raw))
+            if raw.external_id == "1":
+                normalized["description_raw"] = " ".join(f"word{i}" for i in range(400_000))
+                normalized["company_name"] = company.name
+                normalized["meta"] = {"note": "x\x00y", "score": float("inf")}
+            return NormalizedListing(**normalized)
+
+    result = runner.crawl_company_board(db_session, source, company, _HostileText)
+
+    assert (result["errors"], result["new_opps"]) == (0, 2)
+    payload = db_session.scalar(
+        select(models.RawListing.raw_payload).where(
+            models.RawListing.source_id == source.id, models.RawListing.external_id == "1"
+        )
+    )
+    assert payload == {"id": "1", "a": ["bc", ""], "pay": None, "n": 1.5}

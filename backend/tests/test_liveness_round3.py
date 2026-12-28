@@ -334,8 +334,8 @@ def test_source_totals_and_all_reason_buckets_in_cli(
         return httpx.Response(int(scenario), headers={"Retry-After": "0"})
 
     monkeypatch.setattr(
-        liveness.httpx,
-        "Client",
+        liveness,
+        "public_client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs),
     )
     monkeypatch.setattr(liveness, "sleep", lambda _: None)

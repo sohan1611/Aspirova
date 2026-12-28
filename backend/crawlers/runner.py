@@ -18,6 +18,7 @@ import hashlib
 import os
 import signal
 import sys
+import textwrap
 import threading
 import time
 import traceback
@@ -118,6 +119,12 @@ def _emit(text: str, *, stream: TextIO | None = None) -> None:
         output = stream if stream is not None else sys.stdout
         output.write(text + "\n")
         output.flush()
+
+
+def _describe(exc: BaseException) -> str:
+    """The error on one line. Its text can quote a listing, and a line of its own
+    could pass for this crawl's status or for a GitHub Actions command."""
+    return " ".join(f"{type(exc).__name__}: {exc}".split())[:1000]
 
 
 @dataclass(frozen=True)
@@ -233,7 +240,7 @@ def _record_crawl_run_or_warn(
             info["ats_recorded_status"] = fields["status"]
     except Exception as exc:
         _rollback_quietly(session)
-        _emit(f"WARNING: failed to record crawl_runs for {label}: {exc}")
+        _emit(f"WARNING: failed to record crawl_runs for {label}: {_describe(exc)}")
 
 
 def _fail_source(session: Session, result: dict, activity: str, exc: Exception) -> None:
@@ -250,11 +257,11 @@ def _fail_source(session: Session, result: dict, activity: str, exc: Exception) 
     _rollback_quietly(session)
     result["status"] = "failed"
     result["errors"] += 1
-    result["failure_reason"] = f"{type(exc).__name__}: {exc}"
+    result["failure_reason"] = _describe(exc)
     _emit(
-        f"    {activity} FAILED: {type(exc).__name__}: {exc}",
+        f"    {activity} FAILED: {_describe(exc)}",
     )
-    _emit(traceback.format_exc().rstrip("\n"), stream=sys.stderr)
+    _emit(textwrap.indent(traceback.format_exc().rstrip("\n"), "    | "), stream=sys.stderr)
 
 
 def _print_coverage_summary(coverage_by_source: dict[str, list[dict[str, Any]]]) -> None:
@@ -434,7 +441,7 @@ def _ingest_ats_board(
     except Exception as exc:
         # Last-resort isolation includes session setup/teardown failures and
         # preserves slugs committed before an unexpected board exception.
-        _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {exc}")
+        _emit(f"ERROR: {job.company_slug} crawl raised unexpectedly: {_describe(exc)}")
         return _AtsBoardOutcome(None, changed_slugs)
     return _AtsBoardOutcome(result, changed_slugs, recorded_status)
 
@@ -570,7 +577,7 @@ def _fetch_company_board(
     except Exception as exc:
         # Persist an error run through the normal ingest path, rather than
         # dropping the run and accidentally preserving a dead-board streak.
-        _emit(f"ERROR: {activity} fetch failed: {type(exc).__name__}: {exc}")
+        _emit(f"ERROR: {activity} fetch failed: {_describe(exc)}")
         adapter.last_board_state = "error"
         listings, health, empty_after_retry = [], "degraded", False
     watchdog.beat(f"{activity}:fetched")
@@ -642,7 +649,7 @@ def _prefetch_ats_boards(
                         prefetched[job.company_slug] = board
                 except Exception as exc:
                     _emit(
-                        f"ERROR: {job.company_slug} fetch failed: {type(exc).__name__}: {exc}",
+                        f"ERROR: {job.company_slug} fetch failed: {_describe(exc)}",
                     )
 
             stopped = _is_stop_requested(should_stop)
@@ -871,12 +878,10 @@ def crawl_company_board(
         # round-trip and round-trip count - not server processing time - is
         # what's actually slow here. last_seen_at touches are collected and
         # flushed in one bulk UPDATE per company, so per-25 commits mostly
-        # flush genuinely changed rows. A failed listing now rolls back only
-        # its own batch (still-uncommitted listings earlier in the SAME
-        # batch are lost too, not just the failed one), not the whole
-        # company - an acceptable, self-healing tradeoff: ingest is
-        # idempotent, so anything lost just gets reprocessed on the next
-        # 2-hour scheduled crawl, never duplicated or silently dropped.
+        # flush genuinely changed rows. A failed listing rolls back its own
+        # batch, which is then ingested again one listing at a time, so only
+        # the bad listing is lost. Losing the batch was not self-healing: a
+        # listing that always fails cost the same neighbours on every crawl.
         BATCH_SIZE = 25
         since_last_commit = 0
         # new_opps is counted as "pending" until its batch actually commits,
@@ -887,6 +892,7 @@ def crawl_company_board(
         pending_new_opps = 0
         seen_opportunity_ids: set[int] = set()
         pending_changed_slugs: set[str] = set()
+        batch: list[RawListing] = []  # ingested, not yet committed
 
         def commit_batch() -> None:
             nonlocal since_last_commit, pending_new_opps
@@ -897,10 +903,11 @@ def crawl_company_board(
             pending_changed_slugs.clear()
             result["changed_slugs"] = len(committed_changed_slugs)
             result["new_opps"] += pending_new_opps
+            batch.clear()
             since_last_commit = 0
             pending_new_opps = 0
 
-        def rollback_batch(exc: Exception, external_id: str) -> None:
+        def discard_batch() -> list[RawListing]:
             nonlocal board_raw_by_external_id, board_state
             nonlocal since_last_commit, pending_new_opps
             _rollback_quietly(session)
@@ -927,43 +934,65 @@ def crawl_company_board(
             since_last_commit = 0
             pending_new_opps = 0
             pending_changed_slugs.clear()
+            discarded = list(batch)
+            batch.clear()
+            return discarded
+
+        def note_error(exc: Exception, external_id: str | None) -> None:
             result["errors"] += 1
             _emit(
-                f"    {activity} listing error ({external_id}): {type(exc).__name__}: {exc}",
+                f"    {activity} listing error ({external_id}): {_describe(exc)}",
             )
 
-        last_pending_external_id = ""
+        def ingest(raw: RawListing) -> None:
+            nonlocal since_last_commit, pending_new_opps
+            normalized = adapter.parse(raw)
+            _opportunity, is_new = ingest_one(
+                session,
+                board_state,
+                source_id,
+                company.id,
+                raw,
+                normalized,
+                seen_opportunity_ids=seen_opportunity_ids,
+                changed_slugs=pending_changed_slugs,
+            )
+            since_last_commit += 1
+            batch.append(raw)
+            if is_new:
+                pending_new_opps += 1
+
+        def ingest_one_by_one(raws: list[RawListing]) -> None:
+            for raw in raws:
+                try:
+                    ingest(raw)
+                    commit_batch()
+                except Exception as exc:
+                    discard_batch()
+                    note_error(exc, raw.external_id)
+
         for raw in raw_listings:
             if _is_stop_requested(should_stop):
                 stopped_early = True
                 result["status"] = "partial"
                 break
             try:
-                normalized = adapter.parse(raw)
-                _opportunity, is_new = ingest_one(
-                    session,
-                    board_state,
-                    source_id,
-                    company.id,
-                    raw,
-                    normalized,
-                    seen_opportunity_ids=seen_opportunity_ids,
-                    changed_slugs=pending_changed_slugs,
-                )
-                last_pending_external_id = raw.external_id
-                since_last_commit += 1
-                if is_new:
-                    pending_new_opps += 1
+                ingest(raw)
                 if since_last_commit >= BATCH_SIZE:
                     commit_batch()
             except Exception as exc:
-                rollback_batch(exc, raw.external_id)
+                # One bad listing must not cost the others in its batch.
+                others = [item for item in discard_batch() if item is not raw]
+                if others:
+                    ingest_one_by_one([*others, raw])
+                else:
+                    note_error(exc, raw.external_id)
 
         if since_last_commit > 0:
             try:
                 commit_batch()
-            except Exception as exc:
-                rollback_batch(exc, last_pending_external_id)
+            except Exception:
+                ingest_one_by_one(discard_batch())
 
         # Seen timestamps can include linked opportunities outside this company.
         # Keep those writes in the same rollback/reload boundary as listing batches.
@@ -1000,7 +1029,8 @@ def crawl_company_board(
             watchdog.beat(f"{activity}:finished")
         except Exception as exc:
             # Not a listing: the seen-stamp / fingerprint write itself failed.
-            rollback_batch(exc, "board finalize")
+            discard_batch()
+            note_error(exc, "board finalize")
             if result["status"] == "success":
                 result["status"] = "partial"
 
@@ -1288,8 +1318,110 @@ def crawl_aggregator(
             pending_programme_company_change = False
             result["changed_slugs"] = len(committed_changed_slugs)
             result["new_opps"] += pending_new_opps
+            batch.clear()
             since_last_commit = 0
             pending_new_opps = 0
+
+        batch: list[RawListing] = []  # ingested, not yet committed
+
+        def ingest(raw: RawListing) -> None:
+            nonlocal shared_raw_by_external_id, since_last_commit, pending_new_opps
+            nonlocal pending_programme_company_change
+            normalized = adapter.parse(raw)
+            company = resolve_company(
+                session,
+                normalized.company_name,
+                normalized.company_domain,
+                logo_hint_url=normalized.company_logo_url,
+            )
+            company_state = inspect(company, raiseerr=False)
+            if company_state is not None and company_state.attrs.domain.history.has_changes():
+                pending_changed_slugs.update(
+                    session.scalars(
+                        select(models.Opportunity.slug).where(
+                            models.Opportunity.company_id == company.id
+                        )
+                    )
+                )
+                if not pending_programme_company_change:
+                    pending_programme_company_change = (
+                        session.scalar(
+                            select(models.Programme.id)
+                            .where(models.Programme.company_id == company.id)
+                            .limit(1)
+                        )
+                        is not None
+                    )
+            if shared_raw_by_external_id is None:
+                shared_raw_by_external_id = load_source_raw_listings(session, source_id)
+            if company.id not in board_states:
+                board_states[company.id] = load_board_state(
+                    session,
+                    source_id,
+                    company.id,
+                    shared_raw_by_external_id,
+                )
+            board_state = board_states[company.id]
+
+            if source_label in GOVERNMENT_NOTICE_SOURCES:
+                previous_raw = board_state.raw_by_external_id.get(raw.external_id)
+                previous = (
+                    board_state.opportunities_by_id.get(previous_raw.opportunity_id)
+                    if previous_raw is not None
+                    else None
+                )
+                if previous is not None and reopen_government_extension(
+                    previous, str(source_label), normalized.deadline
+                ):
+                    pending_changed_slugs.add(previous.slug)
+
+            _opportunity, is_new = ingest_one(
+                session,
+                board_state,
+                source_id,
+                company.id,
+                raw,
+                normalized,
+                seen_opportunity_ids=seen_opportunity_ids,
+                changed_slugs=pending_changed_slugs,
+            )
+            since_last_commit += 1
+            batch.append(raw)
+            if is_new:
+                pending_new_opps += 1
+
+        def discard_batch() -> list[RawListing]:
+            nonlocal board_states, shared_raw_by_external_id, since_last_commit
+            nonlocal pending_new_opps, pending_programme_company_change
+            _rollback_quietly(session)
+            # Same reasoning as crawl_company_board: a rollback can
+            # leave board_states referencing objects (including newly
+            # resolved companies) that were pending in this same
+            # uncommitted batch and are now invalid/detached. Clear
+            # the whole cache rather than risk a later listing
+            # touching one.
+            board_states = {}
+            shared_raw_by_external_id = None
+            since_last_commit = 0
+            pending_new_opps = 0
+            pending_changed_slugs.clear()
+            pending_programme_company_change = False
+            discarded = list(batch)
+            batch.clear()
+            return discarded
+
+        def note_error(exc: Exception, external_id: str | None) -> None:
+            result["errors"] += 1
+            _emit(f"    listing error ({external_id}): {_describe(exc)}")
+
+        def ingest_one_by_one(raws: list[RawListing]) -> None:
+            for raw in raws:
+                try:
+                    ingest(raw)
+                    commit_batch()
+                except Exception as exc:
+                    discard_batch()
+                    note_error(exc, raw.external_id)
 
         for raw in raw_listings:
             if stop_now():
@@ -1297,90 +1429,22 @@ def crawl_aggregator(
                 result["status"] = "partial"
                 break
             try:
-                normalized = adapter.parse(raw)
-                company = resolve_company(
-                    session,
-                    normalized.company_name,
-                    normalized.company_domain,
-                    logo_hint_url=normalized.company_logo_url,
-                )
-                company_state = inspect(company, raiseerr=False)
-                if company_state is not None and company_state.attrs.domain.history.has_changes():
-                    pending_changed_slugs.update(
-                        session.scalars(
-                            select(models.Opportunity.slug).where(
-                                models.Opportunity.company_id == company.id
-                            )
-                        )
-                    )
-                    if not pending_programme_company_change:
-                        pending_programme_company_change = (
-                            session.scalar(
-                                select(models.Programme.id)
-                                .where(models.Programme.company_id == company.id)
-                                .limit(1)
-                            )
-                            is not None
-                        )
-                if shared_raw_by_external_id is None:
-                    shared_raw_by_external_id = load_source_raw_listings(session, source_id)
-                if company.id not in board_states:
-                    board_states[company.id] = load_board_state(
-                        session,
-                        source_id,
-                        company.id,
-                        shared_raw_by_external_id,
-                    )
-                board_state = board_states[company.id]
-
-                if source_label in GOVERNMENT_NOTICE_SOURCES:
-                    previous_raw = board_state.raw_by_external_id.get(raw.external_id)
-                    previous = (
-                        board_state.opportunities_by_id.get(previous_raw.opportunity_id)
-                        if previous_raw is not None
-                        else None
-                    )
-                    if previous is not None and reopen_government_extension(
-                        previous, str(source_label), normalized.deadline
-                    ):
-                        pending_changed_slugs.add(previous.slug)
-
-                _opportunity, is_new = ingest_one(
-                    session,
-                    board_state,
-                    source_id,
-                    company.id,
-                    raw,
-                    normalized,
-                    seen_opportunity_ids=seen_opportunity_ids,
-                    changed_slugs=pending_changed_slugs,
-                )
-                since_last_commit += 1
-                if is_new:
-                    pending_new_opps += 1
+                ingest(raw)
                 if since_last_commit >= BATCH_SIZE:
                     commit_batch()
             except Exception as exc:
-                _rollback_quietly(session)
-                # Same reasoning as crawl_company_board: a rollback can
-                # leave board_states referencing objects (including newly
-                # resolved companies) that were pending in this same
-                # uncommitted batch and are now invalid/detached. Clear
-                # the whole cache rather than risk a later listing
-                # touching one.
-                board_states = {}
-                shared_raw_by_external_id = None
-                since_last_commit = 0
-                pending_new_opps = 0
-                pending_changed_slugs.clear()
-                pending_programme_company_change = False
-                result["errors"] += 1
-                _emit(
-                    f"    listing error ({raw.external_id}): {type(exc).__name__}: {exc}",
-                )
+                # One bad listing must not cost the others in its batch.
+                others = [item for item in discard_batch() if item is not raw]
+                if others:
+                    ingest_one_by_one([*others, raw])
+                else:
+                    note_error(exc, raw.external_id)
 
         if since_last_commit > 0:
-            commit_batch()
+            try:
+                commit_batch()
+            except Exception:
+                ingest_one_by_one(discard_batch())
 
         # Bulk last_seen_at stamp, mirroring crawl_company_board. Ids from a
         # rolled-back batch are harmless here: the row simply does not exist,
@@ -1470,7 +1534,7 @@ def _refresh_prestige_matches(engine) -> dict[str, object] | None:
             result = match_prestige(session)
     except Exception as exc:
         _emit(
-            "WARNING: prestige match after crawl failed: " f"{type(exc).__name__}: {exc}",
+            f"WARNING: prestige match after crawl failed: {_describe(exc)}",
         )
         return None
 
@@ -1938,7 +2002,9 @@ def _run_aggregator_phase(
                 )
             except Exception as exc:
                 _rollback_quietly(session)
-                _emit(f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {exc}")
+                _emit(
+                    f"ERROR: {adapter_key} aggregator crawl raised unexpectedly: {_describe(exc)}"
+                )
                 continue
             programme_company_changed |= bool(result.get("programme_company_changed"))
             _emit(f"{adapter_key} (aggregator): {result}")

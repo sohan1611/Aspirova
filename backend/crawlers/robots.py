@@ -8,6 +8,9 @@ import httpx
 
 from crawlers.common import USER_AGENT
 
+# A longer pause between pages cannot fit in a crawl, so the site is left alone.
+MAX_CRAWL_DELAY_SECONDS = 60.0
+
 
 class RobotsCache:
     def __init__(self, request: Callable[[str], httpx.Response]) -> None:
@@ -25,6 +28,8 @@ class RobotsCache:
         policy = self._hosts[origin]
         if policy is None:
             return "unreachable"
+        if self.delay(url) > MAX_CRAWL_DELAY_SECONDS:
+            return "disallowed"
         return "allowed" if policy is True or policy.can_fetch(USER_AGENT, url) else "disallowed"
 
     def delay(self, url: str) -> float:

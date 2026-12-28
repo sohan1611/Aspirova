@@ -55,6 +55,9 @@ CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
 DISPLAY_PREFIXES = {"$CAD": "CA$", "$AUD": "A$", "$SGD": "S$", "$INR": "₹"}
 
 
+_MIN_CASH, _MAX_CASH = Decimal("0.01"), Decimal(10**15)
+
+
 def _positive_cash(value: Any) -> Decimal | None:
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
@@ -63,7 +66,8 @@ def _positive_cash(value: Any) -> Decimal | None:
     ):
         return None
     amount = Decimal(str(value).strip())
-    return amount if amount.is_finite() and amount > 0 else None
+    # "1e999999999" is a valid number whose digits would fill the memory.
+    return amount if amount.is_finite() and _MIN_CASH <= amount < _MAX_CASH else None
 
 
 def _format_amount(amount: Decimal, currency: str) -> str:

@@ -9,6 +9,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from core import models
 from core.config import get_settings
 from core.pay_format import format_pay
+from core.textclean import has_control_characters
 from core.timeutil import as_utc
 
 BRAND = "#0b4fd6"
@@ -59,10 +60,13 @@ def _shorten(value: str, limit: int) -> str:
 
 
 def _http_url(value: str | None) -> str | None:
+    url = (value or "").strip()
+    if has_control_characters(url):
+        return None
     try:
-        parsed = urlsplit((value or "").strip())
+        parsed = urlsplit(url)
         if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
-            return value.strip()
+            return url
     except ValueError:
         pass
     return None

@@ -319,7 +319,7 @@ def inspect_homepage(
             continue
         if not icon:
             continue
-        sizes = re.findall(r"(\d+)x(\d+)", str(link.get("sizes", "")), re.IGNORECASE)
+        sizes = re.findall(r"\b(\d{1,5})x(\d{1,5})\b", str(link.get("sizes", "")), re.IGNORECASE)
         area = max((int(width) * int(height) for width, height in sizes), default=0)
         icons.append((area, icon))
     icons.sort(key=lambda item: item[0], reverse=True)
@@ -327,7 +327,7 @@ def inspect_homepage(
         element.decompose()
     visible = soup.get_text(" ", strip=True)
     visible_prefix = visible.encode("utf-8")[:5120].decode("utf-8", errors="ignore")
-    strong_marker = _STRONG_PARKED_PATTERN.search(title) or _STRONG_PARKED_PATTERN.search(
+    strong_marker = _STRONG_PARKED_PATTERN.search(title[:500]) or _STRONG_PARKED_PATTERN.search(
         visible_prefix
     )
     weak_marker = _WEAK_PARKED_PATTERN.search(title) or (

@@ -8,11 +8,12 @@ listing explicitly refers to that location. No company, AI or network signals ta
 import re
 from html import unescape
 
+from core.scan_text import SCAN_LIMIT, replace_tags, scan_text
+
 ELIGIBILITY_FACTS_VERSION = 3  # DISC-06: remote restrictions and work authorization
 STAGES = frozenset({"school", "undergraduate", "postgraduate", "doctoral", "recent_graduate"})
-SCAN_LIMIT = 60_000
 
-_YEARS = r"20\d{2}(?:\s*(?:/|,|&|\band\b|\bor\b)\s*20\d{2})*"
+_YEARS = r"20\d{2}(?:\s*(?:/|,|&|\band\b|\bor\b)\s*20\d{2}){0,12}"
 _BATCH_PATTERNS = (
     re.compile(rf"\b(?P<years>{_YEARS})\s+(?:batches|batch|pass[ -]?outs?|graduates?)\b", re.I),
     re.compile(
@@ -33,7 +34,7 @@ def graduation_batches(text: str) -> list[int]:
     Unsupported ranges and qualified/negative phrases stay unknown rather than
     silently becoming an exhaustive set or a positive eligibility claim.
     """
-    text = unescape(re.sub(r"<[^>]*>", " ", text))
+    text = scan_text(unescape(replace_tags(text[:SCAN_LIMIT], " ")))
     years: set[int] = set()
     for pattern in _BATCH_PATTERNS:
         for match in pattern.finditer(text):
@@ -109,7 +110,8 @@ _PG = (
 )
 _PHD = r"(?:ph\.?\s?d\.?|doctoral|doctorate|doctor\s+of\s+philosophy)"
 _LEVEL = rf"(?:{_PHD}|{_UG}|{_PG}|advanced)"
-_LEVEL_ITEM = rf"{_LEVEL}(?:['’]s)?(?:\s+(?:degree|program(?:me)?|studies))?"
+# Atomic: "master's" must match one way only, or a long list doubles the work per item.
+_LEVEL_ITEM = rf"(?>{_LEVEL})(?:['’]s)?(?:\s+(?:degree|program(?:me)?|studies))?"
 _LEVEL_CHAIN = rf"{_LEVEL_ITEM}(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:an?\s+)?{_LEVEL_ITEM})*"
 _PURSUING = re.compile(
     rf"\b(?:currently\s+)?(?:pursuing|pursing|enrolled|enrollment|enrolment|studying|working\s+towards?)"
@@ -118,9 +120,10 @@ _PURSUING = re.compile(
     rf"(?P<levels>{_LEVEL_CHAIN})(?:['’]s)?\s*(?:degree|program(?:me)?|studies|course)?",
     re.I,
 )
+_AUDIENCE_ITEM = rf"(?:{_LEVEL_ITEM}|undergraduates|postgraduates|masters)"
 _LEVEL_STUDENTS = re.compile(
-    rf"\b(?P<levels>{_LEVEL_CHAIN}|undergraduates|postgraduates|masters)"
-    rf"(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:{_LEVEL_CHAIN}|undergraduates|postgraduates|masters))*"
+    rf"\b{_AUDIENCE_ITEM}"
+    rf"(?:\s*(?:,|/|&|\band\b|\bor\b)\s*(?:an?\s+)?{_AUDIENCE_ITEM}){{0,12}}"
     rf"(?:\s+[a-z]+){{0,2}}?\s+(?:students?|candidates?)\b",
     re.I,
 )
@@ -310,11 +313,25 @@ def _preference_sections(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
+def _without_scripts(raw: str) -> str:
+    parts, end, unclosed = [], 0, set()
+    for opening in re.finditer(r"<(script|style)\b[^>]*>", raw, re.I):
+        tag = opening[1].lower()
+        if opening.start() < end or tag in unclosed:
+            continue
+        closing = re.compile(rf"</{tag}\s*>", re.I).search(raw, opening.end())
+        if closing is None:
+            unclosed.add(tag)
+            continue
+        parts += raw[end : opening.start()], " "
+        end = closing.end()
+    return "".join(parts) + raw[end:]
+
+
 def _plain(text: str | None) -> str:
-    raw = (text or "")[:SCAN_LIMIT]
-    raw = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", raw, flags=re.I | re.S)
-    raw = re.sub(r"</?(?:p|div|li|br|h[1-6]|tr|ul|ol)\b[^>]*>", "\n", raw, flags=re.I)
-    return re.sub(r"[^\S\r\n]", " ", unescape(re.sub(r"<[^>]*>", " ", raw)))[:SCAN_LIMIT]
+    raw = _without_scripts((text or "")[:SCAN_LIMIT])
+    raw = replace_tags(raw, "\n", names="p|div|li|br|h[1-6]|tr|ul|ol")
+    return scan_text(re.sub(r"[^\S\r\n]", " ", unescape(replace_tags(raw, " "))))
 
 
 def _clauses(text: str):
@@ -1229,11 +1246,12 @@ def _clause_regions(clause: str, *, boilerplate: bool) -> list[str]:
     regions = set()
     for match in [] if boilerplate else _REMOTE_PREFIX.finditer(clause):
         regions.update(_geography(clause[match.end() :]))
+    anywhere = re.search(r"\bsituated\s+anywhere\s+in\s+the\s+country\b", clause, re.I)
     for match in _GEO_ITEM.finditer(clause):
         after = clause[match.end() :]
         if re.match(r"\s+residents?\s+only\b|\s+locals?\s+only\b", after, re.I):
             regions.update(_geography(match.group()))
-        if re.search(r"\bsituated\s+anywhere\s+in\s+the\s+country\b", clause, re.I):
+        if anywhere:
             regions.update(_geography(match.group(), countries_only=True))
     culture = re.search(r"\b(?:culture|remote-first|values|perks?|benefits?)\b", clause, re.I)
     if (
@@ -1272,8 +1290,10 @@ def _clause_work_authorizations(
         tail = re.sub(r"^\s+(?:in|for)\s+", "", clause[match.end() :], flags=re.I)
         countries = _geography(tail, countries_only=True)
         if not countries:
-            for country_match in _GEO_ITEM.finditer(clause[: match.start()]):
-                if not clause[country_match.end() : match.start()].strip():
+            # Only a country right before the phrase counts, so read no further back.
+            before = clause[max(0, match.start() - 400) : match.start()]
+            for country_match in _GEO_ITEM.finditer(before):
+                if not before[country_match.end() :].strip():
                     countries = _geography(country_match.group(), countries_only=True)
         if not countries and re.match(r"^(?:that|this)\s+(?:location|country)\b", tail, re.I):
             countries = _referenced_location_country(location)

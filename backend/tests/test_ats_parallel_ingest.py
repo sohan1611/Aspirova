@@ -282,7 +282,10 @@ def test_worker_exception_preserves_committed_slugs_and_other_boards(monkeypatch
     assert Counter(ran) == Counter(company.slug for company in companies)
     assert notified == [{f"committed-{company.slug}" for company in companies}]
     assert sum(session.rollbacks for session in sessions) == 1
-    assert "ERROR: company-3 crawl raised unexpectedly: board exploded" in capsys.readouterr().out
+    assert (
+        "ERROR: company-3 crawl raised unexpectedly: RuntimeError: board exploded"
+        in capsys.readouterr().out
+    )
 
 
 def test_coverage_keeps_board_order_including_failed_fetches(monkeypatch, capsys):
@@ -387,13 +390,13 @@ def test_parallel_gate_records_once_then_drains_before_printing(
     ) in output
 
 
-@pytest.mark.parametrize("listing_count, expected_new", [(27, 25), (52, 27)])
+@pytest.mark.parametrize("listing_count", [27, 52])
 @pytest.mark.parametrize("error_kind", ["deadlock", "timeout", "integrity"])
-def test_batch_commit_errors_roll_back_reload_and_preserve_prior_commits(
-    monkeypatch, listing_count, expected_new, error_kind
+def test_batch_commit_errors_roll_back_reload_and_save_the_batch_again(
+    monkeypatch, listing_count, error_kind
 ):
     # Fail the second commit: either a full 25-listing batch or the trailing
-    # short batch. Neither may discard the first committed batch's slugs.
+    # short batch. Neither may lose the first batch's slugs or its own listings.
     failure = (
         IntegrityError("commit", {}, UniqueViolation("unique violation"))
         if error_kind == "integrity"
@@ -458,9 +461,9 @@ def test_batch_commit_errors_roll_back_reload_and_preserve_prior_commits(
     assert session.rollbacks == 1
     assert len(reloads) == 2
     assert result["status"] == "partial"
-    assert result["errors"] == 1
-    assert result["new_opps"] == result["changed_slugs"] == len(changed) == expected_new
-    assert {str(index) for index in range(25)} <= changed
+    assert result["errors"] == 0
+    assert result["new_opps"] == result["changed_slugs"] == listing_count
+    assert changed == {str(index) for index in range(listing_count)}
 
 
 def test_final_seen_update_error_uses_batch_rollback_reload(monkeypatch):

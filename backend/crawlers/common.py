@@ -9,6 +9,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import random
 import re
 from collections.abc import Callable, Iterable
@@ -18,7 +19,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 USER_AGENT = (
     "AspirovaBot/0.1 (+https://github.com/sohan1611/Aspirova; student project, contact via repo)"
@@ -28,6 +29,9 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 15.0
 DEFAULT_RETRY_BASE_DELAY_SECONDS = 2.0
 DEFAULT_RETRY_MAX_DELAY_SECONDS = 60.0
 DEFAULT_RETRY_JITTER_SECONDS = 0.5
+# A site may ask for any wait. A longer one ends the request instead: the whole
+# crawl stops after ten minutes without progress (crawlers/watchdog.py).
+MAX_RETRY_AFTER_SECONDS = 120.0
 RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 LIST_ITEM_START = "\ue000"
 LIST_ITEM_END = "\ue001"
@@ -108,7 +112,15 @@ def request_with_retries(
             )
 
         terminal_reason = f"http_{response.status_code}"
-        if attempts_made >= max_attempts:
+        delay = _retry_delay_seconds(
+            response,
+            retry_number=attempts_made,
+            base_delay_seconds=base_delay_seconds,
+            max_delay_seconds=max_delay_seconds,
+            jitter_seconds=jitter_seconds,
+            now=now,
+        )
+        if attempts_made >= max_attempts or delay > MAX_RETRY_AFTER_SECONDS:
             return RetriedResponse(
                 response=response,
                 attempts_made=attempts_made,
@@ -117,16 +129,7 @@ def request_with_retries(
             )
 
         retry_reasons.append(terminal_reason)
-        sleeper(
-            _retry_delay_seconds(
-                response,
-                retry_number=attempts_made,
-                base_delay_seconds=base_delay_seconds,
-                max_delay_seconds=max_delay_seconds,
-                jitter_seconds=jitter_seconds,
-                now=now,
-            )
-        )
+        sleeper(delay)
 
     return RetriedResponse(
         response=None,
@@ -170,7 +173,8 @@ def retry_after_seconds(
         return None
 
     try:
-        return max(float(retry_after), 0.0)
+        seconds = float(retry_after)
+        return max(seconds, 0.0) if math.isfinite(seconds) else None
     except ValueError:
         pass
 
@@ -220,10 +224,13 @@ def parse_epoch_or_iso_datetime(value: Any) -> datetime | None:
     """Like parse_iso_datetime, but also accept a Unix timestamp in seconds or
     milliseconds, as a number or a string of digits."""
     if isinstance(value, (int, float)):
-        timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(timestamp, tz=UTC)
+        try:
+            timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
+            return datetime.fromtimestamp(timestamp, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
     text = as_text(value)
-    if text.isdigit():
+    if text.isdecimal() and len(text) <= 20:
         return parse_epoch_or_iso_datetime(int(text))
     return parse_iso_datetime(text)
 
@@ -243,9 +250,50 @@ def build_listings(
     for item in items:
         try:
             listings.append(build_one(item))
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            OverflowError,
+            OSError,  # a date outside what this system can represent
+            RecursionError,
+        ) as exc:
             logger.warning("skipping malformed %s listing: %s", source_slug, exc)
     return listings
+
+
+_BLOCK_TAGS = frozenset(
+    ("p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "tr")
+)
+
+
+def _marked_text(soup: BeautifulSoup) -> str:
+    """The page's text, with line breaks and list-item marks at tag boundaries.
+
+    One pass over the tree. Adding the marks to the tree itself searched the
+    whole depth below each tag, so a few thousand unclosed tags took minutes."""
+    parts: list[str] = []
+    open_tags = [("", iter(soup.contents))]
+    while open_tags:
+        name, children = open_tags[-1]
+        node = next(children, None)
+        if node is None:
+            open_tags.pop()
+            if name == "li":
+                parts.append(LIST_ITEM_END)
+            elif name in _BLOCK_TAGS:
+                parts.append("\n")
+        elif isinstance(node, Tag):
+            if node.name == "br":
+                parts.append("\n")
+                continue
+            if node.name == "li":
+                parts.append(f"{LIST_ITEM_START}- ")
+            open_tags.append((node.name, iter(node.contents)))
+        elif type(node) in soup.interesting_string_types:  # not comments or scripts
+            parts.append(node)
+    return "".join(parts)
 
 
 def extract_text(raw_html: str | None) -> str:
@@ -258,36 +306,10 @@ def extract_text(raw_html: str | None) -> str:
         return ""
     unescaped = html.unescape(raw_html)
     soup = BeautifulSoup(unescaped, "html.parser")
-
-    for tag in soup.find_all("br"):
-        tag.replace_with("\n")
-    list_items = soup.find_all("li")
-    for tag in list_items:
-        tag.insert(0, f"{LIST_ITEM_START}- ")
-        tag.append(LIST_ITEM_END)
-    block_tags = [
-        "p",
-        "div",
-        "section",
-        "article",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "tr",
-    ]
-    for tag in soup.find_all(block_tags):
-        tag.append("\n")
-
-    text = soup.get_text()
-    if list_items:
-        text = re.sub(
-            rf"\s*{re.escape(LIST_ITEM_END)}\s*{re.escape(LIST_ITEM_START)}",
-            "\n",
-            text,
-        )
+    text = _marked_text(soup)
+    if soup.find("li"):
+        # (?<!\s) starts at the first blank of a run only, not at each one.
+        text = re.sub(rf"(?<!\s)\s*{LIST_ITEM_END}\s*{LIST_ITEM_START}", "\n", text)
         text = text.replace(LIST_ITEM_START, "").replace(LIST_ITEM_END, "\n")
     text = re.sub(r"(?:\r?\n){3,}", "\n\n", text)
     return "\n".join(line.rstrip() for line in text.splitlines()).strip()

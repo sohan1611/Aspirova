@@ -18,9 +18,8 @@ from pathlib import Path
 from time import sleep
 from typing import Any, Literal
 
-import httpx
-
 from core.adapters import NormalizedListing, RawListing
+from core.public_http import public_client
 from crawlers.common import (
     USER_AGENT,
     build_http_timeout,
@@ -56,7 +55,7 @@ class CuratedEventsAdapter:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleeper: Callable[[float], None] = sleep,
     ) -> None:
-        self._client = httpx.Client(
+        self._client = public_client(
             timeout=build_http_timeout(timeout),
             headers={"User-Agent": USER_AGENT},
         )

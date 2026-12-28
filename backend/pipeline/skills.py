@@ -113,7 +113,7 @@ def _has_tool_excel(haystack: str) -> bool:
         if EXCEL_VERB_CONTINUATION_PATTERN.search(haystack[match.end() :]):
             continue
 
-        prefix = haystack[: match.start()].rstrip()
+        prefix = haystack[max(0, match.start() - 60) : match.start()].rstrip()
         previous_word_match = re.search(r"[a-z]+$", prefix, re.ASCII)
         if previous_word_match is not None and previous_word_match.group(0) in EXCEL_VERB_PRECEDERS:
             continue

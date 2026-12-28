@@ -1,5 +1,6 @@
 """Devfolio aggregator adapter using its public hackathon API."""
 
+import re
 from datetime import UTC, datetime
 from time import sleep
 from typing import Any, Literal
@@ -375,8 +376,9 @@ def _theme_names(value: Any) -> list[str]:
 
 
 def _apply_url(record: dict[str, Any]) -> str:
+    # The slug becomes the host name, so a slash in it would open another site.
     slug = as_text(record.get("slug"))
-    if not slug:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
         return ""
     return f"https://{slug}.{_BASE_APPLY_HOST}"
 

@@ -98,7 +98,8 @@ def rasterize_svg(content: bytes) -> bytes | None:
     )
     if "\\" in styles or re.search(r"@import", styles, re.IGNORECASE):
         return None
-    for match in re.finditer(r"url\s*\((.*?)\)", styles, re.IGNORECASE | re.DOTALL):
+    styles = styles[: styles.rfind(")") + 1]  # a reference needs its closing bracket
+    for match in re.finditer(r"url\s*\(([^)]*)\)", styles, re.IGNORECASE):
         if not match[1].strip().strip("\"'").startswith("#"):
             return None
     return resvg_py.svg_to_bytes(svg_string=text, width=256, height=256)
