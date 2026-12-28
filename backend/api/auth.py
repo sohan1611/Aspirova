@@ -11,6 +11,7 @@ A shared HTTP client reuses connections to Supabase across requests.
 """
 
 import logging
+import re
 import unicodedata
 import uuid
 
@@ -24,6 +25,10 @@ from core import models
 from core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+# Three base64url parts. Anything else is not a token, and some characters could
+# not even be sent on to Supabase.
+_JWT = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}")
 
 # Renders FOR KEY SHARE (see get_current_user).
 _KEY_SHARE = {"read": True, "key_share": True}
@@ -68,7 +73,7 @@ def get_current_user(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
     token = authorization.split(" ", 1)[1]
-    if len(token) > 8_192 or token.count(".") != 2 or not all(token.split(".")):
+    if len(token) > 8_192 or not _JWT.fullmatch(token):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     settings = get_settings()

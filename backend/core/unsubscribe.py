@@ -150,8 +150,8 @@ def verify_token(token: str) -> tuple[str, str] | None:
 
     expected = hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:_SIG_LENGTH]
     # Constant time: a timing oracle here would let a signature be recovered
-    # byte by byte.
-    if not hmac.compare_digest(expected, signature):
+    # byte by byte. As bytes, because comparing text refuses accented letters.
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
         return None
 
     return user_id, preference_key
