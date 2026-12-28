@@ -153,7 +153,11 @@ In `crawlers/runner.py`, `run_tier` is the outline of steps 2 and 3: `_load_work
 boards and aggregators (stalest first), `_run_ats_phase` prefetches and ingests the ATS boards under the
 ATS budget, and `_run_aggregator_phase` crawls one aggregator at a time, with
 `_aggregator_source_budget` deciding each one's share of the group budget. One board is crawled by
-`crawl_company_board`, one aggregator by `crawl_aggregator`.
+`crawl_company_board`, one aggregator by `crawl_aggregator`. When the fetched listings are the same as
+last time, `_confirm_unchanged_board` or `_confirm_unchanged_aggregator` marks them as seen and the crawl
+ends there. The two stay separate because they may reopen different closed listings: a board any it sees
+again, an aggregator only for the sources allowed to (`FULL_INVENTORY_SOURCES`, and the rolling feeds for
+their own time-limit closures). Neither overrides a founder's withdrawal or a passed deadline.
 
 In `pipeline/liveness.py`, `check_listing_liveness` is the outline of step 5's check: it selects
 candidates, `_workday_sweeps` groups listings on the same Workday board into one list sweep, and
