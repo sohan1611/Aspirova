@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from core.destination_facts import public_host
 from core.posting_dates import PostedAtKind
-from core.textclean import storable
+from core.textclean import link_text, storable
 
 # Far above any real listing. Postgres refuses to index a longer text, and one
 # refused listing would leave its whole source marked incomplete.
@@ -30,7 +30,7 @@ class RawListing(BaseModel):
     @model_validator(mode="after")
     def _payload_can_be_stored(self) -> "RawListing":
         self.external_id = storable(self.external_id)
-        self.source_url = storable(self.source_url)
+        self.source_url = link_text(storable(self.source_url))
         self.raw_payload = storable(self.raw_payload)
         return self
 
@@ -68,6 +68,8 @@ class NormalizedListing(BaseModel):
         listing is still ingested, so no crawl batch is rolled back and a
         full-inventory source does not read the listing as absent.
         """
+        self.apply_url = link_text(storable(self.apply_url))
+        self.source_url = link_text(storable(self.source_url))
         if public_host(self.apply_url) is None and public_host(self.source_url) is not None:
             self.apply_url = self.source_url
         return self

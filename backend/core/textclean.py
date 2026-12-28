@@ -7,6 +7,7 @@ from typing import Any
 import ftfy
 
 _UNSTORABLE = re.compile("[\\x00\\ud800-\\udfff]")
+_CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f]")
 
 
 def storable(value: Any) -> Any:
@@ -21,6 +22,16 @@ def storable(value: Any) -> Any:
     if isinstance(value, list):
         return [storable(item) for item in value]
     return value
+
+
+def has_control_characters(value: str) -> bool:
+    return _CONTROL.search(value) is not None
+
+
+def link_text(value: str) -> str:
+    """A link without line breaks and other control characters. Python's URL
+    parser skips them, so a checked link could still add lines to an email."""
+    return _CONTROL.sub("", value)
 
 
 def fix_text(value: str | None) -> str | None:
