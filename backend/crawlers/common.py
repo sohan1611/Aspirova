@@ -18,7 +18,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 USER_AGENT = (
     "AspirovaBot/0.1 (+https://github.com/sohan1611/Aspirova; student project, contact via repo)"
@@ -248,6 +248,39 @@ def build_listings(
     return listings
 
 
+_BLOCK_TAGS = frozenset(
+    ("p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "tr")
+)
+
+
+def _marked_text(soup: BeautifulSoup) -> str:
+    """The page's text, with line breaks and list-item marks at tag boundaries.
+
+    One pass over the tree. Adding the marks to the tree itself searched the
+    whole depth below each tag, so a few thousand unclosed tags took minutes."""
+    parts: list[str] = []
+    open_tags = [("", iter(soup.contents))]
+    while open_tags:
+        name, children = open_tags[-1]
+        node = next(children, None)
+        if node is None:
+            open_tags.pop()
+            if name == "li":
+                parts.append(LIST_ITEM_END)
+            elif name in _BLOCK_TAGS:
+                parts.append("\n")
+        elif isinstance(node, Tag):
+            if node.name == "br":
+                parts.append("\n")
+                continue
+            if node.name == "li":
+                parts.append(f"{LIST_ITEM_START}- ")
+            open_tags.append((node.name, iter(node.contents)))
+        elif type(node) in soup.interesting_string_types:  # not comments or scripts
+            parts.append(node)
+    return "".join(parts)
+
+
 def extract_text(raw_html: str | None) -> str:
     """Strips HTML to plain text. html.unescape() first recovers markup a
     source may have HTML-entity-double-encoded (Greenhouse's `content`
@@ -258,36 +291,10 @@ def extract_text(raw_html: str | None) -> str:
         return ""
     unescaped = html.unescape(raw_html)
     soup = BeautifulSoup(unescaped, "html.parser")
-
-    for tag in soup.find_all("br"):
-        tag.replace_with("\n")
-    list_items = soup.find_all("li")
-    for tag in list_items:
-        tag.insert(0, f"{LIST_ITEM_START}- ")
-        tag.append(LIST_ITEM_END)
-    block_tags = [
-        "p",
-        "div",
-        "section",
-        "article",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "tr",
-    ]
-    for tag in soup.find_all(block_tags):
-        tag.append("\n")
-
-    text = soup.get_text()
-    if list_items:
-        text = re.sub(
-            rf"\s*{re.escape(LIST_ITEM_END)}\s*{re.escape(LIST_ITEM_START)}",
-            "\n",
-            text,
-        )
+    text = _marked_text(soup)
+    if soup.find("li"):
+        # (?<!\s) starts at the first blank of a run only, not at each one.
+        text = re.sub(rf"(?<!\s)\s*{LIST_ITEM_END}\s*{LIST_ITEM_START}", "\n", text)
         text = text.replace(LIST_ITEM_START, "").replace(LIST_ITEM_END, "\n")
     text = re.sub(r"(?:\r?\n){3,}", "\n\n", text)
     return "\n".join(line.rstrip() for line in text.splitlines()).strip()
