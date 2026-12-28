@@ -5,6 +5,8 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlparse, urlsplit
 
+from core.textclean import has_control_characters
+
 JOB_BOARD_HOSTS = frozenset(
     {
         "lever.co",
@@ -242,7 +244,7 @@ def http_url(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if not text:
+    if not text or has_control_characters(text):
         return None
     try:
         parts = urlsplit(text)

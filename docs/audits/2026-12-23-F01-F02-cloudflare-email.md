@@ -73,11 +73,21 @@ To undo a step, remove its group from `EMAIL_CLOUDFLARE_GROUPS`. New emails go b
 
 If Cloudflare declines the digest, Amazon SES would cost about $2 a month for the same volume.
 
-## Not proven yet
+## Capacity test, 28 December
 
-- No real email has been sent through Cloudflare.
-- Its starting daily limit is not published. The founder has asked for 1,000 a day.
-- F01 needs seven days in a row with no important email delayed, and a capacity test at twice the forecast. Both need the live switch.
+The forecast is one digest a day for every account, about 365. Twice that is 730.
+
+- On the live runs of 24 to 27 December, 74 or 75 digests took 714 to 849 seconds, about 10.6 seconds each. Almost all of it is the trip between GitHub and the database: 42 statements per email.
+- The digest job stopped after 1,200 seconds, so four runs a day could reach about 440 readers. It now stops after 3,000 seconds, about 280 readers a run.
+- Run on a local copy with 85,564 listings, 730 made-up readers, a budget of 1,000 and no real sending. Stopping after 110 emails a run served 440 of 730 in four runs. Stopping after 280 served all 730 in three. Nobody was served twice and nothing failed.
+
+This proves the job, not the sending allowance. `EMAIL_DAILY_BUDGET` is still 85, and the monthly allowance that is included covers about 95 a day. Reaching every reader daily needs a higher budget, or fewer readers after the consent cut-off on 22 January.
+
+## State on 28 December
+
+- Alerts moved on 24 December, account email on 28 December. Supabase sign-in and reset email moved the same day. Test emails of both kinds reached the founder's Gmail inbox.
+- Digests for readers with a stored yes use Cloudflare from the 28 December run. All other digests stay on Resend.
+- Still open: seven days in a row with no important email delayed (24 to 27 December were healthy), and then removing Resend.
 
 ## Tests
 

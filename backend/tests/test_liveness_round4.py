@@ -51,7 +51,7 @@ def mock_http(monkeypatch, respond):
     monkeypatch.setattr(liveness, "public_dns", lambda *_: True)
     monkeypatch.setattr(liveness, "sleep", lambda _: None)
     monkeypatch.setattr(
-        liveness.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+        liveness, "public_client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
     )
 
 

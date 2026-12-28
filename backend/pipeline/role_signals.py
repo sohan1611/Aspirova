@@ -1,8 +1,10 @@
 """Conservative role metadata from explicit listing text; no I/O or AI."""
 
 import re
+from itertools import islice
 
 from core.pay_format import monthly_inr_equivalent
+from core.scan_text import scan_text
 
 _SENTENCES = re.compile(r"[\n\r]+|(?<=[.!?])\s+")
 # "Paid media budgets of $500k+" names a marketing channel, not the role's pay.
@@ -106,6 +108,9 @@ _DURATION = re.compile(
     r"(?P<months_end>\d{1,2})\s+months?\b",
     re.I,
 )
+# Far more than any pay table on one line. Each amount rereads the text before it.
+_MAX_AMOUNTS = 200
+_AMOUNT_CONTEXT = 2000
 _DURATION_EXCLUDE = re.compile(r"\b(?:over|tenure|vesting|leave)\b", re.I)
 _EURO_COUNTRIES = frozenset("AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split())
 _LOCAL_CURRENCY = {"IN": "INR", "US": "USD", "GB": "GBP", "CA": "CAD", "AU": "AUD", "SG": "SGD"}
@@ -165,7 +170,7 @@ def has_foreign_currency_amount(text: str) -> bool:
     """Whether a recognized unsupported currency is attached to an amount."""
     return any(
         _FOREIGN_CURRENCY_TOKEN.search(amount.group())
-        for sentence in _SENTENCES.split(text)
+        for sentence in _SENTENCES.split(scan_text(text))
         for amount in _AMOUNTS.finditer(sentence)
     )
 
@@ -222,15 +227,18 @@ def _compensation(text: str, category: str | None, country: str | None) -> dict 
         stipend = bool(_STIPEND.search(sentence))
         if stipend and _BENEFIT.search(sentence):
             continue
-        amounts = list(_AMOUNTS.finditer(sentence))
+        amounts = list(islice(_AMOUNTS.finditer(sentence), _MAX_AMOUNTS))
         previous_end = 0
         for amount in amounts:
-            before = sentence[: amount.start()]
-            label = _PARENTHETICAL.sub("", sentence[previous_end : amount.start()])
+            context_start = max(0, amount.start() - _AMOUNT_CONTEXT)
+            before = sentence[context_start : amount.start()]
+            label = _PARENTHETICAL.sub(
+                "", sentence[max(previous_end, context_start) : amount.start()]
+            )
             previous_end = amount.end()
             pay_words = list(_PAY_WORD.finditer(before))
             pay_word = pay_words[-1] if pay_words else None
-            close_pay_word = pay_word is not None and amount.start() - pay_word.end() <= 80
+            close_pay_word = pay_word is not None and len(before) - pay_word.end() <= 80
             context = before + amount.group()
             after = sentence[amount.end() : amount.end() + 24]
             monthly_range = (
@@ -296,7 +304,7 @@ def role_signals(
     title: str | None, description: str | None, category: str | None, country: str | None
 ) -> dict:
     """Return only signals explicitly supported by the role's text."""
-    title, description = title or "", description or ""
+    title, description = scan_text(title), scan_text(description)
     text = f"{title}\n{description}"
     result = {}
     compensation = _compensation(text, category, country)

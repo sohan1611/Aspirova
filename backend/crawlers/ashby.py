@@ -16,6 +16,7 @@ import httpx
 
 from core.adapters import NormalizedListing, RawListing
 from core.posting_dates import posting_date_fields
+from core.textclean import without_pictures
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings, content_hash
 from core.normalize import classify_category
 
@@ -77,18 +78,25 @@ class AshbyAdapter:
 
         listings = build_listings(
             jobs,
-            lambda job: RawListing(
-                source_slug=self.source_slug,
-                external_id=job["id"],
-                source_url=job["jobUrl"],
-                content_hash=content_hash(job),
-                raw_payload=job,
-            ),
+            self._raw_listing,
             source_slug=self.source_slug,
         )
         if len(listings) != len(jobs):
             self.last_board_state = "error"
         return listings
+
+    def _raw_listing(self, job: dict) -> RawListing:
+        # Before the hash, so a listing stored with its pictures counts as changed.
+        for field in ("descriptionPlain", "descriptionHtml"):
+            if job.get(field):
+                job[field] = without_pictures(job[field])
+        return RawListing(
+            source_slug=self.source_slug,
+            external_id=job["id"],
+            source_url=job["jobUrl"],
+            content_hash=content_hash(job),
+            raw_payload=job,
+        )
 
     def parse(self, raw: RawListing) -> NormalizedListing:
         job = raw.raw_payload

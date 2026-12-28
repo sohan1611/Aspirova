@@ -54,7 +54,7 @@ SOURCE_CADENCE = {
             "github_lists",
         )
     },
-    **{key: DEFAULT_CADENCE for key in ("devpost", "devfolio", "hackerearth")},
+    **{key: DEFAULT_CADENCE for key in ("devpost", "devfolio", "hackerearth", "curated_events")},
     **{
         key: Cadence(3, 30, 24, 168, 720, 240)
         for key in (

@@ -59,7 +59,7 @@ from core.summarise import (
     summarise_description,
     summary_source,
 )
-from core.textclean import fix_multiline_text, fix_text
+from core.textclean import fix_multiline_text, fix_text, without_pictures
 from pipeline.competition_signals import merge_competition_signals
 from pipeline.dedup import find_matching_opportunity
 from core.location_country import derive_country
@@ -365,6 +365,16 @@ def _blocks_canonical_writes(opportunity: models.Opportunity) -> bool:
     )
 
 
+def _fuller_description(
+    opportunity: models.Opportunity, normalized: NormalizedListing
+) -> str | None:
+    """The longer of the stored and the new description. Pictures pasted into a
+    stored one don't count, and go."""
+    stored = without_pictures(opportunity.description_raw)
+    new = normalized.description_raw or ""
+    return new if len(new) > len(stored or "") else stored
+
+
 def _content_change_diff(
     opportunity: models.Opportunity,
     normalized: NormalizedListing,
@@ -382,9 +392,7 @@ def _content_change_diff(
     lock, tag delete, re-extraction, embedding reset. That pushed the ATS step
     past its budget (crawl 44703841666).
     """
-    description = opportunity.description_raw
-    if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
-        description = normalized.description_raw
+    description = _fuller_description(opportunity, normalized)
     values: dict[str, object] = {}
     if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
         title = normalized.title
@@ -611,8 +619,9 @@ def _take_longer_description(
 ) -> bool:
     """Keep the longer description and re-derive what depends on it. Returns
     whether the description changed."""
-    if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
-        opportunity.description_raw = normalized.description_raw
+    description = _fuller_description(opportunity, normalized)
+    if description != opportunity.description_raw:
+        opportunity.description_raw = description
         opportunity.skills = extract_opportunity_skills(
             opportunity.title,
             opportunity.description_raw or "",
@@ -754,8 +763,7 @@ def _refresh_linked_opportunity(
     ):
         previous_user_visible_fields = _user_visible_fields(opportunity)
         if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
-            if len(normalized.description_raw or "") > len(opportunity.description_raw or ""):
-                opportunity.description_raw = normalized.description_raw
+            opportunity.description_raw = _fuller_description(opportunity, normalized)
             opportunity.title = normalized.title
             opportunity.title_normalized = normalize_title(normalized.title)
             opportunity.location = normalized.location

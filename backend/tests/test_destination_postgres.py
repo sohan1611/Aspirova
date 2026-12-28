@@ -205,8 +205,8 @@ def test_liveness_persists_observations_through_existing_closure_path(
         return httpx.Response(code)
 
     monkeypatch.setattr(
-        liveness.httpx,
-        "Client",
+        liveness,
+        "public_client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs),
     )
     with Session(engine) as session:

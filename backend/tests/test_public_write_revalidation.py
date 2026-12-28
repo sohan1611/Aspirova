@@ -104,7 +104,7 @@ def test_catalogue_owners_notify_after_commit(monkeypatch, module, paths, landin
         monkeypatch.setattr(
             module, "refresh_calendar", lambda *a: {"errors": 0, "verification": {}}
         )
-        monkeypatch.setattr(module.httpx, "Client", lambda: nullcontext(Mock()))
+        monkeypatch.setattr(module, "public_client", lambda: nullcontext(Mock()))
         monkeypatch.setattr(
             module,
             "reconcile_calendar",

@@ -60,7 +60,7 @@ Two rules shape everything:
 | `backend/pipeline/` | What happens to data after a fetch: ingest, dedup, expiry, liveness, enrichment, notifications |
 | `backend/scripts/` | Command-line entry points run by GitHub Actions or by hand (see §6) |
 | `backend/migrations/` | Alembic migrations. The schema contract: `core/models.py` mirrors them |
-| `backend/data/` | Curated JSON: company boards, programmes, hiring calendar, taxonomy, prestige lists |
+| `backend/data/` | Curated JSON: company boards, reviewed organiser events (`curated_events.json`, which says how to add one), programmes, hiring calendar, taxonomy, prestige lists |
 | `backend/tests/` | Pytest suite (about 7,200 tests). Runs against a throwaway pgvector Postgres |
 | `frontend/app/` | Next.js App Router routes. One folder per URL |
 | `frontend/components/` | React components. `components/ui/` holds the shadcn/Radix primitives |
@@ -333,6 +333,8 @@ loaders, evaluation scripts (`*_eval.py`, `search_benchmark.py`) and founder ope
   backend schema change has exactly one place to land. Server-side list fetches go through
   `listingFetch.ts`, which validates the payload and tags it for revalidation. Query-string parsing for
   each listing page lives beside it (`feedQuery.ts`, `opportunityListingQuery.ts`, `programmesQuery.ts`).
+  What a listing page says about its status, dates and Apply button is worked out in `listingStatus.ts`, and
+  its event details in `competition.ts`; `app/opportunity/[slug]/page.tsx` only renders them.
 - **Components** (`frontend/components/`). Feature components are flat in this folder, except for the
   groups `account/`, `calendar/`, `onboarding/` and `resume/`. `ui/` holds generated shadcn primitives
   (do not hand-edit them beyond styling). The logic of the larger features is in hooks:

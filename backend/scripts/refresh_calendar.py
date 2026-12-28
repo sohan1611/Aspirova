@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 from typing import TypedDict
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
@@ -38,6 +37,7 @@ from core.hiring_calendar import (
     projection_needed,
 )
 from core.models import Programme, ProgrammeEdition
+from core.public_http import public_client
 from pipeline.programme_verification import (
     CalendarPageFetcher,
     CalendarPageResult,
@@ -412,7 +412,7 @@ def refresh_calendar(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    with httpx.Client() as client, Session(make_engine()) as session:
+    with public_client() as client, Session(make_engine()) as session:
         summary = refresh_calendar(session, CalendarPageFetcher(client))
         session.commit()
         notify_changed((), landing=False, paths=PROGRAMME_PATHS)

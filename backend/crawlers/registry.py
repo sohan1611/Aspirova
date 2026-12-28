@@ -9,6 +9,7 @@ change (Doc 02 sec 3.3, Doc 04 sec 3).
 from crawlers.amazon import AmazonAdapter
 from crawlers.arbeitnow import ArbeitnowAdapter
 from crawlers.ashby import AshbyAdapter
+from crawlers.curated_events import CuratedEventsAdapter
 from crawlers.devfolio import DevfolioAdapter
 from crawlers.devpost import DevpostAdapter
 from crawlers.drdo import DrdoAdapter
@@ -66,4 +67,5 @@ AGGREGATOR_ADAPTERS: dict[str, type] = {
     "drdo": DrdoAdapter,
     "nec_internships": NecInternshipsAdapter,
     "isro": IsroAdapter,
+    "curated_events": CuratedEventsAdapter,
 }

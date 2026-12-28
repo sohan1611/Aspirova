@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Literal, TypedDict
 
 from core.destination_facts import suspicious_apply_host
-from core.eligibility_facts import SCAN_LIMIT
+from core.scan_text import scan_text
 from core.timeutil import as_utc
 
 QUALITY_VERSION = 1
@@ -101,7 +101,7 @@ class Finding(TypedDict):
 def experience_evidence(description: str | None) -> dict:
     """Extract the first stated minimum and an actual team management duty."""
     result = {}
-    for clause in re.split(r"[\n.!?;]+", (description or "")[:SCAN_LIMIT]):
+    for clause in re.split(r"[\n.!?;]+", scan_text(description)):
         if _OPTIONAL.search(clause) or _COMPANY_EXPERIENCE.search(clause):
             continue
         minimum = _MIN_YEARS.search(clause)
@@ -194,7 +194,7 @@ def validate_listing(
     from core.role_level import classify_role_level, clearly_senior_title
 
     title = title or ""
-    description = (description or "")[:SCAN_LIMIT]
+    description = scan_text(description)
     posted = as_utc(posted_at) if posted_at is not None else None
     first_seen = as_utc(first_seen_at) if first_seen_at is not None else None
     due = as_utc(deadline) if deadline is not None else None
