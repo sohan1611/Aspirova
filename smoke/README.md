@@ -139,3 +139,7 @@ expression in Cloudflare (Security → WAF → Custom rules):
 Use a long random value, for example from `openssl rand -hex 32`, and rotate it in both
 places together. Leave the rate-limit rule alone: `test_ratelimit.py` never sends the
 header, so it still exercises that rule.
+
+The crawl, logo, calendar and enrichment jobs send the same header when they ask the site
+to refresh changed pages (`backend/pipeline/revalidate.py`). Without it, a job that lands
+on an AWS runner cannot refresh them.
