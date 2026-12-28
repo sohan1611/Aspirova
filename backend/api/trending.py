@@ -30,6 +30,10 @@ from core.redis_client import get_redis
 TRENDING_MIN_VIEWS = 3
 TRENDING_DEFAULT_LIMIT = 8
 TRENDING_MAX_LIMIT = 24
+# The site sends one view per listing per visit, but nothing makes other clients
+# do that, and /trending ranks by this number. Several students can share one
+# campus address, so an address gets a few views an hour, not one.
+VIEWS_PER_LISTING_PER_HOUR = 5
 
 router = APIRouter()
 
@@ -51,11 +55,27 @@ async def enforce_view_rate_limit(request: Request) -> None:
         )
 
 
+async def view_counts(request: Request, slug: str) -> bool:
+    result = await check_rate_limit(
+        get_redis(),
+        bucket="opportunity_view_repeat",
+        # The slug is whatever the caller sent, so bound what is kept in memory.
+        identifier=f"{client_ip(request)}:{slug[:200]}",
+        max_requests=VIEWS_PER_LISTING_PER_HOUR,
+        window_seconds=3600,
+    )
+    return result.allowed
+
+
 @router.post(
     "/opportunities/{slug}/view",
     dependencies=[Depends(enforce_view_rate_limit)],
 )
-def record_opportunity_view(slug: str, db: Session = Depends(get_db)) -> dict[str, bool]:
+def record_opportunity_view(
+    slug: str, db: Session = Depends(get_db), counts: bool = Depends(view_counts)
+) -> dict[str, bool]:
+    if not counts:
+        return {"ok": True}
     try:
         opportunity_id = db.scalar(
             select(models.Opportunity.id).where(models.Opportunity.slug == slug)

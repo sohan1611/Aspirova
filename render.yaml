@@ -21,7 +21,7 @@ services:
     region: singapore
     plan: starter
     rootDir: backend
-    buildCommand: pip install uv && uv sync --frozen
+    buildCommand: pip install uv==0.14.0 && uv sync --frozen
     # Prevent frontend/docs-only merges from triggering a ~1 GB dependency re-download.
     buildFilter:
       paths:

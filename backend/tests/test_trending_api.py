@@ -187,6 +187,22 @@ def test_opportunity_view_endpoint_increments_counter(
     assert count.views == 2
 
 
+def test_repeated_views_from_one_address_stop_counting(client, db_session) -> None:
+    suffix = uuid.uuid4().hex[:8]
+    company = models.Company(name=f"Repeat {suffix}", slug=f"repeat-{suffix}")
+    listings = [_opportunity(suffix, name, company) for name in ("pushed", "other")]
+    db_session.add_all([company, *listings])
+    db_session.commit()
+
+    for _ in range(trending.VIEWS_PER_LISTING_PER_HOUR + 4):
+        response = client.post(f"/opportunities/{listings[0].slug}/view")
+        assert (response.status_code, response.json()) == (200, {"ok": True})
+    client.post(f"/opportunities/{listings[1].slug}/view")
+
+    views = [db_session.get(models.OpportunityViewCount, row.id).views for row in listings]
+    assert views == [trending.VIEWS_PER_LISTING_PER_HOUR, 1]
+
+
 def test_trending_returns_qualified_roles_in_descending_view_order(
     client: TestClient,
     db_session: Session,
