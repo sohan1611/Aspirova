@@ -581,6 +581,148 @@ class DigestDraft:
         return not self.opportunities and not self.hackathons and not self.programme_updates
 
 
+@dataclass
+class _DigestContext:
+    """The facts every selection step needs about the one digest being built.
+
+    It also holds the reader's sent-alert lookup, loaded once, on first use.
+    """
+
+    session: Session
+    user: models.User
+    now: datetime
+    since: datetime
+    recent_ids: frozenset[int]
+    _sent_index: SentAlertIndex | None = None
+
+    def unannounced(self, candidates: list[models.Opportunity]) -> list[models.Opportunity]:
+        """Drop the candidates this reader was already told about."""
+        if not candidates:
+            return []
+        # At most two identity queries per reader for the entire composition,
+        # shared by followed-company, generic and hackathon candidate checks.
+        # The digest window history retains its single separate existing query.
+        if self._sent_index is None:
+            self._sent_index = load_sent_alert_index(
+                self.session,
+                self.user.id,
+                events=NEW_LISTING_EVENTS,
+                since=self.now - DIGEST_REPEAT_LOOKBACK,
+            )
+        notified = self._sent_index.already_notified(candidates)
+        return [o for o in candidates if o.id not in notified]
+
+
+def _has_eligibility_inputs(user: models.User, profile: dict, has_profile: bool) -> bool:
+    """Whether the reader told us anything a listing's requirements can be checked against."""
+    has_eligibility_details = any(
+        profile.get(key) for key in ("stage", "degree", "work_authorization")
+    )
+    return bool(
+        has_profile
+        or has_eligibility_details
+        or user.college
+        or user.graduation_year is not None
+        or chosen_country(profile)
+    )
+
+
+def _rank_with_profile(
+    context: _DigestContext,
+    country: str,
+    followed_roles: set[str],
+    opportunities: list[models.Opportunity],
+    hackathons: list[models.Opportunity],
+) -> tuple[list[models.Opportunity], list[models.Opportunity], dict[int, dict]]:
+    """Order the roles: followed companies, then profile matches, then the fallback.
+
+    Returns every role in that order, for the caller to cut to the digest's size;
+    the hackathons; and the reason for each profile match by listing id. Roles
+    the reader's profile rules out are gone from both lists.
+    """
+    matched, profile_evidence, blocked_roles = _profile_recent_opportunities(
+        context.session, context.user, context.since, context.now, context.recent_ids, country
+    )
+    opportunities = [o for o in opportunities if role_key(o) not in blocked_roles]
+    hackathons = [o for o in hackathons if role_key(o) not in blocked_roles]
+    followed = [o for o in opportunities if role_key(o) in followed_roles]
+    slots = DIGEST_GENERIC_SAMPLE_SIZE - len(followed)
+    followed_keys = {role_key(o) for o in followed}
+    matched = context.unannounced([o for o in matched if role_key(o) not in followed_keys])[:slots]
+    profile_reasons = _profile_pick_reasons(
+        context.session, context.user, matched, profile_evidence
+    )
+    matched = [o for o in matched if o.id in profile_reasons]
+    matched_keys = {role_key(o) for o in matched}
+    fallback = [o for o in opportunities if role_key(o) not in followed_keys | matched_keys]
+    return [*followed, *matched, *fallback], hackathons, profile_reasons
+
+
+def _role_reasons(
+    user: models.User,
+    opportunities: list[models.Opportunity],
+    hackathons: list[models.Opportunity],
+    followed_roles: set[str],
+    profile_reasons: dict[int, dict],
+) -> dict:
+    """One reason per role. A role in both sections keeps the reason it got first."""
+    reasons: dict = {}
+    for opportunity in [*opportunities, *hackathons]:
+        key = role_key(opportunity)
+        if key in followed_roles:
+            reason = pick_reason(opportunity, user, "company_follow", "Company you follow")
+        elif opportunity.id in profile_reasons:
+            reason = profile_reasons[opportunity.id]
+        elif opportunity in hackathons:
+            reason = pick_reason(
+                opportunity, user, "hackathon", "Still-open hackathon or competition"
+            )
+        else:
+            reason = pick_reason(
+                opportunity, user, "generic", "Recent student pick, spread across companies"
+            )
+        reasons.setdefault(key, reason)
+    return reasons
+
+
+def _reason_snapshot(
+    user: models.User, mailed: list[models.Opportunity], role_reasons: dict
+) -> dict[str, dict]:
+    """The reason and position of each mailed listing, by listing id."""
+    snapshot: dict[str, dict] = {}
+    for position, opportunity in enumerate(mailed, start=1):
+        reason = role_reasons[role_key(opportunity)]
+        # Collapse may have replaced a crawler copy. Snapshot the actual mailed
+        # row and its source evidence, while retaining the reason for the role.
+        snapshot[str(opportunity.id)] = {
+            **reason,
+            **{
+                key: value
+                for key, value in pick_reason(
+                    opportunity, user, reason["code"], reason["text"]
+                ).items()
+                if key in {"eligibility", "opportunity"}
+            },
+            "position": position,
+        }
+    return snapshot
+
+
+def _digest_subject(draft: DigestDraft) -> str:
+    """The subject line for what the digest carries. Programme updates always win."""
+    has_jobs = any(o.category not in _HACKATHON_CATEGORIES for o in draft.opportunities)
+    has_hackathons = bool(draft.hackathons) or any(
+        o.category in _HACKATHON_CATEGORIES for o in draft.opportunities
+    )
+    if draft.programme_updates:
+        return DAILY_DIGEST_SUBJECT
+    if has_jobs and has_hackathons:
+        return COMBINED_DIGEST_SUBJECT
+    if has_hackathons:
+        return HACKATHON_DIGEST_SUBJECT
+    return DAILY_DIGEST_SUBJECT
+
+
 def compose_daily_digest(
     session: Session,
     user: models.User,
@@ -592,30 +734,14 @@ def compose_daily_digest(
     """Select and render one reader's digest. Sends nothing and records nothing."""
     history = _digest_history(session, user.id, now)
     since = _digest_window_start(history, now)
-    sent_index: SentAlertIndex | None = None
+    context = _DigestContext(session, user, now, since, history.recent_ids)
 
     # Positional arguments on purpose: tests replace these selectors with
     # (session, user_id, *args) stubs.
-    def unannounced(candidates: list[models.Opportunity]) -> list[models.Opportunity]:
-        nonlocal sent_index
-        if not candidates:
-            return []
-        # At most two identity queries per reader for the entire composition,
-        # shared by followed-company, generic and hackathon candidate checks.
-        # The digest window history retains its single separate existing query.
-        if sent_index is None:
-            sent_index = load_sent_alert_index(
-                session,
-                user.id,
-                events=NEW_LISTING_EVENTS,
-                since=now - DIGEST_REPEAT_LOOKBACK,
-            )
-        notified = sent_index.already_notified(candidates)
-        return [o for o in candidates if o.id not in notified]
 
     # Reopened rows may pass the recent-ID guard; identity versions decide
     # whether this particular reader has already seen the reopening.
-    opportunities = unannounced(
+    opportunities = context.unannounced(
         _dream_company_opportunities(session, user.id, since, now, history.recent_ids)
         if include_recommendations
         else []
@@ -631,7 +757,7 @@ def compose_daily_digest(
         # user's dream company already got it as an instant alert) can leak
         # right back in here, since it's still a perfectly real, recent, active
         # opportunity as far as this second query is concerned.
-        opportunities = unannounced(
+        opportunities = context.unannounced(
             _generic_recent_opportunities(
                 session,
                 since,
@@ -644,7 +770,9 @@ def compose_daily_digest(
         )
     job_ids = {o.id for o in opportunities}
     hackathons = (
-        unannounced([o for o in picks.for_reader(history.recent_ids) if o.id not in job_ids])
+        context.unannounced(
+            [o for o in picks.for_reader(history.recent_ids) if o.id not in job_ids]
+        )
         if include_recommendations and wants(user, "hackathon_digest")
         else []
     )
@@ -653,53 +781,19 @@ def compose_daily_digest(
     programme_updates = programme_watch_updates(session, user, now)
     had_legacy_content = bool(opportunities or hackathons or programme_updates)
     has_profile = bool(profile.get("interests") or profile.get("divisions") or reader_skills(user))
-    profile_reasons: dict[int, dict] = {}
-    has_eligibility_details = any(
-        profile.get(key) for key in ("stage", "degree", "work_authorization")
-    )
-    if (
-        has_profile
-        or has_eligibility_details
-        or user.college
-        or user.graduation_year is not None
-        or chosen_country(profile)
-    ):
+    if _has_eligibility_inputs(user, profile, has_profile):
         opportunities = [o for o in opportunities if not eligibility_for(o, user).excluded]
         hackathons = [o for o in hackathons if not eligibility_for(o, user).excluded]
+    profile_reasons: dict[int, dict] = {}
     if include_recommendations and has_profile and had_legacy_content:
-        followed = [o for o in opportunities if role_key(o) in followed_roles]
-        slots = max(0, DIGEST_GENERIC_SAMPLE_SIZE - len(followed))
-        if slots:
-            matched, profile_evidence, blocked_roles = _profile_recent_opportunities(
-                session, user, since, now, history.recent_ids, country
+        # Roles at followed companies are never cut, so matches only fill free slots.
+        followed_count = sum(role_key(o) in followed_roles for o in opportunities)
+        if followed_count < DIGEST_GENERIC_SAMPLE_SIZE:
+            ranked, hackathons, profile_reasons = _rank_with_profile(
+                context, country, followed_roles, opportunities, hackathons
             )
-            opportunities = [o for o in opportunities if role_key(o) not in blocked_roles]
-            hackathons = [o for o in hackathons if role_key(o) not in blocked_roles]
-            followed = [o for o in followed if role_key(o) not in blocked_roles]
-            slots = max(0, DIGEST_GENERIC_SAMPLE_SIZE - len(followed))
-            followed_keys = {role_key(o) for o in followed}
-            matched = unannounced([o for o in matched if role_key(o) not in followed_keys])[:slots]
-            profile_reasons = _profile_pick_reasons(session, user, matched, profile_evidence)
-            matched = [o for o in matched if o.id in profile_reasons]
-            matched_keys = {role_key(o) for o in matched}
-            fallback = [o for o in opportunities if role_key(o) not in followed_keys | matched_keys]
-            opportunities = [*followed, *matched, *fallback[: slots - len(matched)]]
-    path_reasons = {}
-    for opportunity in [*opportunities, *hackathons]:
-        key = role_key(opportunity)
-        if key in followed_roles:
-            reason = pick_reason(opportunity, user, "company_follow", "Company you follow")
-        elif opportunity.id in profile_reasons:
-            reason = profile_reasons[opportunity.id]
-        elif opportunity in hackathons:
-            reason = pick_reason(
-                opportunity, user, "hackathon", "Still-open hackathon or competition"
-            )
-        else:
-            reason = pick_reason(
-                opportunity, user, "generic", "Recent student pick, spread across companies"
-            )
-        path_reasons.setdefault(key, reason)
+            opportunities = ranked[:DIGEST_GENERIC_SAMPLE_SIZE]
+    role_reasons = _role_reasons(user, opportunities, hackathons, followed_roles, profile_reasons)
     # Collapse across sections as well: a followed competition can also be a
     # shared hackathon pick. Preserve the section occupied by its winning row.
     collapsed = collapse_duplicates([*opportunities, *hackathons])
@@ -714,34 +808,8 @@ def compose_daily_digest(
     )
     if draft.empty:
         return draft
-    for position, opportunity in enumerate([*opportunities, *hackathons], start=1):
-        reason = path_reasons[role_key(opportunity)]
-        # Collapse may have replaced a crawler copy. Snapshot the actual mailed
-        # row and its source evidence, while retaining the reason for the role.
-        draft.reasons[str(opportunity.id)] = {
-            **reason,
-            **{
-                key: value
-                for key, value in pick_reason(
-                    opportunity, user, reason["code"], reason["text"]
-                ).items()
-                if key in {"eligibility", "opportunity"}
-            },
-            "position": position,
-        }
-
-    has_jobs = any(o.category not in _HACKATHON_CATEGORIES for o in opportunities)
-    has_hackathons = bool(hackathons) or any(
-        o.category in _HACKATHON_CATEGORIES for o in opportunities
-    )
-    if draft.programme_updates:
-        draft.subject = DAILY_DIGEST_SUBJECT
-    elif has_jobs and has_hackathons:
-        draft.subject = COMBINED_DIGEST_SUBJECT
-    elif has_hackathons:
-        draft.subject = HACKATHON_DIGEST_SUBJECT
-    else:
-        draft.subject = DAILY_DIGEST_SUBJECT
+    draft.reasons = _reason_snapshot(user, [*opportunities, *hackathons], role_reasons)
+    draft.subject = _digest_subject(draft)
     draft.html, draft.text = _render_digest(
         opportunities,
         unsubscribe_url(user.id, "daily_digest"),
