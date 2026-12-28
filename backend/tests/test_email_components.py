@@ -376,7 +376,9 @@ def test_auth_tokens_hardcoded_site_and_committed_templates_match():
         assert "{{ .SiteURL }}" not in html
         assert 'src="https://www.aspirova.org/logo.png"' in html
         receiving = (
-            previews.RESET_RECEIVING if slug == "reset-password" else previews.AUTH_RECEIVING
+            previews.AUTH_DETAILED_RECEIVING
+            if slug in previews.AUTH_DETAILS
+            else previews.AUTH_RECEIVING
         )
         assert escape(receiving, quote=True) in html
         assert "Button not working? Paste this link into your browser:" in html
@@ -384,20 +386,20 @@ def test_auth_tokens_hardcoded_site_and_committed_templates_match():
     assert "{{ .NewEmail }}" in previews.auth_templates()["change-email"][1]
 
 
-def test_reset_email_explains_the_link_and_reassures_without_touching_the_others():
+def test_signup_and_reset_emails_explain_the_link_and_what_to_do_if_unexpected():
     templates = previews.auth_templates()
-    subject, html, text = templates["reset-password"]
-    assert subject == "Reset your password"
-    assert ">Choose a new password</a>" in html
-    wording = [previews.RESET_BODY, previews.RESET_LINK_NOTE, *previews.RESET_REASSURANCE]
-    for line in wording:
-        assert escape(line, quote=True) in html
-        assert line in text
-    # The way out must be read before the long fallback address.
-    assert html.index("ask for this?") < html.index("Button not working?")
-    for slug in templates.keys() - {"reset-password"}:
-        for line in wording:
-            assert escape(line, quote=True) not in templates[slug][1]
+    assert previews.AUTH_DETAILS.keys() == {"confirm-signup", "reset-password"}
+    assert ">Confirm my email</a>" in templates["confirm-signup"][1]
+    assert ">Choose a new password</a>" in templates["reset-password"][1]
+    for slug, (_, html, text) in templates.items():
+        for detailed, details in previews.AUTH_DETAILS.items():
+            for line in details:
+                assert (escape(line, quote=True) in html) == (slug == detailed)
+                assert (line in text) == (slug == detailed)
+        if slug in previews.AUTH_DETAILS:
+            # The way out must be read before the long fallback address.
+            question = escape(previews.AUTH_DETAILS[slug].question, quote=True)
+            assert html.index(question) < html.index("Button not working?")
 
 
 def test_group_order_input_stability_and_existing_button_destinations():

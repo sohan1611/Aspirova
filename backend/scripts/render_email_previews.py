@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
+from typing import NamedTuple
 
 from core import models
 from core.config import get_settings
@@ -36,8 +37,8 @@ AUTH_VARIANTS = [
     (
         "confirm-signup",
         "Confirm your email",
-        "Confirm email",
-        "Confirm your email to get started on Aspirova.",
+        "Confirm my email",
+        "Welcome to Aspirova. You're one step away.",
     ),
     (
         "reset-password",
@@ -58,22 +59,38 @@ AUTH_VARIANTS = [
         "Confirm {{ .NewEmail }} as your new Aspirova email address.",
     ),
 ]
-# The reset email says more than the others: what happens next, how the link
-# behaves, and that nothing changes if the reader never asked for it. The site
-# signs in with PKCE, so a link opened in another browser cannot finish the reset.
-RESET_BODY = (
-    "We got a request to reset the password for your Aspirova account. "
-    "Use the button below to choose a new one. It only takes a minute."
-)
-RESET_LINK_NOTE = (
-    "The link works once and expires soon. "
-    "Open it in the same browser where you asked for the reset."
-)
-RESET_REASSURANCE = [
-    "Didn't ask for this?",
-    "You can ignore this email. Your password stays the same until you choose a new one.",
-]
-RESET_RECEIVING = "This is a service email about your Aspirova account."
+
+
+class AuthDetails(NamedTuple):
+    """The longer wording of the two emails the site itself triggers."""
+
+    body: str
+    link_note: str
+    question: str
+    answer: str
+
+
+# The site signs in with PKCE, so a link opened in another browser cannot finish
+# a reset, and confirms a new address there without signing the reader in.
+AUTH_DETAILS = {
+    "confirm-signup": AuthDetails(
+        "Confirm this email address to finish creating your account. Then you can save "
+        "opportunities, track your applications and get alerts for the roles you want.",
+        "The link works once and expires soon. "
+        "Open it in the browser where you signed up and you'll be signed in right away.",
+        "Didn't sign up?",
+        "You can ignore this email. The account can't be used until this address is confirmed.",
+    ),
+    "reset-password": AuthDetails(
+        "We got a request to reset the password for your Aspirova account. "
+        "Use the button below to choose a new one. It only takes a minute.",
+        "The link works once and expires soon. "
+        "Open it in the same browser where you asked for the reset.",
+        "Didn't ask for this?",
+        "You can ignore this email. Your password stays the same until you choose a new one.",
+    ),
+}
+AUTH_DETAILED_RECEIVING = "This is a service email about your Aspirova account."
 AUTH_README = """# Supabase Auth email templates
 
 Paste each HTML file into Supabase under Authentication → Emails → Templates.
@@ -178,20 +195,20 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
     # this developer-owned constant after rendering so Go tokens survive literally.
     placeholder = "https://email-template.invalid/confirmation"
     for slug, title, label, message in AUTH_VARIANTS:
-        is_reset = slug == "reset-password"
-        receiving = RESET_RECEIVING if is_reset else AUTH_RECEIVING
+        details = AUTH_DETAILS.get(slug)
+        receiving = AUTH_DETAILED_RECEIVING if details else AUTH_RECEIVING
         body = (
             f'<p class="em-ink" style="color:{INK};font-size:15px;line-height:23px;margin:0">'
-            f"{escape(RESET_BODY, quote=True)}</p>"
-            if is_reset
+            f"{escape(details.body, quote=True)}</p>"
+            if details
             else ""
         )
         reassurance = (
             f'<p class="em-ink em-card" style="color:{INK};border-top:1px solid {BORDER};'
             'font-size:14px;line-height:21px;margin:24px 0 0;padding:16px 0 0">'
-            f"<strong>{escape(RESET_REASSURANCE[0], quote=True)}</strong> "
-            f"{escape(RESET_REASSURANCE[1], quote=True)}</p>"
-            if is_reset
+            f"<strong>{escape(details.question, quote=True)}</strong> "
+            f"{escape(details.answer, quote=True)}</p>"
+            if details
             else ""
         )
         fallback = (
@@ -205,11 +222,11 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
             variant="transactional",
             greeting="Hi there,",
             summary=message,
-            preheader=f"{message} {RESET_LINK_NOTE}" if is_reset else message,
+            preheader=f"{message} {details.link_note}" if details else message,
             body_html=body,
             cta_label=label,
             cta_url=placeholder,
-            cta_note=RESET_LINK_NOTE if is_reset else None,
+            cta_note=details.link_note if details else None,
             receiving_note=receiving,
             site_url=AUTH_SITE,
             show_preferences=False,
@@ -219,8 +236,8 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
         html = html.replace(marker, reassurance + fallback + marker, 1).replace(
             placeholder, CONFIRMATION_TOKEN
         )
-        intro = f"{message}\n\n{RESET_BODY}" if is_reset else message
-        notes = f"{RESET_LINK_NOTE}\n\n{' '.join(RESET_REASSURANCE)}\n\n" if is_reset else ""
+        intro = f"{message}\n\n{details.body}" if details else message
+        notes = f"{details.link_note}\n\n{details.question} {details.answer}\n\n" if details else ""
         text = (
             f"Hi there,\n\n{intro}\n\n{label}: {CONFIRMATION_TOKEN}\n\n{notes}"
             f"Button not working? Paste this link into your browser:\n{CONFIRMATION_TOKEN}\n\n"
