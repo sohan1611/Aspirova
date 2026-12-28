@@ -27,25 +27,9 @@ import SimilarOpportunitiesList from "@/components/SimilarOpportunitiesList";
 import { splitDescriptionSections } from "@/lib/descriptionSections";
 import { getOpportunity, getSimilarOpportunities } from "@/lib/api";
 import { formatDate } from "@/lib/date";
-import { listingTimestamp, sourceDateLabel } from "@/lib/listingDates";
-import { describeApply, describeVerification, destinationFacts } from "@/lib/applyDestination";
-import {
-  competitionMode,
-  eligibilityText,
-  eventDatesText,
-  formatPrizePool,
-  participantCount,
-  prizeBreakdown,
-  teamSizeText,
-} from "@/lib/competition";
-import {
-  closedDeadlineLabel,
-  deadlineRevalidateSeconds,
-  estimatedClosedDeadlineLabel,
-  hasExpiringDeadline,
-  isDeadlinePast,
-  isListingClosed,
-} from "@/lib/deadline";
+import { competitionDetails } from "@/lib/competition";
+import { deadlineRevalidateSeconds, isListingClosed } from "@/lib/deadline";
+import { listingActionText, listingDateText, listingStatus } from "@/lib/listingStatus";
 import {
   parseDescriptionBlocks,
   type DescriptionBlock,
@@ -53,6 +37,7 @@ import {
 import { buildJobPostingJsonLd } from "@/lib/jobPostingJsonLd";
 import { formatCompensation } from "@/lib/compensation";
 import { summarizeLocation } from "@/lib/location";
+import { OPPORTUNITY_CATEGORY_LABELS } from "@/lib/opportunityCategory";
 import { safeExternalUrl } from "@/lib/safeUrl";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import { getSourceLabel } from "@/lib/sourceLabel";
@@ -68,13 +53,6 @@ export async function generateStaticParams(): Promise<{ slug: string }[]> {
 
 const loadOpportunity = cache((slug: string) => getOpportunity(slug, revalidate));
 
-const CATEGORY_LABEL: Record<string, string> = {
-  internship: "Internship",
-  job: "Job",
-  hackathon: "Hackathon",
-  competition: "Competition",
-  scholarship: "Scholarship",
-};
 const SITE_URL = "https://www.aspirova.org";
 // Organiser names can be long, and these labels include them: let them wrap on a phone.
 const SOURCE_LINK_CLASSES = "h-auto min-h-11 max-w-full whitespace-normal py-2 text-center";
@@ -134,19 +112,12 @@ export default async function OpportunityPage({ params }: PageProps) {
     notFound();
   }
 
+  const { withdrawn, closed, stale, applicationDeadline, closedLabel, staleLabel, expiryLabel } =
+    listingStatus(opportunity);
   const sourceLabel = getSourceLabel(opportunity.apply_url);
-  const withdrawn = opportunity.status === "withdrawn" || !!opportunity.safety;
   const safetySource = safeExternalUrl(opportunity.safety?.source_url);
   const applyHref = withdrawn ? null : safeExternalUrl(opportunity.apply_url);
   const canonicalUrl = opportunityUrl(opportunity.slug);
-  const expires = hasExpiringDeadline(opportunity.category);
-  const closedByDeadline =
-    expires && !!opportunity.deadline && isDeadlinePast(opportunity.deadline);
-  const closed = withdrawn || opportunity.status === "expired" || isListingClosed(
-    opportunity.closed_at,
-    opportunity.deadline,
-    opportunity.category,
-  );
   const descriptionBlocks = parseDescriptionBlocks(opportunity.description_raw);
   const sections = splitDescriptionSections(descriptionBlocks);
   const showSummary = Boolean(opportunity.summary?.trim()) && !sections.about.some(
@@ -158,62 +129,13 @@ export default async function OpportunityPage({ params }: PageProps) {
     closed,
     descriptionBlocks,
   );
-  // Preserve the Binding age flag; newer APIs add verification staleness.
-  const stale = (opportunity.is_stale || opportunity.freshness === "stale") && !closed;
-  const estimated =
-    !opportunity.closed_at &&
-    closedByDeadline &&
-    opportunity.deadline_confidence !== "explicit";
-  const closedStatusLabel = estimated
-    ? estimatedClosedDeadlineLabel(opportunity.category)
-    : closedDeadlineLabel(opportunity.category);
-  const staleStatusLabel = opportunity.is_stale
-    ? estimatedClosedDeadlineLabel(opportunity.category)
-    : "Check the source";
-  const apply = describeApply(opportunity.destination, opportunity.company?.name, destinationFacts(opportunity.destination_facts));
-  const verification = describeVerification(opportunity.destination, opportunity.company?.name, destinationFacts(opportunity.destination_facts));
-  const verifyLabel = verification.buttonLabel;
-  const expiryLabel = opportunity.deadline_confidence === "explicit"
-    ? closedDeadlineLabel(opportunity.category)
-    : estimatedClosedDeadlineLabel(opportunity.category);
-  const expiryCaption = opportunity.deadline_confidence === "explicit"
-    ? `This deadline has passed. ${verification.closedCaption}`
-    : `This estimated deadline may be wrong. ${verification.closedCaption}`;
-  const closedCaption = opportunity.closed_at || opportunity.status === "expired"
-    ? `The source listing appears to be closed. ${verification.closedCaption}`
-    : expiryCaption;
-  const applicationDeadline = expires && !closed ? opportunity.deadline : null;
-  const sourceDate = listingTimestamp(opportunity.posted_at) === null ? null : opportunity.posted_at;
-
-  const postingLabel = sourceDateLabel(opportunity.posted_at_kind);
-  const postingText = sourceDate ? `${postingLabel} ${formatDate(sourceDate, "long")}` : null;
-  const firstFoundText = `Aspirova first found this listing on ${formatDate(opportunity.first_seen_at, "long")}`;
-  const ageEvidence = postingText ?? firstFoundText;
-  const staleCaption = !opportunity.is_stale
-    ? verification.statusCaption
-    : `${ageEvidence}, over 10 months ago. Check the source for its current status. ${verification.statusCaption}`;
-  // A cached page can predate a newer check, so state the date and judge nothing.
-  const confirmationDate = listingTimestamp(opportunity.last_verified_at);
-  const confirmation = confirmationDate === null
-    ? null
-    : `Seen open at its source on ${formatDate(new Date(confirmationDate), "long")}.`;
+  const dates = listingDateText(opportunity);
+  const actions = listingActionText(opportunity, { withdrawn, closed, stale }, dates);
   const locationSummary = summarizeLocation(opportunity.location);
   const isRole = opportunity.category === "internship" || opportunity.category === "job";
   const payText = isRole ? formatCompensation(opportunity.meta) : null;
   const duration = opportunity.meta?.duration_months;
-  const isCompetition = ["hackathon", "competition", "scholarship"].includes(opportunity.category ?? "");
-  const prizes = prizeBreakdown(opportunity.meta);
-  const registered = participantCount(opportunity.meta);
-  const competitionDetails = isCompetition ? [
-    ["Prize pool", formatPrizePool(opportunity.meta)],
-    ["Prizes", prizes.length > 1 ? prizes.map(({ rank, amount }) => `${rank ? `${rank}: ` : ""}${amount}`).join(" · ") : null],
-    ["Format", competitionMode(opportunity)],
-    ["Team size", teamSizeText(opportunity.meta)],
-    ["Registered", registered !== null ? registered.toLocaleString("en-US") : null],
-    ["Open to", eligibilityText(opportunity.meta)],
-    ["Entry", typeof opportunity.meta?.is_paid === "boolean" ? opportunity.meta.is_paid ? "Paid" : "Free" : null],
-    ["Event dates", eventDatesText(opportunity.meta)],
-  ].filter(([, value]) => value !== null) : [];
+  const eventDetails = competitionDetails(opportunity);
   let similarOpportunities: OpportunityListItem[] = [];
 
   try {
@@ -298,7 +220,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                 <CampusBadge facts={opportunity.eligibility} />
                 {opportunity.category && (
                   <Badge variant="secondary" className="rounded-full text-xs px-2.5 py-1">
-                    {CATEGORY_LABEL[opportunity.category] ?? opportunity.category}
+                    {OPPORTUNITY_CATEGORY_LABELS[opportunity.category] ?? opportunity.category}
                   </Badge>
                 )}
                 {opportunity.is_remote && (
@@ -327,8 +249,8 @@ export default async function OpportunityPage({ params }: PageProps) {
                 </p>
               )}
 
-              <p className="mt-3 text-sm text-muted-foreground">{postingText ?? "Posted date unknown"}</p>
-              <p className="text-sm text-muted-foreground">{firstFoundText}</p>
+              <p className="mt-3 text-sm text-muted-foreground">{dates.posted ?? "Posted date unknown"}</p>
+              <p className="text-sm text-muted-foreground">{dates.firstFound}</p>
             </header>
             {stale && (
               <div
@@ -336,7 +258,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                 className="mt-8 max-w-3xl rounded-md border border-warning/25 bg-warning/15 px-4 py-3 text-sm leading-6 text-warning-foreground dark:text-warning"
               >
                 <p className="font-medium">{opportunity.is_stale ? "This listing is old." : "Check the source before applying."}</p>
-                <p className="mt-1 text-xs leading-5 opacity-90">{staleCaption}</p>
+                <p className="mt-1 text-xs leading-5 opacity-90">{actions.staleCaption}</p>
               </div>
             )}
 
@@ -351,20 +273,20 @@ export default async function OpportunityPage({ params }: PageProps) {
                       <span className="inline-flex min-h-11 items-center font-medium text-destructive">Listing withdrawn</span>
                     ) : closed ? (
                       <div className="flex flex-wrap items-center gap-3">
-                        <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{closedStatusLabel}</span>
+                        <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{closedLabel}</span>
                         {applyHref && (
                           <Button size="lg" variant="outline" className={SOURCE_LINK_CLASSES} asChild>
-                            <a href={applyHref} target="_blank" rel="noopener noreferrer">{withoutArrow(verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></a>
+                            <a href={applyHref} target="_blank" rel="noopener noreferrer">{withoutArrow(actions.verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></a>
                           </Button>
                         )}
                       </div>
                     ) : stale ? (
                       <div className="flex flex-wrap items-center gap-3">
-                        <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{staleStatusLabel}</span>
-                        <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" variant="outline" className={SOURCE_LINK_CLASSES}>{withoutArrow(verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
+                        <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{staleLabel}</span>
+                        <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" variant="outline" className={SOURCE_LINK_CLASSES}>{withoutArrow(actions.verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
                       </div>
                     ) : (
-                      <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" className={SOURCE_LINK_CLASSES}>{withoutArrow(apply.buttonLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
+                      <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" className={SOURCE_LINK_CLASSES}>{withoutArrow(actions.applyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
                     )}</DeadlineSwitch>
                     <BookmarkButton slug={opportunity.slug} />
                   </div>
@@ -373,12 +295,12 @@ export default async function OpportunityPage({ params }: PageProps) {
                 </div>
                 <DestinationLabel facts={opportunity.destination_facts} destination={opportunity.destination} />
                 <div className="flex flex-wrap items-center gap-x-2">
-                  {confirmation && <p className="text-xs leading-5 text-muted-foreground">{confirmation}</p>}
+                  {dates.confirmation && <p className="text-xs leading-5 text-muted-foreground">{dates.confirmation}</p>}
                   <Link href="/trust" className="text-xs underline underline-offset-4">How we check listings</Link>
                 </div>
                 <ListingEligibilityComparison facts={opportunity.eligibility} />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={expiryCaption}>{withdrawn ? "Review the safety warning above before taking any action." : closed ? closedCaption : stale ? verification.caption : apply.caption}</DeadlineSwitch></p>
+                  <p className="max-w-lg text-xs leading-5 text-muted-foreground"><DeadlineSwitch deadline={applicationDeadline} expired={actions.expiryCaption}>{actions.caption}</DeadlineSwitch></p>
                   <ReportIssueDialog opportunitySlug={opportunity.slug} />
                 </div>
               </section>
@@ -388,7 +310,7 @@ export default async function OpportunityPage({ params }: PageProps) {
                   <DeadlineBox deadlineIso={opportunity.deadline} closed={closed}>
                     <Clock className="size-4 shrink-0" aria-hidden="true" />
                     <span>
-                      {closed ? `${closedStatusLabel}:` : "Deadline:"}{" "}
+                      {closed ? `${closedLabel}:` : "Deadline:"}{" "}
                       <span className="tnum">
                         {formatDate(opportunity.deadline, "numeric")}
                       </span>
@@ -477,11 +399,11 @@ export default async function OpportunityPage({ params }: PageProps) {
                 </div>
               )}
             </article>
-            {competitionDetails.length > 0 && (
+            {eventDetails.length > 0 && (
               <section className="mt-10 rounded-lg border border-border bg-card p-6" aria-labelledby="competition-details-heading">
                 <h2 id="competition-details-heading" className="flex items-center gap-2 font-serif text-2xl font-bold"><Trophy className="size-5 text-primary" aria-hidden="true" />Event details</h2>
                 <dl className="mt-4 divide-y divide-border text-sm">
-                  {competitionDetails.map(([label, value]) => (
+                  {eventDetails.map(([label, value]) => (
                     <div key={label} className="grid min-w-0 gap-1 py-3 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-4">
                       <dt className="text-muted-foreground">{label}</dt>
                       <dd className="min-w-0 break-words [overflow-wrap:anywhere]">{value}</dd>
