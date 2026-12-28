@@ -114,3 +114,27 @@ export function eventDatesText(meta: Meta): string | null {
   if (Number.isNaN(Date.parse(start)) || Number.isNaN(Date.parse(end))) return null;
   return `${formatDate(start)}–${formatDate(end)}`;
 }
+
+/** The label and value pairs under "Event details", leaving out what the source does not say. */
+export function competitionDetails(item: {
+  category: string | null;
+  meta?: Meta;
+  is_remote: boolean | null;
+  source: string | null;
+}): [label: string, value: string][] {
+  if (!["hackathon", "competition", "scholarship"].includes(item.category ?? "")) return [];
+  const { meta } = item;
+  const prizes = prizeBreakdown(meta);
+  const registered = participantCount(meta);
+  const rows: [label: string, value: string | null][] = [
+    ["Prize pool", formatPrizePool(meta)],
+    ["Prizes", prizes.length > 1 ? prizes.map(({ rank, amount }) => `${rank ? `${rank}: ` : ""}${amount}`).join(" · ") : null],
+    ["Format", competitionMode(item)],
+    ["Team size", teamSizeText(meta)],
+    ["Registered", registered !== null ? registered.toLocaleString("en-US") : null],
+    ["Open to", eligibilityText(meta)],
+    ["Entry", typeof meta?.is_paid === "boolean" ? meta.is_paid ? "Paid" : "Free" : null],
+    ["Event dates", eventDatesText(meta)],
+  ];
+  return rows.filter((row): row is [string, string] => row[1] !== null);
+}

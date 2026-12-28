@@ -333,6 +333,8 @@ loaders, evaluation scripts (`*_eval.py`, `search_benchmark.py`) and founder ope
   backend schema change has exactly one place to land. Server-side list fetches go through
   `listingFetch.ts`, which validates the payload and tags it for revalidation. Query-string parsing for
   each listing page lives beside it (`feedQuery.ts`, `opportunityListingQuery.ts`, `programmesQuery.ts`).
+  What a listing page says about its status, dates and Apply button is worked out in `listingStatus.ts`, and
+  its event details in `competition.ts`; `app/opportunity/[slug]/page.tsx` only renders them.
 - **Components** (`frontend/components/`). Feature components are flat in this folder, except for the
   groups `account/`, `calendar/`, `onboarding/` and `resume/`. `ui/` holds generated shadcn primitives
   (do not hand-edit them beyond styling). The logic of the larger features is in hooks:
