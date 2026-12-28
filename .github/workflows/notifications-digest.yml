@@ -108,7 +108,10 @@ jobs:
     # On 2026-11-16 and 11-17 the previous shared 15-minute job limit
     # cancelled digest delivery and skipped closing-soon and saved-search alerts.
     # Give the digest a bounded run in its own job.
-    timeout-minutes: 30
+    # An email takes about 11 seconds from GitHub, so 50 minutes sends about 280
+    # and three of the day's four runs cover twice today's readers. Jobs run in
+    # parallel, so a long digest never delays an alert.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
@@ -138,7 +141,7 @@ jobs:
           EMAIL_DIGEST_RESERVE: ${{ vars.EMAIL_DIGEST_RESERVE || '10' }}
           EMAIL_ALERT_RESERVE: ${{ vars.EMAIL_ALERT_RESERVE || '3' }}
           PYTHONUNBUFFERED: "1"
-        run: uv run python -m scripts.notification_worker --digest --max-seconds 1200
+        run: uv run python -m scripts.notification_worker --digest --max-seconds 3000
 
   closing-soon:
     needs: verify-unsubscribe-key
