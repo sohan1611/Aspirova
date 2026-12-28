@@ -9,6 +9,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import random
 import re
 from collections.abc import Callable, Iterable
@@ -28,6 +29,9 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 15.0
 DEFAULT_RETRY_BASE_DELAY_SECONDS = 2.0
 DEFAULT_RETRY_MAX_DELAY_SECONDS = 60.0
 DEFAULT_RETRY_JITTER_SECONDS = 0.5
+# A site may ask for any wait. A longer one ends the request instead: the whole
+# crawl stops after ten minutes without progress (crawlers/watchdog.py).
+MAX_RETRY_AFTER_SECONDS = 120.0
 RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 LIST_ITEM_START = "\ue000"
 LIST_ITEM_END = "\ue001"
@@ -108,7 +112,15 @@ def request_with_retries(
             )
 
         terminal_reason = f"http_{response.status_code}"
-        if attempts_made >= max_attempts:
+        delay = _retry_delay_seconds(
+            response,
+            retry_number=attempts_made,
+            base_delay_seconds=base_delay_seconds,
+            max_delay_seconds=max_delay_seconds,
+            jitter_seconds=jitter_seconds,
+            now=now,
+        )
+        if attempts_made >= max_attempts or delay > MAX_RETRY_AFTER_SECONDS:
             return RetriedResponse(
                 response=response,
                 attempts_made=attempts_made,
@@ -117,16 +129,7 @@ def request_with_retries(
             )
 
         retry_reasons.append(terminal_reason)
-        sleeper(
-            _retry_delay_seconds(
-                response,
-                retry_number=attempts_made,
-                base_delay_seconds=base_delay_seconds,
-                max_delay_seconds=max_delay_seconds,
-                jitter_seconds=jitter_seconds,
-                now=now,
-            )
-        )
+        sleeper(delay)
 
     return RetriedResponse(
         response=None,
@@ -170,7 +173,8 @@ def retry_after_seconds(
         return None
 
     try:
-        return max(float(retry_after), 0.0)
+        seconds = float(retry_after)
+        return max(seconds, 0.0) if math.isfinite(seconds) else None
     except ValueError:
         pass
 
@@ -220,10 +224,13 @@ def parse_epoch_or_iso_datetime(value: Any) -> datetime | None:
     """Like parse_iso_datetime, but also accept a Unix timestamp in seconds or
     milliseconds, as a number or a string of digits."""
     if isinstance(value, (int, float)):
-        timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(timestamp, tz=UTC)
+        try:
+            timestamp = float(value) / 1000 if value > 10_000_000_000 else float(value)
+            return datetime.fromtimestamp(timestamp, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
     text = as_text(value)
-    if text.isdigit():
+    if text.isdecimal() and len(text) <= 20:
         return parse_epoch_or_iso_datetime(int(text))
     return parse_iso_datetime(text)
 
@@ -243,7 +250,15 @@ def build_listings(
     for item in items:
         try:
             listings.append(build_one(item))
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            OverflowError,
+            OSError,  # a date outside what this system can represent
+            RecursionError,
+        ) as exc:
             logger.warning("skipping malformed %s listing: %s", source_slug, exc)
     return listings
 
