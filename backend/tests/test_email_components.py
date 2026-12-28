@@ -375,10 +375,29 @@ def test_auth_tokens_hardcoded_site_and_committed_templates_match():
         assert "{{ .ConfirmationURL }}" in text
         assert "{{ .SiteURL }}" not in html
         assert 'src="https://www.aspirova.org/logo.png"' in html
-        assert escape(previews.AUTH_RECEIVING, quote=True) in html
+        receiving = (
+            previews.RESET_RECEIVING if slug == "reset-password" else previews.AUTH_RECEIVING
+        )
+        assert escape(receiving, quote=True) in html
         assert "Button not working? Paste this link into your browser:" in html
         assert (directory / f"{slug}.html").read_text(encoding="utf-8") == html
     assert "{{ .NewEmail }}" in previews.auth_templates()["change-email"][1]
+
+
+def test_reset_email_explains_the_link_and_reassures_without_touching_the_others():
+    templates = previews.auth_templates()
+    subject, html, text = templates["reset-password"]
+    assert subject == "Reset your password"
+    assert ">Choose a new password</a>" in html
+    wording = [previews.RESET_BODY, previews.RESET_LINK_NOTE, *previews.RESET_REASSURANCE]
+    for line in wording:
+        assert escape(line, quote=True) in html
+        assert line in text
+    # The way out must be read before the long fallback address.
+    assert html.index("ask for this?") < html.index("Button not working?")
+    for slug in templates.keys() - {"reset-password"}:
+        for line in wording:
+            assert escape(line, quote=True) not in templates[slug][1]
 
 
 def test_group_order_input_stability_and_existing_button_destinations():

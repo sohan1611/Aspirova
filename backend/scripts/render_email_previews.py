@@ -10,7 +10,7 @@ from pathlib import Path
 
 from core import models
 from core.config import get_settings
-from core.email_components import BODY_FONT, MUTED
+from core.email_components import BODY_FONT, BORDER, INK, MUTED
 from core.email_templates import email_layout, subscription_layout, text_footer
 from pipeline.company_alert_email import CompanyAlertGroup, render_company_alert
 from pipeline.closing_soon_alerts import render_closing_soon, render_closing_soon_text
@@ -42,8 +42,8 @@ AUTH_VARIANTS = [
     (
         "reset-password",
         "Reset your password",
-        "Reset password",
-        "Use the link below to choose a new password.",
+        "Choose a new password",
+        "Let's get you back into your account.",
     ),
     (
         "magic-link",
@@ -58,6 +58,22 @@ AUTH_VARIANTS = [
         "Confirm {{ .NewEmail }} as your new Aspirova email address.",
     ),
 ]
+# The reset email says more than the others: what happens next, how the link
+# behaves, and that nothing changes if the reader never asked for it. The site
+# signs in with PKCE, so a link opened in another browser cannot finish the reset.
+RESET_BODY = (
+    "We got a request to reset the password for your Aspirova account. "
+    "Use the button below to choose a new one. It only takes a minute."
+)
+RESET_LINK_NOTE = (
+    "The link works once and expires soon. "
+    "Open it in the same browser where you asked for the reset."
+)
+RESET_REASSURANCE = [
+    "Didn't ask for this?",
+    "You can ignore this email. Your password stays the same until you choose a new one.",
+]
+RESET_RECEIVING = "This is a service email about your Aspirova account."
 AUTH_README = """# Supabase Auth email templates
 
 Paste each HTML file into Supabase under Authentication → Emails → Templates.
@@ -162,6 +178,22 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
     # this developer-owned constant after rendering so Go tokens survive literally.
     placeholder = "https://email-template.invalid/confirmation"
     for slug, title, label, message in AUTH_VARIANTS:
+        is_reset = slug == "reset-password"
+        receiving = RESET_RECEIVING if is_reset else AUTH_RECEIVING
+        body = (
+            f'<p class="em-ink" style="color:{INK};font-size:15px;line-height:23px;margin:0">'
+            f"{escape(RESET_BODY, quote=True)}</p>"
+            if is_reset
+            else ""
+        )
+        reassurance = (
+            f'<p class="em-ink em-card" style="color:{INK};border-top:1px solid {BORDER};'
+            'font-size:14px;line-height:21px;margin:24px 0 0;padding:16px 0 0">'
+            f"<strong>{escape(RESET_REASSURANCE[0], quote=True)}</strong> "
+            f"{escape(RESET_REASSURANCE[1], quote=True)}</p>"
+            if is_reset
+            else ""
+        )
         fallback = (
             f'<p class="em-muted" style="color:{MUTED};font-size:12px;line-height:18px;'
             'overflow-wrap:anywhere">Button not working? Paste this link into your browser:<br>'
@@ -173,21 +205,26 @@ def auth_templates() -> dict[str, tuple[str, str, str]]:
             variant="transactional",
             greeting="Hi there,",
             summary=message,
-            preheader=message,
-            body_html="",
+            preheader=f"{message} {RESET_LINK_NOTE}" if is_reset else message,
+            body_html=body,
             cta_label=label,
             cta_url=placeholder,
-            receiving_note=AUTH_RECEIVING,
+            cta_note=RESET_LINK_NOTE if is_reset else None,
+            receiving_note=receiving,
             site_url=AUTH_SITE,
             show_preferences=False,
         )
-        # Keep fallback directly beneath the button, inside the white card.
+        # Keep these beneath the button, inside the white card.
         marker = '</td></tr><tr><td class="em-muted em-page"'
-        html = html.replace(marker, fallback + marker, 1).replace(placeholder, CONFIRMATION_TOKEN)
+        html = html.replace(marker, reassurance + fallback + marker, 1).replace(
+            placeholder, CONFIRMATION_TOKEN
+        )
+        intro = f"{message}\n\n{RESET_BODY}" if is_reset else message
+        notes = f"{RESET_LINK_NOTE}\n\n{' '.join(RESET_REASSURANCE)}\n\n" if is_reset else ""
         text = (
-            f"Hi there,\n\n{message}\n\n{label}: {CONFIRMATION_TOKEN}\n\n"
+            f"Hi there,\n\n{intro}\n\n{label}: {CONFIRMATION_TOKEN}\n\n{notes}"
             f"Button not working? Paste this link into your browser:\n{CONFIRMATION_TOKEN}\n\n"
-            f"{AUTH_RECEIVING}\n"
+            f"{receiving}\n"
             f"Aspirova · Every opportunity. One place. · aspirova.org ({AUTH_SITE})"
         )
         templates[slug] = (title, html, text)
