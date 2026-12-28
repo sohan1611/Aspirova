@@ -110,7 +110,7 @@ async def resend_webhook(request: Request, db: Session = Depends(get_db)) -> dic
         payload = json.loads(body)
         if not isinstance(payload, dict):
             raise ValueError("Invalid event")
-    except (ValueError, UnicodeError):
+    except (ValueError, TypeError):  # TypeError: a signature that is not ASCII
         raise HTTPException(400, "Invalid webhook signature or payload") from None
     return await run_in_threadpool(_apply_resend_webhook, db, request.headers["svix-id"], payload)
 

@@ -167,7 +167,8 @@ def _razorpay_client() -> razorpay.Client:
 class UpgradeVerificationRequest(BaseModel):
     razorpay_order_id: str = Field(max_length=256)
     razorpay_payment_id: str = Field(max_length=256)
-    razorpay_signature: str = Field(max_length=512)
+    # Razorpay's checker raises a TypeError, not "invalid", on other characters.
+    razorpay_signature: str = Field(max_length=512, pattern=r"^[!-~]+$")
 
 
 class AnnualSwitchVerificationRequest(UpgradeVerificationRequest):
@@ -603,6 +604,8 @@ async def razorpay_webhook(
         raise HTTPException(status_code=503, detail="Webhook secret not configured")
     if not x_razorpay_signature:
         raise HTTPException(status_code=400, detail="Missing signature")
+    if not x_razorpay_signature.isascii():
+        raise HTTPException(status_code=400, detail="Invalid signature")
 
     raw_body = await request.body()
     client = razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
@@ -610,7 +613,7 @@ async def razorpay_webhook(
         client.utility.verify_webhook_signature(
             raw_body.decode("utf-8"), x_razorpay_signature, settings.razorpay_webhook_secret
         )
-    except razorpay.errors.SignatureVerificationError as exc:
+    except (razorpay.errors.SignatureVerificationError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=400, detail="Invalid signature") from exc
 
     payload = await request.json()
