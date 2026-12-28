@@ -105,6 +105,19 @@ def verify_connection_guards(engine: Engine) -> None:
         )
 
 
+def require_local_database(purpose: str) -> None:
+    """Stop unless the configured database runs on this machine.
+
+    A developer's backend/.env can point at production, so anything that writes
+    or deletes made-up rows checks this before it connects.
+    """
+    if urlsplit(get_settings().database_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError(
+            f"{purpose} only runs against a database on this machine. "
+            "Set DATABASE_URL to a local test database (docs/codebase-guide.md)."
+        )
+
+
 def make_engine(**kwargs) -> Engine:
     settings = get_settings()
     transaction_mode = _resolve_transaction_mode(settings.database_url, settings.db_pool_mode)
