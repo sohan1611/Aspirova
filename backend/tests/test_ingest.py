@@ -1527,6 +1527,48 @@ def test_content_change_diff_mirrors_the_write_path(
         assert getattr(refreshed, field) == value
 
 
+@pytest.mark.parametrize(
+    ("primary", "incoming", "text", "taken"),
+    [
+        ("curated_events", "curated_events", "Shorter.", True),
+        ("curated_events", "unstop", "Much longer. " * 40, False),
+        ("devpost", "devpost", "Shorter.", False),
+        ("devpost", "unstop", "Much longer. " * 40, True),
+    ],
+)
+def test_reviewed_text_rule_holds_in_the_diff_and_in_the_write(
+    db_session: Session, seeded, primary, incoming, text, taken
+) -> None:
+    """The lock shows what _content_change_diff decided, the row what was written."""
+    source, other, company = seeded
+    sources = {primary: source, incoming: source if incoming == primary else other}
+    normalized = _normalized("Test Race", "https://race.example/", "The reviewed text.")
+    for slug, row in sources.items():
+        raw = _raw(slug, f"https://{slug}.example/", "v1").model_copy(update={"source_slug": slug})
+        opportunity, _ = _ingest(db_session, row.id, company.id, raw, normalized)
+
+    state = load_board_state(db_session, sources[incoming].id, company.id)
+    statements, stop = _statements(db_session)
+    try:
+        ingest_one(
+            db_session,
+            state,
+            sources[incoming].id,
+            company.id,
+            raw.model_copy(update={"content_hash": "v2"}),
+            normalized.model_copy(update={"description_raw": text}),
+            seen_opportunity_ids=set(),
+        )
+        db_session.flush()
+    finally:
+        stop()
+    db_session.expire_all()
+    stored = db_session.get(models.Opportunity, opportunity.id)
+    assert stored.primary_source == primary
+    assert any("FOR UPDATE" in statement for statement in statements) is taken
+    assert stored.description_raw == (text.strip() if taken else "The reviewed text.")
+
+
 def test_listing_quality_override_survives_reingest(db_session, seeded):
     from core.listing_quality import OVERRIDE_KEY, findings
     from scripts.review_listings import set_decision
