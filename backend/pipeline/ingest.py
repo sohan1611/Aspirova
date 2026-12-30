@@ -68,6 +68,9 @@ from pipeline.role_signals import merge_role_signals
 from pipeline.skills import extract_opportunity_skills
 
 RAW_LISTING_EXTERNAL_ID_CHUNK_SIZE = 500
+# Its text is written by hand after checking the organiser's page, so it is never
+# judged by length (see _fuller_description).
+REVIEWED_SOURCE = "curated_events"
 ROLE_DISPLAY_KEYS = ("compensation", "duration_months", "part_time", "job_offer", "timing")
 
 
@@ -366,12 +369,19 @@ def _blocks_canonical_writes(opportunity: models.Opportunity) -> bool:
 
 
 def _fuller_description(
-    opportunity: models.Opportunity, normalized: NormalizedListing
+    opportunity: models.Opportunity, normalized: NormalizedListing, source: str
 ) -> str | None:
     """The longer of the stored and the new description. Pictures pasted into a
-    stored one don't count, and go."""
+    stored one don't count, and go.
+
+    A reviewed event is the exception: only its own source may change the text,
+    and then the new text is taken even when it is shorter. On 2026-12-29 Unstop's
+    longer copy of Speed Demon II replaced ours and told readers to register there.
+    """
     stored = without_pictures(opportunity.description_raw)
     new = normalized.description_raw or ""
+    if opportunity.primary_source == REVIEWED_SOURCE:
+        return new if new and source == REVIEWED_SOURCE else stored
     return new if len(new) > len(stored or "") else stored
 
 
@@ -392,7 +402,7 @@ def _content_change_diff(
     lock, tag delete, re-extraction, embedding reset. That pushed the ATS step
     past its budget (crawl 44703841666).
     """
-    description = _fuller_description(opportunity, normalized)
+    description = _fuller_description(opportunity, normalized, raw.source_slug)
     values: dict[str, object] = {}
     if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
         title = normalized.title
@@ -615,11 +625,11 @@ def _user_visible_fields(opportunity: models.Opportunity) -> dict:
 
 
 def _take_longer_description(
-    opportunity: models.Opportunity, normalized: NormalizedListing
+    opportunity: models.Opportunity, normalized: NormalizedListing, source: str
 ) -> bool:
-    """Keep the longer description and re-derive what depends on it. Returns
-    whether the description changed."""
-    description = _fuller_description(opportunity, normalized)
+    """Keep the description _fuller_description picks and re-derive what depends
+    on it. Returns whether the description changed."""
+    description = _fuller_description(opportunity, normalized, source)
     if description != opportunity.description_raw:
         opportunity.description_raw = description
         opportunity.skills = extract_opportunity_skills(
@@ -658,7 +668,10 @@ def _merge_into_existing(
         )
         return None
     upgraded = _upgrade_direct_apply_url(opportunity, raw, normalized, changed_slugs)
-    if _take_longer_description(opportunity, normalized) and changed_slugs is not None:
+    if (
+        _take_longer_description(opportunity, normalized, raw.source_slug)
+        and changed_slugs is not None
+    ):
         changed_slugs.add(opportunity.slug)
     _mark_seen(session, opportunity, seen_opportunity_ids, changed_slugs)
     return upgraded
@@ -763,7 +776,9 @@ def _refresh_linked_opportunity(
     ):
         previous_user_visible_fields = _user_visible_fields(opportunity)
         if opportunity.primary_source is None or opportunity.primary_source == raw.source_slug:
-            opportunity.description_raw = _fuller_description(opportunity, normalized)
+            opportunity.description_raw = _fuller_description(
+                opportunity, normalized, raw.source_slug
+            )
             opportunity.title = normalized.title
             opportunity.title_normalized = normalize_title(normalized.title)
             opportunity.location = normalized.location
@@ -790,7 +805,7 @@ def _refresh_linked_opportunity(
                 )
             )
         else:
-            _take_longer_description(opportunity, normalized)
+            _take_longer_description(opportunity, normalized, raw.source_slug)
         current_user_visible_fields = _user_visible_fields(opportunity)
         if (
             changed_slugs is not None

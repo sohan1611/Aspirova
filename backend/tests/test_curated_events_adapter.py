@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core import models
+from core.adapters import NormalizedListing, RawListing
 from core.eligibility import is_eligible_experienced_only
 from core.freshness import DEFAULT_CADENCE, SOURCE_CADENCE
 from core.opportunity_filters import competition_filters
@@ -302,3 +303,137 @@ def test_failed_check_neither_refreshes_nor_closes_the_listing(db_source, make_a
     session.refresh(opportunity)
     assert opportunity.last_seen_at == seen_before
     assert opportunity.closed_at is None
+
+
+# Unstop listed Speed Demon II a day after we did, with a longer text that told
+# readers to register on Unstop.
+OUR_TEXT = "Test Race is a free online race in Python. Register on the organiser's own site."
+UNSTOP_TEXT = "Test Race is an online race in JavaScript. " + "Register on Unstop first. " * 20
+
+
+def _crawl_copy(session, source_key, text, *, version=1, changed_slugs=None):
+    """Crawl another platform's listing of the same event."""
+    source = session.scalar(
+        select(models.Source).where(models.Source.slug == f"test-isolation-{source_key}")
+    )
+    if source is None:
+        source = models.Source(
+            slug=f"test-isolation-{source_key}",
+            adapter_key=source_key,
+            type="aggregator",
+            crawl_tier=32000,
+            legal_status="ok",
+        )
+        session.add(source)
+        session.commit()
+    url = f"https://{source_key}.example/test-race"
+    raw = RawListing(
+        source_slug=source_key,
+        external_id="copy",
+        source_url=url,
+        content_hash=f"v{version}",
+        raw_payload={"version": version},
+    )
+
+    class Adapter:
+        def fetch(self):
+            return [raw]
+
+        def parse(self, _raw):
+            return NormalizedListing(
+                source_slug=source_key,
+                external_id="copy",
+                source_url=url,
+                title="Test Race",
+                company_name="Test Isolation Organiser",
+                location="Online",
+                is_remote=True,
+                category="hackathon",
+                description_raw=text,
+                apply_url=url,
+                deadline=datetime(2027, 1, 27, 15, tzinfo=UTC),
+                deadline_confidence="explicit",
+            )
+
+        def health(self):
+            return "ok"
+
+    result = runner.crawl_aggregator(session, source, Adapter, changed_slugs=changed_slugs)
+    assert (result["status"], result["errors"]) == ("success", 0)
+
+
+def _only_listing(session) -> models.Opportunity:
+    """The event's one listing, read back from the database."""
+    session.expire_all()
+    return session.scalars(
+        select(models.Opportunity)
+        .join(models.Company)
+        .where(models.Company.name == "Test Isolation Organiser")
+    ).one()
+
+
+def _reader_fields(session) -> dict:
+    listing = _only_listing(session)
+    return {
+        field: getattr(listing, field)
+        for field in ("description_raw", "summary", "skills", "deadline", "apply_url")
+    }
+
+
+def test_a_longer_copy_on_another_platform_leaves_the_reviewed_listing_alone(
+    db_source, make_adapter
+):
+    session, source = db_source
+    runner.crawl_aggregator(session, source, lambda: make_adapter([_event(description=OUR_TEXT)]))
+    ours = _reader_fields(session)
+    assert (ours["description_raw"], ours["skills"]) == (OUR_TEXT, ["Python"])
+    assert ours["summary"].startswith("Test Race is a free online race")
+
+    changed: set[str] = set()
+    _crawl_copy(session, "unstop", UNSTOP_TEXT, changed_slugs=changed)
+
+    assert _reader_fields(session) == ours
+    assert changed == set()
+    links = select(func.count()).where(
+        models.OpportunitySource.opportunity_id == _only_listing(session).id
+    )
+    assert session.scalar(links) == 2
+
+
+def test_a_changed_entry_puts_the_reviewed_text_back_and_it_stays(db_source, make_adapter):
+    session, source = db_source
+    runner.crawl_aggregator(session, source, lambda: make_adapter([_event(description=OUR_TEXT)]))
+    ours = _reader_fields(session)
+    _crawl_copy(session, "unstop", UNSTOP_TEXT)
+    # What the 29 December 2026 crawl left behind.
+    listing = _only_listing(session)
+    listing.description_raw = UNSTOP_TEXT
+    listing.summary = "Test Race is an online race in JavaScript"
+    listing.skills = ["JavaScript"]
+    session.commit()
+
+    changed: set[str] = set()
+    checked_again = _event(description=OUR_TEXT, checked_at="2026-12-29")
+    runner.crawl_aggregator(
+        session, source, lambda: make_adapter([checked_again]), changed_slugs=changed
+    )
+    assert _reader_fields(session) == ours
+    assert changed == {_only_listing(session).slug}
+
+    _crawl_copy(session, "unstop", UNSTOP_TEXT)
+    assert _reader_fields(session) == ours
+    _crawl_copy(session, "unstop", UNSTOP_TEXT * 2, version=2)
+    assert _reader_fields(session) == ours
+
+
+def test_two_ordinary_platforms_still_keep_the_longer_text(db_source):
+    session, _source = db_source
+    _crawl_copy(session, "devpost", OUR_TEXT)
+    _crawl_copy(session, "unstop", UNSTOP_TEXT)
+    kept = _only_listing(session)
+    assert (kept.primary_source, kept.skills) == ("devpost", ["JavaScript"])
+    assert kept.description_raw == UNSTOP_TEXT.strip()
+
+    # Not even the listing's own source may shorten it.
+    _crawl_copy(session, "devpost", OUR_TEXT, version=2)
+    assert _only_listing(session).description_raw == UNSTOP_TEXT.strip()

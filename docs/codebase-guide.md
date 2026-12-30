@@ -60,7 +60,7 @@ Two rules shape everything:
 | `backend/pipeline/` | What happens to data after a fetch: ingest, dedup, expiry, liveness, enrichment, notifications |
 | `backend/scripts/` | Command-line entry points run by GitHub Actions or by hand (see §6) |
 | `backend/migrations/` | Alembic migrations. The schema contract: `core/models.py` mirrors them |
-| `backend/data/` | Curated JSON: company boards, reviewed organiser events (`curated_events.json`, which says how to add one), programmes, hiring calendar, taxonomy, prestige lists |
+| `backend/data/` | Curated JSON: company boards, reviewed organiser events (`curated_events.json`, which says how to add one; `pipeline/ingest.py` never lets another source replace their text), programmes, hiring calendar, taxonomy, prestige lists |
 | `backend/tests/` | Pytest suite (about 7,200 tests). Runs against a throwaway pgvector Postgres |
 | `frontend/app/` | Next.js App Router routes. One folder per URL |
 | `frontend/components/` | React components. `components/ui/` holds the shadcn/Radix primitives |
