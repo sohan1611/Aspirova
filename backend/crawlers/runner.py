@@ -49,6 +49,7 @@ from crawlers.unstop import UnstopAdapter
 from pipeline.company_resolution import resolve_company
 from pipeline.expire import FULL_INVENTORY_SOURCES
 from pipeline.ingest import (
+    BoardState,
     claim_legacy_raw_listings,
     ingest_one,
     load_board_state,
@@ -669,6 +670,76 @@ def _prefetch_ats_boards(
     return prefetched
 
 
+def _confirm_unchanged_board(
+    session: Session,
+    source_id: int,
+    company: models.Company,
+    board_external_ids: list[str | None],
+    state: models.SourceState,
+    changed_slugs: set[str] | None,
+) -> None:
+    """Mark an unchanged board's listings as seen, and commit.
+
+    Rows: last_seen_at on this company's returned listings, the board's
+    last_crawled_at, and closed_at on returned listings that were closed.
+    Adds recovered pages to changed_slugs, only after the commit.
+    """
+    # The skip must still advance both freshness signals, otherwise an
+    # unchanged board looks indistinguishable from a vanished one and
+    # the expiry sweep below would retire live listings.
+    seen = select(models.RawListing.opportunity_id).where(
+        models.RawListing.source_id == source_id,
+        models.RawListing.external_id.in_(board_external_ids),
+    )
+    recovered_slugs = set() if changed_slugs is not None else None
+    _note_freshness_recoveries(session, seen, recovered_slugs)
+    session.execute(
+        update(models.Opportunity)
+        .where(
+            models.Opportunity.company_id == company.id,
+            # Only listings actually returned by this board were seen.
+            # Touching the whole company would keep migrated-board and
+            # aggregator rows fresh forever on unchanged crawls.
+            models.Opportunity.id.in_(
+                select(models.RawListing.opportunity_id).where(
+                    models.RawListing.source_id == source_id,
+                    models.RawListing.external_id.in_(board_external_ids),
+                )
+            ),
+        )
+        .values(last_seen_at=func.now())
+    )
+    state.last_crawled_at = datetime.now(timezone.utc)
+    _reopen_seen_inventory_listings(session, seen)
+    session.commit()
+    if recovered_slugs:
+        changed_slugs.update(recovered_slugs)
+
+
+def _load_board_lookup(
+    session: Session,
+    source_id: int,
+    company: models.Company,
+    board_external_ids: list[str | None],
+) -> tuple[dict[str, models.RawListing], BoardState]:
+    """Read the board's stored raw listings and the company's opportunities.
+
+    Reads only: changes no rows and does not commit.
+    """
+    raw_by_external_id = load_source_raw_listings(
+        session,
+        source_id,
+        external_ids=board_external_ids,
+    )
+    board_state = load_board_state(
+        session,
+        source_id,
+        company.id,
+        raw_by_external_id,
+    )
+    return raw_by_external_id, board_state
+
+
 def crawl_company_board(
     session: Session,
     source: models.Source,
@@ -719,6 +790,29 @@ def crawl_company_board(
     committed_changed_slugs: set[str] = set()
     outcome = {"board_state": "error", "http_status": None}
     crawl_run = None
+
+    def record_run(**extra_log: object) -> None:
+        """Write this board's crawl_runs row, as things stand now, and commit."""
+        _record_crawl_run_or_warn(
+            session,
+            company_slug,
+            base_log={
+                "company_slug": company_slug,
+                "board_token": board_token,
+                **extra_log,
+                **outcome,
+            },
+            coverage=result["coverage"],
+            failure_reason=result.get("failure_reason"),
+            source_id=source_id,
+            tier=tier,
+            started_at=started_at,
+            run=crawl_run,
+            status=result["status"],
+            listings_found=result["listings_found"],
+            new_opps=result["new_opps"],
+            errors=result["errors"],
+        )
 
     try:
         crawl_run = _begin_freshness_run(
@@ -784,56 +878,11 @@ def crawl_company_board(
             and state is not None
             and state.last_content_hash == fingerprint
         ):
-            # The skip must still advance both freshness signals, otherwise an
-            # unchanged board looks indistinguishable from a vanished one and
-            # the expiry sweep below would retire live listings.
-            seen = select(models.RawListing.opportunity_id).where(
-                models.RawListing.source_id == source_id,
-                models.RawListing.external_id.in_(board_external_ids),
+            _confirm_unchanged_board(
+                session, source_id, company, board_external_ids, state, changed_slugs
             )
-            recovered_slugs = set() if changed_slugs is not None else None
-            _note_freshness_recoveries(session, seen, recovered_slugs)
-            session.execute(
-                update(models.Opportunity)
-                .where(
-                    models.Opportunity.company_id == company.id,
-                    # Only listings actually returned by this board were seen.
-                    # Touching the whole company would keep migrated-board and
-                    # aggregator rows fresh forever on unchanged crawls.
-                    models.Opportunity.id.in_(
-                        select(models.RawListing.opportunity_id).where(
-                            models.RawListing.source_id == source_id,
-                            models.RawListing.external_id.in_(board_external_ids),
-                        )
-                    ),
-                )
-                .values(last_seen_at=func.now())
-            )
-            state.last_crawled_at = datetime.now(timezone.utc)
-            _reopen_seen_inventory_listings(session, seen)
-            session.commit()
-            if recovered_slugs:
-                run_changed_slugs.update(recovered_slugs)
             watchdog.beat(f"{activity}:unchanged-committed")
-            _record_crawl_run_or_warn(
-                session,
-                company_slug,
-                base_log={
-                    "company_slug": company_slug,
-                    "board_token": board_token,
-                    "skipped_unchanged": True,
-                    **outcome,
-                },
-                coverage=result["coverage"],
-                source_id=source_id,
-                tier=tier,
-                started_at=started_at,
-                run=crawl_run,
-                status=result["status"],
-                listings_found=result["listings_found"],
-                new_opps=result["new_opps"],
-                errors=result["errors"],
-            )
+            record_run(skipped_unchanged=True)
             return result  # change-detection skip: nothing changed since last crawl
 
         # One bulk read of this board's existing raw_listings + this
@@ -844,16 +893,8 @@ def crawl_company_board(
         # a rollback can leave it referencing pending objects (new
         # opportunities/raw_listings from earlier in the same uncommitted
         # batch) that just became invalid/detached.
-        board_raw_by_external_id = load_source_raw_listings(
-            session,
-            source_id,
-            external_ids=board_external_ids,
-        )
-        board_state = load_board_state(
-            session,
-            source_id,
-            company.id,
-            board_raw_by_external_id,
+        board_raw_by_external_id, board_state = _load_board_lookup(
+            session, source_id, company, board_external_ids
         )
         legacy_external_id = getattr(adapter, "legacy_external_id", None)
         if legacy_external_id is not None:
@@ -918,16 +959,8 @@ def crawl_company_board(
             # broke, this raises too and is caught the same way,
             # exactly like every other per-listing failure here.
             try:
-                board_raw_by_external_id = load_source_raw_listings(
-                    session,
-                    source_id,
-                    external_ids=board_external_ids,
-                )
-                board_state = load_board_state(
-                    session,
-                    source_id,
-                    company.id,
-                    board_raw_by_external_id,
+                board_raw_by_external_id, board_state = _load_board_lookup(
+                    session, source_id, company, board_external_ids
                 )
             except Exception:
                 pass
@@ -1038,21 +1071,7 @@ def crawl_company_board(
         _fail_source(session, result, activity, exc)
         outcome = {**outcome, "board_state": "error"}
 
-    _record_crawl_run_or_warn(
-        session,
-        company_slug,
-        base_log={"company_slug": company_slug, "board_token": board_token, **outcome},
-        coverage=result["coverage"],
-        failure_reason=result.get("failure_reason"),
-        source_id=source_id,
-        tier=tier,
-        started_at=started_at,
-        run=crawl_run,
-        status=result["status"],
-        listings_found=result["listings_found"],
-        new_opps=result["new_opps"],
-        errors=result["errors"],
-    )
+    record_run()
     return result
 
 
@@ -1109,6 +1128,99 @@ def _reopen_seen_inventory_listings(session: Session, seen_ids: list[int] | Sele
         )
         .values(closed_at=None, last_seen_at=func.now(), meta=meta_without_closed_reason())
     )
+
+
+def _confirm_unchanged_aggregator(
+    session: Session,
+    source_id: int,
+    source_label: str,
+    raw_listings: list[RawListing],
+    state: models.SourceState,
+    changed_slugs: set[str] | None,
+) -> None:
+    """Mark an unchanged source's listings as seen, and commit.
+
+    Rows: last_seen_at on returned listings, the source's last_crawled_at, and
+    closed_at on returned listings only where this source may reopen them.
+    Adds recovered pages to changed_slugs, only after the commit.
+    """
+    recovered_slugs = set() if changed_slugs is not None else None
+    if raw_listings:
+        # Match the ATS unchanged path, refreshing returned raw IDs only.
+        external_ids = [raw.external_id for raw in raw_listings]
+        for start in range(0, len(external_ids), 5000):
+            seen = select(models.RawListing.opportunity_id).where(
+                models.RawListing.source_id == source_id,
+                models.RawListing.external_id.in_(external_ids[start : start + 5000]),
+            )
+            _note_freshness_recoveries(session, seen, recovered_slugs)
+            session.execute(
+                update(models.Opportunity)
+                .where(models.Opportunity.id.in_(seen))
+                .values(last_seen_at=func.now())
+            )
+            if source_label in ROLLING_WINDOW_SOURCES:
+                _reopen_seen_rolling_listings(session, seen)
+            if source_label in FULL_INVENTORY_SOURCES:
+                _reopen_seen_inventory_listings(session, seen)
+    state.last_crawled_at = datetime.now(timezone.utc)
+    session.commit()
+    if recovered_slugs:
+        changed_slugs.update(recovered_slugs)
+
+
+def _note_company_change(
+    session: Session,
+    company: models.Company,
+    pending_changed_slugs: set[str],
+    programme_changed: bool,
+) -> bool:
+    """Queue the pages to refresh when a listing just changed its company's domain.
+
+    Adds the company's listing slugs to pending_changed_slugs. Returns whether
+    a programme page needs refreshing too: True stays True for the whole batch.
+    Does not commit, but its queries flush the changed company row.
+    """
+    company_state = inspect(company, raiseerr=False)
+    if company_state is not None and company_state.attrs.domain.history.has_changes():
+        pending_changed_slugs.update(
+            session.scalars(
+                select(models.Opportunity.slug).where(models.Opportunity.company_id == company.id)
+            )
+        )
+        if not programme_changed:
+            programme_changed = (
+                session.scalar(
+                    select(models.Programme.id)
+                    .where(models.Programme.company_id == company.id)
+                    .limit(1)
+                )
+                is not None
+            )
+    return programme_changed
+
+
+def _reopen_extended_notice(
+    board_state: BoardState,
+    raw: RawListing,
+    source_label: str,
+    deadline: datetime | None,
+    pending_changed_slugs: set[str],
+) -> None:
+    """Reopen a government notice whose passed deadline was extended.
+
+    Must run before ingest_one overwrites the old deadline. Changes only the
+    cached opportunity (reopen_government_extension decides) and adds its slug
+    to pending_changed_slugs. Runs no query and does not commit.
+    """
+    previous_raw = board_state.raw_by_external_id.get(raw.external_id)
+    previous = (
+        board_state.opportunities_by_id.get(previous_raw.opportunity_id)
+        if previous_raw is not None
+        else None
+    )
+    if previous is not None and reopen_government_extension(previous, source_label, deadline):
+        pending_changed_slugs.add(previous.slug)
 
 
 def crawl_aggregator(
@@ -1177,6 +1289,24 @@ def crawl_aggregator(
 
     def stop_now() -> bool:
         return _is_stop_requested(should_stop, deadline_monotonic)
+
+    def record_run(**extra_log: object) -> None:
+        """Write this source's crawl_runs row, as things stand now, and commit."""
+        _record_crawl_run_or_warn(
+            session,
+            "aggregator",
+            base_log={"aggregator": True, **extra_log},
+            coverage=result["coverage"],
+            failure_reason=result.get("failure_reason"),
+            source_id=source_id,
+            tier=tier,
+            started_at=started_at,
+            run=crawl_run,
+            status=result["status"],
+            listings_found=result["listings_found"],
+            new_opps=result["new_opps"],
+            errors=result["errors"],
+        )
 
     try:
         crawl_run = _begin_freshness_run(session, source_id, tier, started_at, {"aggregator": True})
@@ -1249,44 +1379,11 @@ def crawl_aggregator(
             and state is not None
             and state.last_content_hash == fingerprint
         ):
-            recovered_slugs = set() if changed_slugs is not None else None
-            if raw_listings:
-                # Match the ATS unchanged path, refreshing returned raw IDs only.
-                external_ids = [raw.external_id for raw in raw_listings]
-                for start in range(0, len(external_ids), 5000):
-                    seen = select(models.RawListing.opportunity_id).where(
-                        models.RawListing.source_id == source_id,
-                        models.RawListing.external_id.in_(external_ids[start : start + 5000]),
-                    )
-                    _note_freshness_recoveries(session, seen, recovered_slugs)
-                    session.execute(
-                        update(models.Opportunity)
-                        .where(models.Opportunity.id.in_(seen))
-                        .values(last_seen_at=func.now())
-                    )
-                    if source_label in ROLLING_WINDOW_SOURCES:
-                        _reopen_seen_rolling_listings(session, seen)
-                    if source_label in FULL_INVENTORY_SOURCES:
-                        _reopen_seen_inventory_listings(session, seen)
-            state.last_crawled_at = datetime.now(timezone.utc)
-            session.commit()
-            if recovered_slugs:
-                run_changed_slugs.update(recovered_slugs)
-            watchdog.beat(f"{activity}:unchanged-committed")
-            _record_crawl_run_or_warn(
-                session,
-                "aggregator",
-                base_log={"aggregator": True, "skipped_unchanged": True},
-                coverage=result["coverage"],
-                source_id=source_id,
-                tier=tier,
-                started_at=started_at,
-                run=crawl_run,
-                status=result["status"],
-                listings_found=result["listings_found"],
-                new_opps=result["new_opps"],
-                errors=result["errors"],
+            _confirm_unchanged_aggregator(
+                session, source_id, source_label, raw_listings, state, changed_slugs
             )
+            watchdog.beat(f"{activity}:unchanged-committed")
+            record_run(skipped_unchanged=True)
             return result  # change-detection skip: nothing changed since last crawl
 
         shared_raw_by_external_id: dict[str, models.RawListing] | None = None
@@ -1334,24 +1431,9 @@ def crawl_aggregator(
                 normalized.company_domain,
                 logo_hint_url=normalized.company_logo_url,
             )
-            company_state = inspect(company, raiseerr=False)
-            if company_state is not None and company_state.attrs.domain.history.has_changes():
-                pending_changed_slugs.update(
-                    session.scalars(
-                        select(models.Opportunity.slug).where(
-                            models.Opportunity.company_id == company.id
-                        )
-                    )
-                )
-                if not pending_programme_company_change:
-                    pending_programme_company_change = (
-                        session.scalar(
-                            select(models.Programme.id)
-                            .where(models.Programme.company_id == company.id)
-                            .limit(1)
-                        )
-                        is not None
-                    )
+            pending_programme_company_change = _note_company_change(
+                session, company, pending_changed_slugs, pending_programme_company_change
+            )
             if shared_raw_by_external_id is None:
                 shared_raw_by_external_id = load_source_raw_listings(session, source_id)
             if company.id not in board_states:
@@ -1364,16 +1446,9 @@ def crawl_aggregator(
             board_state = board_states[company.id]
 
             if source_label in GOVERNMENT_NOTICE_SOURCES:
-                previous_raw = board_state.raw_by_external_id.get(raw.external_id)
-                previous = (
-                    board_state.opportunities_by_id.get(previous_raw.opportunity_id)
-                    if previous_raw is not None
-                    else None
+                _reopen_extended_notice(
+                    board_state, raw, str(source_label), normalized.deadline, pending_changed_slugs
                 )
-                if previous is not None and reopen_government_extension(
-                    previous, str(source_label), normalized.deadline
-                ):
-                    pending_changed_slugs.add(previous.slug)
 
             _opportunity, is_new = ingest_one(
                 session,
@@ -1510,21 +1585,7 @@ def crawl_aggregator(
         # Retirement reads coverage, so ingestion failures must also fail closed.
         result["coverage"] = result["coverage"] | {"status": "partial"}
 
-    _record_crawl_run_or_warn(
-        session,
-        "aggregator",
-        base_log={"aggregator": True},
-        coverage=result["coverage"],
-        failure_reason=result.get("failure_reason"),
-        source_id=source_id,
-        tier=tier,
-        started_at=started_at,
-        run=crawl_run,
-        status=result["status"],
-        listings_found=result["listings_found"],
-        new_opps=result["new_opps"],
-        errors=result["errors"],
-    )
+    record_run()
     return result
 
 
