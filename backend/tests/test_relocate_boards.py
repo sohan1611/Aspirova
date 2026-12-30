@@ -123,3 +123,17 @@ def test_unexpected_current_pair_is_a_conflict_without_network(session, company)
     result = relocation.relocate_boards(session, relocations=move, apply=True, verifier=verifier)
     assert result["ledger"].startswith("conflict:")
     assert company.ats_board_id == "unreviewed"
+
+
+def test_board_name_in_a_workable_link_is_not_identity_evidence():
+    renamed = Company(slug="coldquanta", name="Infleqtion", domain="infleqtion.com")
+    job = RawListing(
+        source_slug="workable",
+        external_id="A1",
+        source_url="https://apply.workable.com/infleqtion/j/A1",
+        content_hash="fixture",
+        raw_payload={"title": "Accountant", "url": "https://apply.workable.com/infleqtion/j/A1"},
+    )
+    candidate = BoardCandidate("Infleqtion", "workable", "infleqtion", "infleqtion.com")
+    verification = Verification(candidate, True, "ok", 1, listings=(job,))
+    assert not relocation.posting_confirms_company(verification, renamed)

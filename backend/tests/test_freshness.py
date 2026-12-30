@@ -249,6 +249,31 @@ def test_rescue_requires_same_posting_title_and_path(location, body, same):
     assert result.get("same_posting", False) == same
 
 
+@pytest.mark.parametrize(
+    "host,robots,same",
+    [
+        ("jobs.lever.co", '<meta name="robots" content="noindex">', False),
+        ("jobs.eu.lever.co", '<meta name="robots" content="noindex">', False),
+        ("jobs.lever.co", "", True),
+        # Other sites use noindex for their own reasons, so it proves nothing there.
+        ("example.org", '<meta name="robots" content="noindex">', True),
+    ],
+)
+def test_rescue_ignores_the_page_of_a_job_lever_no_longer_lists(host, robots, same):
+    body = f"<head>{robots}</head><h1>Software Engineer Intern</h1><a>Apply for this job</a>"
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+    ) as client:
+        result = inspect_destination(
+            f"https://{host}/example/jobs/1",
+            client,
+            expected_title="Software Engineer Intern",
+            resolve=lambda *_: True,
+        )
+    assert result["status"] == "alive"
+    assert result["same_posting"] == same
+
+
 @pytest.fixture
 def db_session(engine):
     with engine.connect() as connection:

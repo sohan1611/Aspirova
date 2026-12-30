@@ -1,6 +1,6 @@
 """Move audited ATS boards after verifying live inventory and company identity.
 
-Dry-run by default. --apply writes only the seven reviewed relocations; an
+Dry-run by default. --apply writes only the reviewed relocations; an
 unexpected current board is a conflict, never an invitation to overwrite it.
 """
 
@@ -39,6 +39,9 @@ RELOCATIONS = (
     Relocation("clickhouse", "greenhouse", "clickhouse", "ashby", "clickhouse"),
     Relocation("amplitude", "greenhouse", "amplitude", "ashby", "amplitude"),
     Relocation("webflow", "greenhouse", "webflow", "ashby", "webflow"),
+    # Renamed from ColdQuanta. The old board answers 404 and its job links redirect here
+    # (checked 2026-12-28), so the job codes stay the same.
+    Relocation("coldquanta", "workable", "coldquanta", "workable", "infleqtion"),
 )
 
 
@@ -49,7 +52,7 @@ def _posting_texts(value: object) -> Iterable[str]:
         host = urlsplit(value).hostname if value.startswith(("http://", "https://")) else None
         if host and any(
             host == domain or host.endswith(f".{domain}")
-            for domain in ("ashbyhq.com", "smartrecruiters.com")
+            for domain in ("ashbyhq.com", "smartrecruiters.com", "workable.com")
         ):
             return
         yield extract_text(value)
