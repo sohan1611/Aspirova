@@ -61,5 +61,12 @@
     "status": 200,
     "sha256": "75b3e1e2eac9b7110145fbc2e9efd45744200f76bd2bcea9145939203ea349b0",
     "original_sample": "nec-5.html"
+  },
+  {
+    "url": "https://necouncil.gov.in/nec-internship-applications",
+    "observed_utc": "2026-12-30T12:10:50+00:00",
+    "status": 200,
+    "sha256": "11dc962cb667e005b8f4c00ce5d01f029949404f5a80f82667d7cefaba9f287a",
+    "original_sample": "nec-2026-12-30.html"
   }
 ]

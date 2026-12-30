@@ -8,6 +8,8 @@ Adapter slugs: `meity_careers`, `nic_dii`, `drdo`, `nec_internships`, `isro`.
 Fixtures deliberately preserve MeitY's conflicting NIELIT due dates and missing
 ACF, NIC's programme-end discrepancy and exact inline registration dates, DRDO's
 CASDIC extension and selected/retired-consultant notices, and NEC's intake links.
+`nec-unlinked.html` is NEC's page on 30 December 2026: a "Sl No." column was added and
+the title is no longer a link. `nec.html` is the earlier layout.
 
 Date-only application cutoffs use 23:59:59 IST; date-only publication uses
 midnight IST. DRDO's generic card End Date remains inferred. Missing/conflicting

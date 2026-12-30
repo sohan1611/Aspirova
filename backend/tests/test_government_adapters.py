@@ -318,6 +318,119 @@ def test_drdo_and_nec_pagination_is_not_ignored(monkeypatch):
         assert source.health() == "degraded"
 
 
+def nec_records(monkeypatch, name="nec-unlinked.html", old="", new="", detail=None):
+    page = fixture(name)
+    if old:
+        assert old in page
+        page = page.replace(old, new)
+    overrides = {"nec.html": page} | ({"nec-detail.html": detail} if detail else {})
+    source, requests = adapter(monkeypatch, NecInternshipsAdapter, overrides=overrides)
+    return source, source.fetch(), [r.url.path for r in requests]
+
+
+def test_nec_unlinked_layout_keeps_the_notice(monkeypatch):
+    _, (before,), _ = nec_records(monkeypatch, "nec.html")
+    source, (row,), paths = nec_records(monkeypatch)
+    assert source.health() == "ok", source.coverage()
+    assert source.coverage()["expected_total"] == 1
+    assert paths == ["/robots.txt", "/nec-internship-applications"]
+    assert row.external_id == before.external_id == "winter-2026"
+    for field in ("title", "deadline", "confidence", "company"):
+        assert row.raw_payload[field] == before.raw_payload[field]
+    assert row.raw_payload["meta"]["attachments"] == before.raw_payload["meta"]["attachments"]
+    assert len(row.raw_payload["meta"]["attachments"]) == 3
+    # No link to follow, so the public table is the notice's address.
+    assert row.source_url == "https://necouncil.gov.in/nec-internship-applications"
+    assert source.parse(row).deadline == datetime(2026, 11, 30, 23, 59, 59, tzinfo=gov.IST)
+
+
+def test_nec_columns_are_found_by_heading(monkeypatch):
+    _, (plain,), _ = nec_records(monkeypatch, "nec.html")
+    page = fixture("nec.html")
+    # One more column on each side of the title, with a link of its own.
+    page = page.replace("<tr> <th", "<tr> <th>Year</th> <th>Office</th> <th", 1)
+    page = page.replace(
+        "<tr> <td", '<tr> <td>2026</td> <td><a href="/office">Shillong</a></td> <td'
+    )
+    page = page.replace('class="cols-3"', 'class="cols-5"')
+    source, _ = adapter(monkeypatch, NecInternshipsAdapter, overrides={"nec.html": page})
+    (row,) = source.fetch()
+    assert row == plain
+
+
+NEC_ROW = "<tr> <td"
+NEC_PDF_DIRECTORY = "/sites/default/files/2026-11/"
+
+
+@pytest.mark.parametrize("name", ["nec.html", "nec-unlinked.html"])
+@pytest.mark.parametrize(
+    "old,new,error",
+    [
+        ("<table", "<div", "missing NEC intake table"),
+        (">Title</th>", ">Notice</th>", "missing NEC intake table"),
+        (">Downloads/Details</th>", ">Files</th>", "missing NEC intake table"),
+        (">Registration/Login</th>", ">Login title</th>", "missing NEC intake table"),
+        (NEC_ROW, "<tr> <td>extra</td> <td", "malformed NEC intake"),
+        ("Last date to apply is 30th November 2026", "", "missing NEC application deadline"),
+        ("winter session", "session", "NEC intake session"),
+        ("</body>", '<a rel="next" href="?page=1">Next</a></body>', "NEC pagination"),
+    ],
+)
+def test_nec_page_it_cannot_understand_fails_loudly(monkeypatch, name, old, new, error):
+    source, rows, _ = nec_records(monkeypatch, name, old, new)
+    assert rows == []
+    assert source.health() == "degraded"
+    assert source.coverage()["status"] == "partial"
+    assert error in source.coverage()["details"]["error"]
+
+
+@pytest.mark.parametrize("name", ["nec.html", "nec-unlinked.html"])
+def test_nec_row_count_limits(monkeypatch, name):
+    page = fixture(name)
+    start, end = page.index("<tbody>") + len("<tbody>"), page.index("</tbody>")
+    row = page[start:end]
+    for rows, error in (
+        ("", "empty/truncated"),
+        (row * 7, "empty/truncated"),
+        (row * 2, "duplicate"),
+    ):
+        source, found, _ = nec_records(monkeypatch, name, row, rows)
+        assert found == []
+        assert error in source.coverage()["details"]["error"]
+
+
+@pytest.mark.parametrize("name", ["nec.html", "nec-unlinked.html"])
+def test_nec_two_intake_tables_are_ambiguous(monkeypatch, name):
+    page = fixture(name)
+    table = page[page.index("<table") : page.index("</table>") + len("</table>")]
+    source, rows, _ = nec_records(monkeypatch, name, table, table + table)
+    assert rows == []
+    assert "missing NEC intake table" in source.coverage()["details"]["error"]
+
+
+def test_nec_unlinked_notice_needs_its_publication_directory(monkeypatch):
+    # Without it the only identity left is the table's own address, which the
+    # next session's notice would share.
+    source, rows, _ = nec_records(monkeypatch, "nec-unlinked.html", NEC_PDF_DIRECTORY, "/files/")
+    assert rows == []
+    assert "missing NEC notice identity" in source.coverage()["details"]["error"]
+
+
+@pytest.mark.parametrize(
+    "old,new,error",
+    [
+        ("30th November 2026", "5th December 2026", "cutoff conflict"),
+        ("(Last date to apply is 30th November 2026)", "", "missing NEC application deadline"),
+        ("winter", "summer", "conflicting NEC intake session"),
+    ],
+)
+def test_nec_linked_page_must_agree_with_the_table(monkeypatch, old, new, error):
+    detail = fixture("nec-detail.html").replace(old, new)
+    source, rows, _ = nec_records(monkeypatch, "nec.html", detail=detail)
+    assert rows == []
+    assert error in source.coverage()["details"]["error"]
+
+
 def test_isro_detail_overrides_cutoff_and_closed_status(monkeypatch):
     extended, _ = adapter(
         monkeypatch,

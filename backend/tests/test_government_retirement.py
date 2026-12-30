@@ -4,17 +4,22 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import func, select
 
 from core import models
 from core.freshness import is_stale
 from core.adapters import NormalizedListing, RawListing
+from core.opportunity_filters import exclude_closed_competitions, listing_closed
 from crawlers import runner
+from crawlers.nec import NecInternshipsAdapter
 from pipeline.expire import expire_missing_opportunities
 from pipeline.ingest import ingest_one, load_board_state
 from pipeline.retirement import GOVERNMENT_NOTICE_SOURCES, retire_rolling_window_listings
+from scripts.cleanup_expired_competitions import cleanup_expired_competitions
 from tests.test_audit_retirement import _opportunity
 from tests.test_audit_retirement import board as board
 from tests.test_audit_retirement import db_session as db_session
+from tests.test_government_adapters import adapter, fixture
 
 
 @pytest.mark.parametrize("slug", sorted(GOVERNMENT_NOTICE_SOURCES))
@@ -115,3 +120,48 @@ def test_same_notice_extension_updates_and_reopens_only_deadline_closure(
     assert opportunity.id == identity
     assert opportunity.deadline == extended.deadline
     assert (opportunity.closed_at is None) is (reason is None)
+
+
+def test_nec_notice_past_its_deadline_is_never_open(db_session, monkeypatch):
+    """The council leaves a closed notice up, so each page edit recreates its row."""
+    source = models.Source(
+        slug=uuid.uuid4().hex, adapter_key="nec_internships", type="aggregator", crawl_tier=1
+    )
+    db_session.add(source)
+    db_session.flush()
+    stored = (
+        select(models.Opportunity)
+        .join(models.RawListing, models.RawListing.opportunity_id == models.Opportunity.id)
+        .where(models.RawListing.source_id == source.id)
+    )
+
+    def crawl(page):
+        nec, _ = adapter(monkeypatch, NecInternshipsAdapter, overrides={"nec.html": fixture(page)})
+        return runner.crawl_aggregator(db_session, source, lambda: nec)
+
+    def check_not_open():
+        row = db_session.scalars(stored).one()
+        assert db_session.scalars(stored.where(listing_closed())).all() == [row]
+        assert db_session.scalars(stored.where(exclude_closed_competitions())).all() == []
+        expire_missing_opportunities(db_session)
+        db_session.expire_all()
+        assert row.closed_at is not None
+
+    assert crawl("nec.html")["new_opps"] == 1
+    check_not_open()
+    # Two weeks after the deadline the row is deleted, but the notice stays listed.
+    cleanup_expired_competitions(db_session)
+    assert db_session.scalars(stored).all() == []
+    assert crawl("nec.html")["new_opps"] == 0
+    # An edited page has a new fingerprint, so the notice counts as new once more.
+    result = crawl("nec-unlinked.html")
+    assert (result["status"], result["new_opps"]) == ("success", 1)
+    check_not_open()
+    assert (
+        db_session.scalar(
+            select(func.count())
+            .select_from(models.RawListing)
+            .where(models.RawListing.source_id == source.id)
+        )
+        == 1
+    )
