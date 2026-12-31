@@ -41,6 +41,9 @@ class FakeSession:
     def commit(self) -> None:
         self.commit_calls += 1
 
+    def rollback(self) -> None:
+        pass
+
 
 class FakeRazorpaySubscription:
     def __init__(self, parent: "FakeRazorpayClient") -> None:

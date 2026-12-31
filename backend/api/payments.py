@@ -44,6 +44,7 @@ from core.gating import (
 from core.mail_recipients import lock_recipient
 from core.plans import RETIRED_PLAN_KEYS
 from core.ratelimit import check_rate_limit
+from core.razorpay_client import RazorpayNoAnswer, make_razorpay_client
 from core.redis_client import get_redis
 
 router = APIRouter()
@@ -56,6 +57,9 @@ PLAN_CHANGE_POLICY_DETAIL = (
     "Plan changes aren't supported while a subscription is active - Razorpay "
     "can't modify an active subscription. Cancel your current plan (you keep "
     "access until it ends), then subscribe to the plan you want."
+)
+PROVIDER_NOT_CONFIRMED_DETAIL = (
+    "We couldn't confirm this with the payment provider. Please try again."
 )
 
 # Razorpay subscription-lifecycle events this handler acts on -> our
@@ -161,7 +165,7 @@ def _razorpay_client() -> razorpay.Client:
     settings = get_settings()
     if not (settings.razorpay_key_id and settings.razorpay_key_secret):
         raise HTTPException(status_code=503, detail="Payments are not configured yet")
-    return razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+    return make_razorpay_client(settings.razorpay_key_id, settings.razorpay_key_secret)
 
 
 class UpgradeVerificationRequest(BaseModel):
@@ -568,14 +572,19 @@ def create_checkout(
 
     client = _razorpay_client()
     total_count = _TOTAL_COUNT_BY_BILLING.get(plan.billing, 12)
-    razorpay_sub = client.subscription.create(
-        {
-            "plan_id": plan.razorpay_plan_id,
-            "total_count": total_count,
-            "customer_notify": 1,
-            "notes": {"user_id": str(user.id), "plan_key": plan.key},
-        }
-    )
+    try:
+        razorpay_sub = client.subscription.create(
+            {
+                "plan_id": plan.razorpay_plan_id,
+                "total_count": total_count,
+                "customer_notify": 1,
+                "notes": {"user_id": str(user.id), "plan_key": plan.key},
+            }
+        )
+    except RazorpayNoAnswer as exc:
+        # A subscription made without our hearing of it is never opened, so never paid.
+        logger.exception("Razorpay did not confirm a new subscription for user %s", user.id)
+        raise HTTPException(status_code=502, detail=PROVIDER_NOT_CONFIRMED_DETAIL) from exc
 
     db.add(
         models.Subscription(
@@ -608,7 +617,7 @@ async def razorpay_webhook(
         raise HTTPException(status_code=400, detail="Invalid signature")
 
     raw_body = await request.body()
-    client = razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+    client = make_razorpay_client(settings.razorpay_key_id, settings.razorpay_key_secret)
     try:
         client.utility.verify_webhook_signature(
             raw_body.decode("utf-8"), x_razorpay_signature, settings.razorpay_webhook_secret

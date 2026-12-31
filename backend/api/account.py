@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.deps import get_db
-from api.payments import _razorpay_client
+from api.payments import PROVIDER_NOT_CONFIRMED_DETAIL, _razorpay_client
 from api.schemas import (
     AccountMe,
     AccountUpdate,
@@ -36,6 +36,7 @@ from core.eligibility_profile import merge_field_profile
 from core.email_client import send_email
 from core.gating import active_subscription_filters, active_subscription_order, get_features
 from core.ratelimit import check_rate_limit
+from core.razorpay_client import RazorpayNoAnswer
 from core.redis_client import get_redis
 from pipeline.notifications import preview_daily_digest
 
@@ -571,6 +572,10 @@ def cancel_subscription(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (razorpay.errors.GatewayError, razorpay.errors.ServerError) as exc:
         raise HTTPException(status_code=502, detail="Payment provider error") from exc
+    except RazorpayNoAnswer as exc:
+        # Razorpay may or may not have cancelled, so record nothing as cancelled.
+        logger.exception("Razorpay did not confirm cancelling subscription %s", subscription.id)
+        raise HTTPException(status_code=502, detail=PROVIDER_NOT_CONFIRMED_DETAIL) from exc
 
     subscription.cancel_at_period_end = True
     db.commit()

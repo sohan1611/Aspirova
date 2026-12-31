@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from core import models
 from core.config import get_settings
 from core.db import make_engine
+from core.razorpay_client import make_razorpay_client
 from scripts.setup_razorpay_plans import _print_razorpay_mode, _razorpay_key_mode
 
 
@@ -71,6 +72,9 @@ def reconcile_upgrades(
                 f"upgrade {upgrade.id}: applied_with_error -> applied_with_error "
                 f"(Razorpay retry failed: {exc})"
             )
+            # End the read transaction, or several slow failures in a row would
+            # pass the database's idle limit and stop the whole run.
+            session.rollback()
             continue
 
         upgrade.status = "applied"
@@ -98,7 +102,7 @@ def reconcile(dry_run: bool = False) -> None:
         print("DRY RUN: Razorpay will not be called and upgrade statuses will not be changed.")
         client = None
     else:
-        client = razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+        client = make_razorpay_client(settings.razorpay_key_id, settings.razorpay_key_secret)
 
     engine = make_engine()
     with Session(engine) as session:
