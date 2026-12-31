@@ -22,12 +22,12 @@ uv run python -m scripts.setup_razorpay_plans --dry-run --relink
 
 import argparse
 
-import razorpay
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
 from core.db import make_engine
+from core.razorpay_client import make_razorpay_client
 from core.models import Plan
 
 # key -> Razorpay plan "item" description/amount (paise, INR) - must match
@@ -94,7 +94,7 @@ def setup(relink: bool = False, dry_run: bool = False) -> None:
         print("DRY RUN: Razorpay will not be called and local plan IDs will not be changed.")
         client = None
     else:
-        client = razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+        client = make_razorpay_client(settings.razorpay_key_id, settings.razorpay_key_secret)
     engine = make_engine()
 
     with Session(engine) as session:
