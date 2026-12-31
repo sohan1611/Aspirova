@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, inspect, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from core import models
@@ -178,7 +178,15 @@ def load_source_raw_listings(
     source_id: int,
     external_ids: Iterable[str] | None = None,
 ) -> dict[str, models.RawListing]:
-    query = select(models.RawListing).where(models.RawListing.source_id == source_id)
+    # Ingestion replaces raw_payload but never reads it. Loading it for a whole
+    # source passed the 20-second query limit on Unstop, about 13 KB a row, and
+    # skipped listings (12 on 2026-12-17, 3 on 2026-12-29). Reading it from one
+    # of these rows would cost a query per listing.
+    query = (
+        select(models.RawListing)
+        .where(models.RawListing.source_id == source_id)
+        .options(defer(models.RawListing.raw_payload))
+    )
     if external_ids is None:
         raw_rows = session.scalars(query).all()
         return {raw.external_id: raw for raw in raw_rows}
