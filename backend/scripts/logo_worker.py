@@ -732,23 +732,34 @@ def run_db(
             continue
         old_url = company.logo_url
         name, slug, domain = company.name, company.slug, company.domain
+        hint_url = company.logo_hint_url
+        # Lookups can outlast the idle-transaction limit, which would close the
+        # connection and lose the result. The company is read again on saving.
+        session.rollback()
+
+        def listing_texts(company_id: int = company_id) -> list[str]:
+            texts = recent_listing_texts(session, company_id)
+            session.rollback()
+            return texts
 
         def cache_lookup(
             candidate_domain: str, company_id: int = company_id
         ) -> tuple[str, dict] | None:
             owner = domain_owner(session, company_id, candidate_domain)
+            found = None
             if owner is not None and owner.logo_url:
-                return owner.logo_url, dict(owner.logo_evidence or {})
-            return None
+                found = owner.logo_url, dict(owner.logo_evidence or {})
+            session.rollback()
+            return found
 
         try:
             result = resolve_logo(
                 fetcher,
                 name,
                 domain,
-                company.logo_hint_url,
+                hint_url,
                 override,
-                lambda company_id=company_id: recent_listing_texts(session, company_id),
+                listing_texts,
                 robots,
                 cache_lookup,
                 lambda candidate, name=name: guard_outcome(guard, candidate, name),
