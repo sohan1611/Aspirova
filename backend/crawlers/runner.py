@@ -54,6 +54,7 @@ from pipeline.ingest import (
     ingest_one,
     load_board_state,
     load_source_raw_listings,
+    preload_companies,
 )
 from pipeline.retirement import (
     GOVERNMENT_NOTICE_SOURCES,
@@ -1387,7 +1388,9 @@ def crawl_aggregator(
             return result  # change-detection skip: nothing changed since last crawl
 
         shared_raw_by_external_id: dict[str, models.RawListing] | None = None
-        board_states: dict[int, object] = {}
+        board_states: dict[int, BoardState] = {}
+        known_companies: dict[str, models.Company] = {}
+        preloaded: set[str] = set()  # external ids already read ahead
         # Collect ids and stamp last_seen_at in bulk after the loop, exactly as
         # crawl_company_board already does. Without this, ingest_one falls back
         # to `opportunity.last_seen_at = func.now()` per listing, which is one
@@ -1416,26 +1419,38 @@ def crawl_aggregator(
             result["changed_slugs"] = len(committed_changed_slugs)
             result["new_opps"] += pending_new_opps
             batch.clear()
+            # Other workers edit companies too, so none is remembered for
+            # longer than one transaction.
+            known_companies.clear()
+            preloaded.clear()
             since_last_commit = 0
             pending_new_opps = 0
 
         batch: list[RawListing] = []  # ingested, not yet committed
 
-        def ingest(raw: RawListing) -> None:
+        def ingest(raws: list[RawListing], position: int) -> None:
             nonlocal shared_raw_by_external_id, since_last_commit, pending_new_opps
             nonlocal pending_programme_company_change
+            raw = raws[position]
             normalized = adapter.parse(raw)
+            if shared_raw_by_external_id is None:
+                shared_raw_by_external_id = load_source_raw_listings(session, source_id)
+            if raw.external_id not in preloaded:
+                upcoming = raws[position : position + BATCH_SIZE]
+                preload_companies(
+                    session, upcoming, shared_raw_by_external_id, known_companies, board_states
+                )
+                preloaded.update(item.external_id for item in upcoming)
             company = resolve_company(
                 session,
                 normalized.company_name,
                 normalized.company_domain,
                 logo_hint_url=normalized.company_logo_url,
+                known=known_companies,
             )
             pending_programme_company_change = _note_company_change(
                 session, company, pending_changed_slugs, pending_programme_company_change
             )
-            if shared_raw_by_external_id is None:
-                shared_raw_by_external_id = load_source_raw_listings(session, source_id)
             if company.id not in board_states:
                 board_states[company.id] = load_board_state(
                     session,
@@ -1476,6 +1491,8 @@ def crawl_aggregator(
             # the whole cache rather than risk a later listing
             # touching one.
             board_states = {}
+            known_companies.clear()
+            preloaded.clear()
             shared_raw_by_external_id = None
             since_last_commit = 0
             pending_new_opps = 0
@@ -1490,21 +1507,21 @@ def crawl_aggregator(
             _emit(f"    listing error ({external_id}): {_describe(exc)}")
 
         def ingest_one_by_one(raws: list[RawListing]) -> None:
-            for raw in raws:
+            for position, raw in enumerate(raws):
                 try:
-                    ingest(raw)
+                    ingest(raws, position)
                     commit_batch()
                 except Exception as exc:
                     discard_batch()
                     note_error(exc, raw.external_id)
 
-        for raw in raw_listings:
+        for position, raw in enumerate(raw_listings):
             if stop_now():
                 stopped_early = True
                 result["status"] = "partial"
                 break
             try:
-                ingest(raw)
+                ingest(raw_listings, position)
                 if since_last_commit >= BATCH_SIZE:
                     commit_batch()
             except Exception as exc:
