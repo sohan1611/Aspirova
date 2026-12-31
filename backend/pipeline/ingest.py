@@ -39,6 +39,7 @@ the round-trip-per-listing problem this refactor exists to fix.
 # Only the latter should trigger a regeneration.
 
 import hashlib
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -68,6 +69,9 @@ from pipeline.role_signals import merge_role_signals
 from pipeline.skills import extract_opportunity_skills
 
 RAW_LISTING_EXTERNAL_ID_CHUNK_SIZE = 500
+# Keeps one read-ahead well inside the 20-second query limit: whole listings,
+# with their descriptions, are read. A company with more is read on its own.
+PRELOAD_MAX_LISTINGS = 500
 # Its text is written by hand after checking the organiser's page, so it is never
 # judged by length (see _fuller_description).
 REVIEWED_SOURCE = "curated_events"
@@ -239,29 +243,96 @@ def load_board_state(
     if raw_by_external_id is None:
         raw_by_external_id = load_source_raw_listings(session, source_id)
 
-    opportunities_by_id: dict[int, models.Opportunity] = {}
-    opportunities_by_slug: dict[str, models.Opportunity] = {}
-    if company_id is not None:
-        opportunities = session.scalars(
-            select(models.Opportunity).where(models.Opportunity.company_id == company_id)
-        ).all()
-        for opportunity in opportunities:
-            opportunities_by_id[opportunity.id] = opportunity
-            opportunities_by_slug[opportunity.slug] = opportunity
+    if company_id is None:
+        return BoardState(raw_by_external_id)
+    return _load_company_states(session, [company_id], raw_by_external_id)[company_id]
 
-    provenance_by_key: dict[tuple[int, int, str], models.OpportunitySource] = {}
-    if opportunities_by_id:
-        links = session.scalars(
+
+def _load_company_states(
+    session: Session,
+    company_ids: list[int],
+    raw_by_external_id: dict[str, models.RawListing],
+) -> dict[int, BoardState]:
+    """Read the listings and source links of all these companies in two queries."""
+    states = {company_id: BoardState(raw_by_external_id) for company_id in company_ids}
+    state_by_opportunity_id: dict[int, BoardState] = {}
+    for opportunity in session.scalars(
+        select(models.Opportunity).where(models.Opportunity.company_id.in_(company_ids))
+    ).all():
+        state = states[opportunity.company_id]
+        state.opportunities_by_id[opportunity.id] = opportunity
+        state.opportunities_by_slug[opportunity.slug] = opportunity
+        state_by_opportunity_id[opportunity.id] = state
+
+    if state_by_opportunity_id:
+        for link in session.scalars(
             select(models.OpportunitySource).where(
-                models.OpportunitySource.opportunity_id.in_(opportunities_by_id.keys())
+                models.OpportunitySource.opportunity_id.in_(state_by_opportunity_id.keys())
             )
-        ).all()
-        for link in links:
-            provenance_by_key[(link.opportunity_id, link.source_id, link.source_url or "")] = link
+        ).all():
+            key = (link.opportunity_id, link.source_id, link.source_url or "")
+            state_by_opportunity_id[link.opportunity_id].provenance_by_key[key] = link
+    return states
 
-    return BoardState(
-        raw_by_external_id, opportunities_by_id, opportunities_by_slug, provenance_by_key
+
+def preload_companies(
+    session: Session,
+    raw_listings: Iterable[RawListing],
+    raw_by_external_id: dict[str, models.RawListing],
+    known_companies: dict[str, models.Company],
+    board_states: dict[int, BoardState],
+) -> None:
+    """Read ahead the companies that these listings were linked to last time.
+
+    Only saves round trips. A listing whose company is not found here (new,
+    renamed, sharing its name with another company, or with too many listings)
+    is looked up on its own when its turn comes.
+    """
+    linked_ids = {
+        row.opportunity_id
+        for raw in raw_listings
+        if (row := raw_by_external_id.get(raw.external_id)) is not None
+        and row.opportunity_id is not None
+    }
+    if not linked_ids:
+        return
+    names = (
+        select(models.Company.name_normalized)
+        .join(models.Opportunity, models.Opportunity.company_id == models.Company.id)
+        .where(models.Opportunity.id.in_(linked_ids))
     )
+    companies = session.scalars(
+        select(models.Company)
+        .where(models.Company.name_normalized.in_(names))
+        .order_by(models.Company.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    same_name = Counter(company.name_normalized for company in companies)
+    not_loaded: list[int] = []
+    for company in companies:
+        if same_name[company.name_normalized] == 1:
+            known_companies.setdefault(company.name_normalized, company)
+            if company.id not in board_states:
+                not_loaded.append(company.id)
+    if not not_loaded:
+        return
+
+    # One grouped count: company_id has no full index, so counting company by
+    # company would scan every listing each time.
+    counts = session.execute(
+        select(models.Opportunity.company_id, func.count())
+        .where(models.Opportunity.company_id.in_(not_loaded))
+        .group_by(models.Opportunity.company_id)
+        .order_by(models.Opportunity.company_id)
+    ).all()
+    to_load: list[int] = []
+    room = PRELOAD_MAX_LISTINGS
+    for company_id, count in counts:
+        if count <= room:
+            room -= count
+            to_load.append(company_id)
+    if to_load:
+        board_states.update(_load_company_states(session, to_load, raw_by_external_id))
 
 
 def _lock_existing_opportunity(
