@@ -179,6 +179,9 @@ def make_engine(**kwargs) -> Engine:
                 f"{IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS}"
             )
             cursor.close()
+            # SET is undone when its transaction rolls back. Uncommitted, a first
+            # use that only read, or failed, left the connection with no limits.
+            dbapi_connection.commit()
 
     else:
         # Transaction mode: the pooler returns the server backend to the pool

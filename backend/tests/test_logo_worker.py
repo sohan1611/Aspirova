@@ -542,6 +542,41 @@ def test_dry_run_rolls_back_domains_and_logos(db_session, companies, run_worker)
     assert run_worker.notifications == []
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_lookups_run_outside_a_transaction(db_session, companies, run_worker, monkeypatch, dry_run):
+    # Postgres closes a connection whose transaction sits idle for two minutes.
+    # Slow lookups inside one lost the result for the same companies every run.
+    known_domain, found_domain = (f"{uuid4().hex}.example" for _ in range(2))
+    hint = f"https://{known_domain}/hint.png"  # fetched before any other database read
+    known, found = companies(domain=known_domain, logo_hint_url=hint), companies()
+    opportunity = db_session.scalar(
+        select(models.Opportunity).where(models.Opportunity.company_id == found.id)
+    )
+    opportunity.apply_url = f"https://{found_domain}/careers"
+    for seed, (company, domain) in enumerate([(known, known_domain), (found, found_domain)]):
+        run_worker.fetcher.homepage(domain, title=company.name, seed=seed)
+    original = run_worker.fetcher.get
+    open_during = []
+
+    def get(url, **kwargs):
+        if db_session.in_transaction():
+            open_during.append(url)
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(run_worker.fetcher, "get", get)
+    run_worker(dry_run=dry_run)
+
+    calls = [url for url, _ in run_worker.fetcher.calls]
+    assert hint in calls
+    assert f"https://{known_domain}/logo.png" in calls
+    assert f"https://{found_domain}/logo.png" in calls
+    assert open_during == []
+    db_session.refresh(known)
+    db_session.refresh(found)
+    saved = None if dry_run else "found"
+    assert (known.logo_status, found.logo_status) == (saved, saved)
+
+
 def test_offline_reports_without_engine_or_upload(tmp_path, monkeypatch, capsys):
     companies = [
         {"slug": "miss", "name": "Missing", "domain": None, "logo_url": None, "active_count": 1},
