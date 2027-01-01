@@ -14,40 +14,58 @@
 ## The canon is law
 `docs/` is the single source of truth. `docs/README.md` is the index + append-only **Decision log** (never contradict a **Binding** row without an architect amendment). Docs 01-08 cover product/architecture/data/crawler/AI/pricing/roadmap/governance. Phase handoffs + reports live in `docs/handoffs/`. **`docs/codebase-guide.md` is the map of the code** (package boundaries, data flows, how-to recipes, local testing); keep it current when you move things. **Doc 08 §3 HARD RULES are the merge gate.**
 
-## Where things stand (2026-09-04)
-*Phases 1 and 2 are long done. This section drifted two months out of date and was rewritten;
-keep it current, because it is the first thing every session reads.*
+## Where things stand (2027-01-02)
+*Every session reads this first, so keep it current: when a decision-log row changes something here,
+update it in the same PR.*
 
-- **Live and healthy.** Backend on **Render Singapore** (`https://aspirova-api.onrender.com`),
-  frontend on **Cloudflare Workers** (Worker `aspirova-web`, OpenNext, Workers Paid $5/mo) at
-  **`https://www.aspirova.org`** since 2026-12-02 (Vercel paused the team; see the decision log),
-  crawler + digests on **GitHub Actions**. DNS for aspirova.org is on Cloudflare. All production routes
-  answer 200.
-- **Database (since 2026-10-21): self-managed Postgres 17 on a DigitalOcean droplet,
-  `aspirova-db`, `168.144.242.186`, Singapore (SGP1), ~₹810/mo.** It moved off Supabase Pro
-  (₹2,900/mo). **Supabase still serves Auth and Storage (resume PDFs)**, on its Free plan since
-  2026-11-02; its old app tables are gone (final archive in R2, `archive/`). The app connects as `aspirova_app` (not a
-  superuser) over TLS; operate the box over SSH as root. Everything is in
-  `infra/db/RUNBOOK.md`: provisioning, rollback, disaster recovery. **Never run tests or write
-  scripts against it. It is production.**
-- **Scale:** ~25,800 visible opportunities across **16 sources** and 5,638 companies. Auth is live
-  (Google, GitHub, email). Application tracking, listing filters/sort/search, and both digests all
-  ship and work.
-- **The binding constraint is DISTRIBUTION, not engineering.** 12 registered users, 1 bookmark all
-  time, 0 saved searches. Features are not the bottleneck and have not been for months — see the
-  2026-09-04 audit. Weigh any proposed supply-side work against that.
+- **Live.** Backend on **Render Singapore** (`https://aspirova-api.onrender.com`), frontend on
+  **Cloudflare Workers** (Worker `aspirova-web`, OpenNext, Workers Paid $5/mo) at
+  **`https://www.aspirova.org`** since 2026-12-02, and its `/_next/static/*` files on **Cloudflare
+  Pages** at `static.aspirova.org` (2026-12-16). The crawler and scheduled emails run on
+  **GitHub Actions**. DNS is on Cloudflare. The public pages answered 200 on 2027-01-02.
+- **Database: self-managed Postgres 17 on a DigitalOcean droplet, `aspirova-db`,
+  `168.144.242.186`, Singapore (SGP1), ~₹810/mo** (since 2026-10-21). **Supabase serves only Auth
+  and Storage (resume PDFs)**, on its Free plan. The app connects as `aspirova_app` (not a
+  superuser) over TLS; operate the box over SSH as root. Provisioning, rollback and disaster
+  recovery are in `infra/db/RUNBOOK.md`. **Never run tests or write scripts against it. It is
+  production.**
+- **Scale:** about 61,500 open listings from **19 sources** and 5,700 companies (public `/stats`,
+  2027-01-02). It counts open listings only, so totals from before 2026-11-03 are not comparable.
+  Sign-in is by Google, GitHub or email.
+- **The binding constraint is DISTRIBUTION, not engineering** (founder's ruling; the 2026-11-16 row
+  on the Apply gate says the same of sign-ups). Weigh any proposed supply-side work against that.
+  This repo is public, so keep user numbers out of this file.
+
+### Changed since September
+*Each date is a row in the [decision log](docs/README.md). Read the row before touching that area;
+how the code works is in the [codebase guide](docs/codebase-guide.md).*
+
+- **Plans:** Pro sells only what runs (2026-11-03), and Pro is the only plan on sale; Pro Lite is
+  closed to new sales (2026-12-04). Checkout is off on the live site: `/pricing` offers a waitlist
+  until `NEXT_PUBLIC_PAYMENTS_ENABLED` is `true`.
+- **Applying needs sign-in; reading stays public** (2026-11-02, extended to every application link
+  2026-12-10).
+- **Listing pages are rendered India-first on the server** (2026-12-14).
+- **Readers must agree to the digest** (2026-12-23): accounts created since 24 December get none until
+  they say yes. The rule is in `backend/core/digest_consent.py`.
+- **Email is moving from Resend to Cloudflare Email Sending, one group at a time, with Resend removed
+  last** (2026-12-23). The `EMAIL_CLOUDFLARE_GROUPS` setting says which groups have moved. Digests and
+  weekly reports use Cloudflare only for readers with a stored yes.
+- **The API runs six database queries at a time** (2026-12-23). Raise that only with the database's CPU.
 
 ### Rulings that still bind day-to-day
 - **Lever-2 (moving the DB *for latency*) stays CLOSED.** Re-measured 2026-09-04: the variance
   was database CPU, not the Mumbai hop, so fix query shape. The 2026-10-21 move was for **cost**.
   It landed in Singapore only because Render runs there (decision log, 2026-10-21).
-- **Absence is evidence only when the crawl that missed a listing could have seen it.** Only
-  `FULL_INVENTORY_SOURCES` may retire on absence; see `pipeline/expire.py`. Violating this closed
-  ~2,000 live jobs in one crawl.
+- **Absence is evidence only when the crawl that missed a listing could have seen it.** An aggregator
+  may retire on absence only if it is in `FULL_INVENTORY_SOURCES`. A company board is judged on its
+  own successful, complete run, never on another board's (2026-12-23, F04/F05); Workday and Amazon
+  searches never prove absence. See `backend/pipeline/expire.py`. Violating this closed ~2,000 live
+  jobs in one crawl.
 - **All AI remains deferred by founder ruling.** Deterministic paths only; anything that writes
   `summary` must respect `meta.summary_source` so the AI upgrade is not foreclosed.
-- **Nothing ships on a green gate alone** (Doc 08 §3): exercise a change against real production
-  data or a real rendered DOM and record the numbers in the PR.
+- **Nothing ships on a green gate alone** (decision log, 2026-08-17): exercise a change against real
+  production data or a real rendered DOM and record the numbers in the PR.
 
 ## Local setup (after clone/unzip on a new machine)
 - **Backend:** Python 3.12+ and `uv`. `cd backend && uv sync`, then `uv run uvicorn api.main:app --reload`. Tests: `uv run pytest`. Migrations: `uv run alembic upgrade head`.
@@ -61,4 +79,4 @@ keep it current, because it is the first thing every session reads.*
 - Branch for changes; commit/push when the work for a part is done and green (ruff + black + pytest for backend; eslint + tsc for frontend).
 
 ## Cloud infra (all under the user's accounts; secrets already configured)
-DigitalOcean (Singapore droplet, the app database, daily backups) · Supabase (Mumbai, Auth + Storage only) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Cloudflare (DNS, WAF, Workers Paid $5: frontend; R2 `aspirova-next-cache`, D1 `aspirova-next-tags`) · Vercel (Hobby, paused, domain registrar only) · GitHub Actions (crawler + CI). `DATABASE_URL` (the droplet) and `SUPABASE_DB_URL` (Supabase, used only for the nightly Auth backup) are GitHub Actions secrets. Phase 2 will add: Razorpay, Resend, Upstash, and R2/B2 (user creates these when prompted).
+DigitalOcean (Singapore droplet, the app database, daily backups) · Supabase (Mumbai, Auth + Storage only) · Render (Singapore, $7 Starter, `render.yaml` blueprint) · Cloudflare (DNS, WAF, Workers Paid $5: frontend; Pages `aspirova-static`: static files; R2 `aspirova-next-cache`, D1 `aspirova-next-tags`; Email Sending) · Vercel (domain registrar only) · GitHub Actions (crawler + CI). `DATABASE_URL` (the droplet) and `SUPABASE_DB_URL` (Supabase, used only for the nightly Auth backup) are GitHub Actions secrets. The code also integrates Resend (email, being replaced by Cloudflare Email Sending), Razorpay (payments, switched off on the live site), Upstash Redis (optional cache and rate limits) and R2 (backups and company logos).
