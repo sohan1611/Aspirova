@@ -255,11 +255,13 @@ def test_rescue_requires_same_posting_title_and_path(location, body, same):
         ("jobs.lever.co", '<meta name="robots" content="noindex">', False),
         ("jobs.eu.lever.co", '<meta name="robots" content="noindex">', False),
         ("jobs.lever.co", "", True),
+        ("jobs.ashbyhq.com", '<meta name="robots" content="noindex,nofollow" />', False),
+        ("jobs.ashbyhq.com", "", True),
         # Other sites use noindex for their own reasons, so it proves nothing there.
         ("example.org", '<meta name="robots" content="noindex">', True),
     ],
 )
-def test_rescue_ignores_the_page_of_a_job_lever_no_longer_lists(host, robots, same):
+def test_rescue_ignores_the_page_of_a_job_the_board_no_longer_lists(host, robots, same):
     body = f"<head>{robots}</head><h1>Software Engineer Intern</h1><a>Apply for this job</a>"
     with httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=body))
