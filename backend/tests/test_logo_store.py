@@ -23,7 +23,7 @@ from pipeline.company_logos import (
     MAX_BODY_BYTES,
     FetchResult,
     Params,
-    wikimedia_logo_url,
+    wikimedia_logo_urls,
 )
 
 
@@ -286,37 +286,54 @@ def test_ddg_google_404_placeholders_ignored() -> None:
     [((192, 64), True), ((64, 64), True), ((160, 100), True), ((320, 64), False)],
 )
 def test_p154_aspect_gate(size: tuple[int, int], accepted: bool) -> None:
-    url = wikimedia_logo_url("Acme logo.png")
+    url = wikimedia_logo_urls("Acme logo.png")[0]
     result = image_result(patterned_image(size), url=url)
-    logo = best_logo(ImageFetcher({url: result}), [url], p154_url=url)
+    logo = best_logo(ImageFetcher({url: result}), [url], p154_urls=[url])
     assert (logo is not None) == accepted
 
 
 def test_wide_p154_is_used_only_after_domain_icons_fail() -> None:
     icon = "https://acme.example/icon.png"
-    p154 = wikimedia_logo_url("Acme.svg")
+    [p154] = wikimedia_logo_urls("Acme.svg")
     responses = {
         icon: image_result(patterned_image((32, 32)), url=icon),
         p154: image_result(patterned_image((384, 128)), url=p154),
     }
     fetcher = ImageFetcher(responses)
-    logo = best_logo(fetcher, [icon, p154], p154_url=p154)
+    logo = best_logo(fetcher, [icon, p154], p154_urls=[p154])
     assert logo and logo.url == icon
     assert fetcher.calls == [icon]
     responses[icon] = image_result(patterned_image((16, 16)), url=icon)
     fetcher.calls.clear()
-    logo = best_logo(fetcher, [icon, p154], p154_url=p154)
+    logo = best_logo(fetcher, [icon, p154], p154_urls=[p154])
     assert logo and logo.url == p154
     assert fetcher.calls == [icon, p154]
 
 
 def test_p154_is_not_lost_after_four_invalid_icons() -> None:
     icons = [f"https://acme.example/{index}.png" for index in range(4)]
-    p154 = wikimedia_logo_url("Acme.svg")
+    [p154] = wikimedia_logo_urls("Acme.svg")
     responses = {url: image_result(patterned_image((16, 16)), url=url) for url in icons}
     responses[p154] = image_result(patterned_image((192, 64)), url=p154)
-    logo = best_logo(ImageFetcher(responses), [*icons, p154], p154_url=p154)
+    logo = best_logo(ImageFetcher(responses), [*icons, p154], p154_urls=[p154])
     assert logo and logo.url == p154
+
+
+def test_commons_copy_is_used_only_when_the_original_cannot_be_fetched() -> None:
+    original, copy = wikimedia_logo_urls("Acme.png")
+    enlarged = image_result(patterned_image((330, 110)), url=copy)
+    missing = image_result(patterned_image((330, 110)), url=original, status=404)
+    # An original over the size limit gives no result at all.
+    for responses in ({copy: enlarged}, {original: missing, copy: enlarged}):
+        fetcher = ImageFetcher(responses)
+        logo = best_logo(fetcher, [original, copy], p154_urls=[original, copy])
+        assert logo and logo.url == copy
+        assert fetcher.calls == [original, copy]
+    # Commons enlarges small images, so a copy must not hide a tiny original.
+    tiny = image_result(patterned_image((60, 20)), url=original)
+    fetcher = ImageFetcher({original: tiny, copy: enlarged})
+    assert best_logo(fetcher, [original, copy], p154_urls=[original, copy]) is None
+    assert fetcher.calls == [original]
 
 
 def test_large_cmyk_jpeg_is_accepted_only_for_ats_board() -> None:
