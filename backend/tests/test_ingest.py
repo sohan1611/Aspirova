@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 from core import models
 from core.adapters import NormalizedListing, RawListing
 from crawlers import runner
+from crawlers.ashby import AshbyAdapter
+from crawlers.common import content_hash
 from pipeline.ingest import ingest_one, load_board_state
 
 
@@ -1639,3 +1641,43 @@ def test_stored_picture_goes_when_the_listing_is_read_again(db_session: Session,
     assert refreshed.description_raw.split() == ["Analyse", "data.", "Know", "Python."]
     assert "Python" in refreshed.skills
     assert refreshed.slug in changed_slugs
+
+
+def test_a_stored_dead_ashby_link_moves_to_the_companys_own_page(db_session, seeded):
+    """Saronic, 2027-01-01: the job text had not changed, only where a student can apply."""
+    source, _, company = seeded
+    source.slug = "test-ashby-own-page"
+    job = {
+        "id": "081117fe-9d43-476a-994b-3e143771522d",
+        "title": "Marine Cost Engineer",
+        "jobUrl": "https://jobs.ashbyhq.com/saronic/081117fe-9d43-476a-994b-3e143771522d",
+        "location": "Austin",
+        "isRemote": False,
+        "descriptionPlain": "Estimate the cost of building ships.",
+    }
+    adapter = AshbyAdapter(board_token="saronic", company_name=company.name)
+    before = RawListing(
+        source_slug="ashby",
+        external_id=job["id"],
+        source_url=job["jobUrl"],
+        content_hash=content_hash(job),
+        raw_payload=dict(job),
+    )
+    stored, created = _ingest(db_session, source.id, company.id, before, adapter.parse(before))
+    assert created and stored.apply_url == job["jobUrl"]
+
+    changed: set[str] = set()
+    now = adapter._raw_listing(dict(job))
+    again, created = _ingest(
+        db_session, source.id, company.id, now, adapter.parse(now), changed_slugs=changed
+    )
+
+    assert not created and again.id == stored.id
+    assert again.apply_url == (
+        "https://www.saronic.com/careers/joblistings"
+        "?ashby_jid=081117fe-9d43-476a-994b-3e143771522d"
+    )
+    assert changed == {again.slug}  # so its page is refreshed
+    changed.clear()
+    _ingest(db_session, source.id, company.id, now, adapter.parse(now), changed_slugs=changed)
+    assert changed == set()
