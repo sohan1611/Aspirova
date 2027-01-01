@@ -259,7 +259,7 @@ def test_repair_script_ends_its_transaction_between_slow_failures() -> None:
     events = []
     rows = [
         (
-            SimpleNamespace(id=number, status="applied_with_error"),
+            SimpleNamespace(id=number, status="applied_with_error", kind="same_period_upgrade"),
             SimpleNamespace(razorpay_sub_id=f"sub_{number}"),
             SimpleNamespace(key="pro", razorpay_plan_id="plan_1"),
         )

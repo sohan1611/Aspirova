@@ -57,6 +57,8 @@ class FakeSession:
             return self.user
         if entity is models.Plan:
             return self.plan
+        if entity is models.SubscriptionUpgrade:
+            return None
         raise AssertionError(f"Unexpected scalar query for {entity}")
 
     def add(self, instance) -> None:

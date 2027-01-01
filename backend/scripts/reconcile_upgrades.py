@@ -1,9 +1,10 @@
-"""Retry paid subscription upgrades whose Razorpay plan edit previously failed.
+"""Retry paid plan changes whose Razorpay step previously failed.
 
 The payment and local entitlement are deliberately retained when the initial
 Razorpay subscription edit fails: a customer who paid must keep access. This
 script repairs the remaining Razorpay schedule change so its next renewal uses
-the upgraded plan. Use ``--dry-run`` first when operating against live billing.
+the upgraded plan. For a switch to annual it cancels the old monthly plan, which
+the prepaid annual term replaced. Use ``--dry-run`` first when operating against live billing.
 
 Usage:
 uv run python -m scripts.reconcile_upgrades
@@ -29,7 +30,7 @@ def reconcile_upgrades(
     *,
     dry_run: bool = False,
 ) -> tuple[int, int, int]:
-    """Retry every failed Razorpay plan edit and return found, fixed, failing counts."""
+    """Retry every failed Razorpay step and return found, fixed, failing counts."""
 
     rows = session.execute(
         select(models.SubscriptionUpgrade, models.Subscription, models.Plan)
@@ -45,6 +46,12 @@ def reconcile_upgrades(
 
     if dry_run:
         for upgrade, subscription, target_plan in rows:
+            if upgrade.kind == "monthly_to_annual_switch":
+                print(
+                    f"would retry upgrade {upgrade.id}: cancel old monthly subscription "
+                    f"{subscription.razorpay_sub_id}"
+                )
+                continue
             print(
                 f"would retry upgrade {upgrade.id}: subscription {subscription.razorpay_sub_id} "
                 f"to target plan {target_plan.key}"
@@ -59,13 +66,17 @@ def reconcile_upgrades(
     still_failing = 0
     for upgrade, subscription, target_plan in rows:
         try:
-            client.subscription.edit(
-                subscription.razorpay_sub_id,
-                {
-                    "plan_id": target_plan.razorpay_plan_id,
-                    "schedule_change_at": "cycle_end",
-                },
-            )
+            if upgrade.kind == "monthly_to_annual_switch":
+                client.subscription.cancel(subscription.razorpay_sub_id, {"cancel_at_cycle_end": 0})
+                subscription.razorpay_sub_id = None
+            else:
+                client.subscription.edit(
+                    subscription.razorpay_sub_id,
+                    {
+                        "plan_id": target_plan.razorpay_plan_id,
+                        "schedule_change_at": "cycle_end",
+                    },
+                )
         except Exception as exc:
             still_failing += 1
             print(

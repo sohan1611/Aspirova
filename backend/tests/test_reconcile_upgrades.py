@@ -62,8 +62,10 @@ class FakeRazorpayClient:
         self.subscription = FakeRazorpaySubscription(self)
 
 
-def _row(upgrade_id: int, *, status: str = "applied_with_error") -> UpgradeRow:
-    upgrade = SimpleNamespace(id=upgrade_id, status=status)
+def _row(
+    upgrade_id: int, *, status: str = "applied_with_error", kind: str = "same_period_upgrade"
+) -> UpgradeRow:
+    upgrade = SimpleNamespace(id=upgrade_id, status=status, kind=kind)
     subscription = SimpleNamespace(razorpay_sub_id=f"sub_reconcile_{upgrade_id}")
     target_plan = SimpleNamespace(
         key=f"pro_reconcile_{upgrade_id}",
@@ -140,6 +142,15 @@ def test_reconcile_dry_run_does_not_call_razorpay_or_change_status(capsys) -> No
     output = capsys.readouterr().out
     assert "would retry upgrade 108" in output
     assert "would retry upgrade 109" in output
+
+
+def test_reconcile_dry_run_says_an_annual_switch_would_be_cancelled(capsys) -> None:
+    row = _row(112, kind="monthly_to_annual_switch")
+    client = FakeRazorpayClient()
+
+    assert reconcile_upgrades(FakeSession([row]), client, dry_run=True) == (1, 0, 1)
+    assert row[1].razorpay_sub_id == "sub_reconcile_112"
+    assert "cancel old monthly subscription sub_reconcile_112" in capsys.readouterr().out
 
 
 def test_reconcile_continues_after_first_failure() -> None:
