@@ -94,9 +94,7 @@ infra/      Database droplet runbook and provisioning
 pricing model, the engineering rules, and an **append-only decision log** recording every binding
 ruling with its reasoning — including the ones that turned out to be wrong, and why.
 
-The work is split between two AI agents under human direction: a **Chief Architect** that designs,
-reviews and rules on the canon, and an **implementation agent** that builds against written work
-orders. Every change is architect-reviewed, and the merge gate is CI-green, not local-green.
+Every change is architect-reviewed, and the merge gate is CI-green, not local-green.
 
 Start with [`docs/README.md`](docs/README.md) — the canon index and decision log. To find your way
 around the code itself, read [`docs/codebase-guide.md`](docs/codebase-guide.md): what each package
