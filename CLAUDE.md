@@ -3,16 +3,17 @@
 *This file auto-loads every session. Read it first, then `docs/`. It re-establishes the full working context on any machine.*
 
 ## What this is
-**Aspirova** — an AI-powered career-intelligence platform for students that *auto-discovers* opportunities (internships/jobs/hackathons/fellowships) from public sources. **Not** a job board; companies never post here. Tagline: "Every opportunity. One place." Built by a student, intended to scale.
+**Aspirova** — a career-intelligence platform for students that *auto-discovers* opportunities (internships/jobs/hackathons/fellowships) from public sources. **Not** a job board; companies never post here. Tagline: "Every opportunity. One place." Built by a student, intended to scale.
 
-## The permanent role model (do not break this)
-- **Claude Opus = Chief Architect / CPO / Data & AI Strategist.** Designs architecture, reviews work, makes decisions, writes planning/governance docs. **Never writes implementation code, never makes PRs, never modifies app files.**
-- **Claude Sonnet = Lead Engineer.** Implements against the architect's handoffs. (OpenAI Codex could replace Sonnet later; the canon, not the agent, is authoritative.)
-- Switch with `/model claude-opus-4-8` (architect) or `/model claude-sonnet-4-6` (engineer). The user drives which is active.
-- **Cadence:** Opus hands off a phase → Sonnet builds it part-by-part (each part: implement → test → commit on a branch) → Sonnet writes a Phase Report → user pings Opus to review and issue the next phase.
+## Who does what
+- **The founder decides** product, pricing, money, and anything that can't be undone.
+- **Claude designs, writes, tests, reviews and merges the code.** Merge only when CI is green and the change was checked on real data or a real page.
+- **Codex helps only when the founder asks for it.** Claude still reviews and merges that work.
+- **Stop and ask the founder first** for: production migrations and backfills, irreversible changes to production data, reversing a Binding ruling, pricing, spending money, and outbound email.
+- **The canon is authoritative, not the agent.** If the code has to differ from `docs/`, amend the document in the same change.
 
 ## The canon is law
-`docs/` is the single source of truth. `docs/README.md` is the index + append-only **Decision log** (never contradict a **Binding** row without an architect amendment). Docs 01-08 cover product/architecture/data/crawler/AI/pricing/roadmap/governance. Phase handoffs + reports live in `docs/handoffs/`. **`docs/codebase-guide.md` is the map of the code** (package boundaries, data flows, how-to recipes, local testing); keep it current when you move things. **Doc 08 §3 HARD RULES are the merge gate.**
+`docs/` is the single source of truth. `docs/README.md` is the index + append-only **Decision log** (never contradict a **Binding** row unless the founder agrees and a new row records it). Docs 01-08 cover product/architecture/data/crawler/AI/pricing/roadmap/governance. Phase handoffs + reports live in `docs/handoffs/`. **`docs/codebase-guide.md` is the map of the code** (package boundaries, data flows, how-to recipes, local testing); keep it current when you move things. **Doc 08 §3 HARD RULES are the merge gate.**
 
 ## Where things stand (2027-01-02)
 *Every session reads this first, so keep it current: when a decision-log row changes something here,
