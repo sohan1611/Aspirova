@@ -33,9 +33,10 @@ If this guide and the code disagree, the code wins. Fix the guide in the same PR
                          └──────────────▲───────────────┘
                                         │ same models, same DATABASE_URL secret
                          ┌──────────────┴───────────────┐        ┌──────────────────────────────┐
-                         │ GitHub Actions cron jobs     │──────► │ Resend (email), R2 (backups, │
-                         │ crawl, liveness, digests,    │        │ logos), Telegram, Google     │
-                         │ backups (backend/scripts)    │        │ Indexing API                 │
+                         │ GitHub Actions cron jobs     │──────► │ Cloudflare Email Sending and │
+                         │ crawl, liveness, digests,    │        │ Resend (§4.4), R2 (backups,  │
+                         │ backups (backend/scripts)    │        │ logos), Telegram, Google     │
+                         │                              │        │ Indexing API                 │
                          └──────────────────────────────┘        └──────────────────────────────┘
 ```
 
@@ -60,8 +61,8 @@ Two rules shape everything:
 | `backend/pipeline/` | What happens to data after a fetch: ingest, dedup, expiry, liveness, enrichment, notifications |
 | `backend/scripts/` | Command-line entry points run by GitHub Actions or by hand (see §6) |
 | `backend/migrations/` | Alembic migrations. The schema contract: `core/models.py` mirrors them |
-| `backend/data/` | Curated JSON: company boards, reviewed organiser events (`curated_events.json`, which says how to add one; `pipeline/ingest.py` never lets another source replace their text), programmes, hiring calendar, taxonomy, prestige lists |
-| `backend/tests/` | Pytest suite (about 7,200 tests). Runs against a throwaway pgvector Postgres |
+| `backend/data/` | Curated JSON: company boards, reviewed organiser events (`curated_events.json`, which says how to add one; `pipeline/ingest.py` never lets another source replace their text), programmes, hiring calendar, taxonomy, prestige lists, company logo overrides |
+| `backend/tests/` | Pytest suite (about 8,100 tests). Runs against a throwaway pgvector Postgres |
 | `frontend/app/` | Next.js App Router routes. One folder per URL |
 | `frontend/components/` | React components. `components/ui/` holds the shadcn/Radix primitives |
 | `frontend/lib/` | Typed API client (`api.ts`, `types.ts`), query-string helpers, formatting and pure logic |
@@ -113,7 +114,8 @@ The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through 
 | AI calls | `core/ai_client.py` | No provider SDK import anywhere else. Blank keys use a local stub. All AI is deferred by founder ruling |
 | Plan gating | `core/gating.py` (`can(db, user, feature)`) | Never compare plan names in code |
 | Email | `core/email_client.send_email` → `core/email_outbox.py` | Every send is a durable outbox row with a budgeted lease before any HTTP call |
-| DB connections | `core/db.make_engine` | Connection timeouts and guards live in one place |
+| DB connections | `core/db.make_engine` | Every connection gets a 20-second limit per statement and a 2-minute limit on an idle open transaction. API requests share a pool of six (`api/deps.py`) |
+| Razorpay | `core/razorpay_client.make_razorpay_client` | Every call has a time limit. `RazorpayNoAnswer` means the outcome is unknown, so never report success or failure |
 
 ---
 
@@ -132,16 +134,19 @@ The seams the canon depends on (Doc 08 §5) are deliberately narrow. Go through 
    ingests the rest with a few parallel workers, one DB session per board.
 3. **Crawl aggregators** with `--group aggregator`: Unstop, Devpost, Devfolio, RemoteOK, government
    notice boards and others (`AGGREGATOR_ADAPTERS`, same file). One fetch spans many companies, so each
-   listing's company is resolved by name (`pipeline/company_resolution.py`). Each source has its own
-   time budget. Every fetch also records how much of the source it saw (`crawlers/coverage.py`); only
-   a crawl marked `complete` there counts as evidence in step 4.
+   listing's company is resolved by name (`pipeline/company_resolution.py`). `preload_companies` in
+   `pipeline/ingest.py` first reads the known companies of the next 25 listings together, only to save
+   database round trips. Each source has its own time budget. Every fetch also records how much of the
+   source it saw (`crawlers/coverage.py`); only a crawl marked `complete` there counts as evidence in
+   step 4.
 4. **Retire what disappeared** (`scripts.expire_missing` → `pipeline/expire.py`). A listing closes when
    its deadline passes or when a crawl that *could have seen it* did not. Only boards crawled in full
    and the sources in `FULL_INVENTORY_SOURCES` may retire on absence, and only when the crawl saw at
    least half of what was open. Breaking this rule once closed about 2,000 live jobs.
 5. **Hide, prune and check liveness.** `compute_hidden`, `cleanup_expired_competitions`, then
    `check_listing_liveness` (`pipeline/liveness.py`), which visits apply pages within a time budget and
-   closes a listing only on positive evidence. `rescue_closed_listings` re-opens recent false closures.
+   closes a listing only on positive evidence. `rescue_closed_listings` re-opens recent false closures,
+   but never from a Lever or Ashby page marked `noindex`: the company has unlisted that job.
    `pipeline/liveness.py` holds the HTTP side (per-host limits, the Workday checker, batching) and the
    loop; which listings to check and every write back to `opportunities` live in
    `pipeline/liveness_db.py`.
@@ -230,11 +235,43 @@ scripts.notification_worker (cron) ─► one pipeline module per email composes
                                           saved_search_alerts.py  saved-search matches
                                           weekly_report.py        the weekly report
                                    ─► core.email_client.send_email()
-                                   ─► core/email_outbox.py: commit an outbox row and a budgeted lease
-                                                            (85 sends per UTC day, 10 reserved)
-                                   ─► Resend HTTP API
-Resend webhooks ─► api/delivery.py (signature check) ─► core/email_events.py (bounces, complaints)
+                                   ─► core/email_outbox.py: pick the sender, then commit an outbox
+                                                            row and a budgeted lease
+                                   ─► Cloudflare Email Sending or Resend, over HTTP
+
+Resend ─► webhook ─► api/delivery.py (signature check) ──────────────┐
+Cloudflare ─► queue ─► core/cloudflare_email_events.py (we pull it) ─┴─► core/email_events.py
 ```
+
+Payment, waitlist, report and account emails go through the same outbox, straight from the API or a
+script.
+
+**Which sender.** Email is moving from Resend to Cloudflare one group at a time (decision log,
+2026-12-23). `EMAIL_CLOUDFLARE_GROUPS` lists the groups that Cloudflare sends; blank means Resend sends
+everything. `_provider_for` in `core/email_outbox.py` decides for each email, using the groups in
+`core/email_policy.py`:
+
+| Group | Emails |
+|---|---|
+| `account` | payment, waitlist, report and account emails |
+| `alerts` | company, instant, closing-soon and saved-search alerts |
+| `digest` | the daily digest and the weekly report, and only for a reader whose yes to that email is stored; the rest stay on Resend |
+
+An email whose last attempt may have been accepted stays with the sender that made it. If Cloudflare's
+settings are missing, its emails wait in the queue and never fall back to Resend. Supabase sends the
+sign-up and password emails itself, outside this code.
+
+**Daily limit.** Both senders share one limit per UTC day: 85 attempts unless `EMAIL_DAILY_BUDGET` says
+otherwise. Digests and weekly reports leave the last 10 for other email (`EMAIL_DIGEST_RESERVE`), and
+company, instant and saved-search alerts leave the last 3 (`EMAIL_ALERT_RESERVE`). An email over the
+limit waits for the next UTC day. Each kind also has a maximum age (`POLICIES` in
+`core/email_policy.py`): a digest is only good for its own day, so a reader who missed one gets the next
+day's instead and is served first. Cloudflare has a daily limit of its own, which it reports with a 429.
+
+**Bounces and complaints.** Resend calls our webhook. Cloudflare puts events on a queue
+(`CLOUDFLARE_EMAIL_QUEUE_ID`), and every `notification_worker` run collects them before it sends.
+From either sender, a hard bounce or a complaint stops all later email to that address
+(`email_suppressions`).
 
 Sent-notification rows are the dedup key, so a re-run never mails the same thing twice. Every bulk
 email carries one-click unsubscribe headers (`core/unsubscribe.py`).
@@ -244,10 +281,13 @@ call `attempt_delivery`, the outline of one attempt. `_settle_without_sending` e
 is already accepted, finished, expired, leased, not due, cancelled or suppressed, and
 `_recipient_withdrew` if the account or saved search is gone or the reader opted out. `_close_lost_attempt`
 marks a crashed worker's attempt as unknown, and `_retire_if_exhausted` stops after too many attempts or
-once a retry could send twice. Under a global advisory lock, `_reserve_budget` takes one of the day's
-slots or defers to tomorrow. `_commit_lease` then commits the lease, slot and attempt: nothing is sent
-before that commit. `_relock_leased` locks the row again and checks that nothing changed, `_call_provider`
-submits the email once, and `_record_result` marks it sent, queued for retry, failed or dead.
+once a retry could send twice. Resend's idempotency key makes an early retry safe. Cloudflare has no such
+key, so `_settle_cloudflare_uncertainty` never resends an alert or digest that may have been accepted, and
+resends account mail at most once, after 15 minutes. Under a global advisory lock, `_reserve_budget`
+takes one of the day's slots or defers to tomorrow. `_commit_lease` then commits the lease, slot and
+attempt: nothing is sent before that commit. `_relock_leased` locks the row again and checks that nothing
+changed, `_call_provider` submits the email once, and `_record_result` marks it sent, queued for retry,
+failed or dead.
 
 The sender modules import `send_email`, `wants` and `already_sent_today` from
 `pipeline/notifications.py`. Tests replace those names on the module that sends, so a test of company
@@ -304,8 +344,8 @@ Every job runs from `backend/` with `uv run python -m <module>` against the prod
 | Workflow | When (UTC) | Runs |
 |---|---|---|
 | `crawl-tier1.yml` | daily 01:19 | The full crawl sequence in §4.1 |
-| `logos.yml` | after each crawl | `scripts.logo_worker`: find and store company logos in R2 |
-| `notifications-digest.yml` | 04:47, 06:13, 08:41, 10:23 | Company alerts, the daily digest, closing-soon alerts |
+| `logos.yml` | after each crawl | `scripts.logo_worker`: find and store company logos in R2. Wikidata's logos come straight from `upload.wikimedia.org`, because Commons' robots.txt closes its `/wiki/Special:` pages |
+| `notifications-digest.yml` | 04:47, 06:13, 08:41, 10:23 | Company alerts, the daily digest, closing-soon and saved-search alerts |
 | `weekly-report.yml` | Monday 08:00 | `verify_programmes`, then the weekly career report |
 | `calendar-refresh.yml` | daily 03:23 | `scripts.refresh_calendar`: re-read official hiring-calendar pages |
 | `telegram.yml` | daily 03:37 | `scripts.post_telegram` (dry run unless `TELEGRAM_ENABLED`) |
@@ -431,8 +471,8 @@ pnpm test       # unit tests (node --test over every *.test.mjs); CI runs the sa
 pnpm build      # needs NEXT_PUBLIC_API_URL; builds with the backend down
 ```
 
-A green gate is necessary but not enough (Doc 08 §3): exercise a change against real data or a rendered
-page and put the numbers in the PR.
+A green gate is necessary but not enough (decision log, 2026-08-17): exercise a change against real data
+or a rendered page and put the numbers in the PR.
 
 ---
 
@@ -451,7 +491,7 @@ test is right.
   provenance; it does not overwrite what the primary source says.
 - **Pay is shown only when the listing states it** (`core/pay_format.py`).
 - **Reading is public, applying needs sign-in.**
-- **Every outbound email is budgeted, deduplicated and unsubscribable.**
+- **Every outbound email is budgeted and deduplicated, and every bulk email is unsubscribable.**
 
 ---
 
