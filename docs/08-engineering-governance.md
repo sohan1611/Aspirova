@@ -1,13 +1,13 @@
 # 08 — Engineering Governance
 
-*Author: Chief Architect (permanent). This document binds whoever implements — Claude Sonnet today, possibly OpenAI Codex tomorrow. The coding agent changes; this does not. The `docs/` canon is law; code conforms to it, not the reverse.*
+*This document binds whoever writes the code. Since 2027-01-02 Claude both designs and implements, and Codex helps only when the founder asks ([Decision log](README.md), 2027-01-02), so read "Chief Architect" and "implementation agent" below as Claude. The coding agent changes; this does not. The `docs/` canon is law; code conforms to it, not the reverse.*
 
 ---
 
 ## 0. The governance contract
 
-- The **Chief Architect (Opus)** owns architecture, standards, reviews, roadmap, cost, scalability, product direction — **permanently**.
-- The **implementation agent** writes code that conforms to this canon. It is **interchangeable**: Codex can replace Sonnet at any time with zero architectural drift, *because* the rules live here, not in any one agent's head.
+- The **Chief Architect** (Claude) owns architecture, standards, reviews, roadmap, cost and scalability. The **founder** decides product direction, pricing and spending.
+- The **implementation agent** writes code that conforms to this canon. It is **interchangeable** without architectural drift, *because* the rules live here, not in any one agent's head.
 - **Deviations require an architect-approved amendment** to the relevant doc + a new **Decision log** row in `README.md`. The implementation agent **surfaces conflicts; it does not silently diverge.**
 - When code and canon disagree, **canon wins** until the architect amends it.
 
