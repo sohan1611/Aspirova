@@ -48,8 +48,10 @@ class StubResponse:
 
 
 @pytest.fixture
-def adapter() -> AshbyAdapter:
-    return AshbyAdapter(board_token="notion", company_name="Notion")
+def adapter(monkeypatch: pytest.MonkeyPatch) -> AshbyAdapter:
+    adapter = AshbyAdapter(board_token="notion", company_name="Notion")
+    monkeypatch.setattr(adapter._client, "head", lambda _url: StubResponse())
+    return adapter
 
 
 @pytest.fixture
@@ -222,3 +224,85 @@ def test_pictures_pasted_into_a_job_do_not_hide_the_text_after_them(
     assert "base64" not in json.dumps(listings[1].raw_payload)
     assert listings[0].content_hash == content_hash(plain)
     assert listings[1].content_hash != stored_hash  # so a stored copy is refreshed
+
+
+def _page_answers(adapter: AshbyAdapter, monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list:
+    """Each page check takes the next answer: a status code, or an error to raise."""
+    asked: list[str] = []
+    waiting = list(answers)
+
+    def head(url: str) -> StubResponse:
+        asked.append(url)
+        answer = waiting.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        response = StubResponse()
+        response.status_code = answer
+        return response
+
+    monkeypatch.setattr(adapter._client, "head", head)
+    return asked
+
+
+def test_a_board_whose_public_pages_are_off_is_not_read(
+    adapter: AshbyAdapter,
+    fixture_jobs: list[dict],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Helsing, 2027-01-01: 150 jobs in the feed, and every job page answered 404."""
+    monkeypatch.setattr(adapter._client, "get", lambda _url: StubResponse({"jobs": fixture_jobs}))
+    asked = _page_answers(adapter, monkeypatch, 404, 404)
+
+    assert adapter.fetch() == []
+    # "error", not "empty" or "not_found": those two can close the whole board at once.
+    assert adapter.last_board_state == "error"
+    assert adapter.health() == "degraded"
+    assert asked == [fixture_jobs[0]["jobUrl"], fixture_jobs[-1]["jobUrl"]]
+    assert "ASHBY PAGES OFF: notion" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        (200,),
+        (404, 200),
+        (403,),
+        (429,),
+        (503,),
+        (httpx.ConnectTimeout("slow"),),
+        (404, httpx.ReadTimeout("slow")),
+    ],
+)
+def test_one_missing_page_or_an_unclear_answer_does_not_stop_a_board(
+    adapter: AshbyAdapter,
+    fixture_jobs: list[dict],
+    monkeypatch: pytest.MonkeyPatch,
+    answers: tuple,
+) -> None:
+    monkeypatch.setattr(adapter._client, "get", lambda _url: StubResponse({"jobs": fixture_jobs}))
+    _page_answers(adapter, monkeypatch, *answers)
+
+    assert len(adapter.fetch()) == len(fixture_jobs)
+    assert adapter.last_board_state == "ok"
+
+
+def test_jobs_shown_only_on_the_companys_own_site_link_there(
+    fixture_jobs: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = AshbyAdapter(board_token="Saronic", company_name="Saronic")
+    job = {**fixture_jobs[0], "jobUrl": f"https://jobs.ashbyhq.com/saronic/{fixture_jobs[0]['id']}"}
+    stored_hash = content_hash(job)
+    monkeypatch.setattr(adapter._client, "get", lambda _url: StubResponse({"jobs": [job]}))
+    asked = _page_answers(adapter, monkeypatch)
+
+    (listing,) = adapter.fetch()
+    normalized = adapter.parse(listing)
+
+    assert asked == []
+    assert normalized.apply_url == (
+        f"https://www.saronic.com/careers/joblistings?ashby_jid={job['id']}"
+    )
+    # The Ashby link stays as the record of where the job was found.
+    assert normalized.source_url == listing.source_url == job["jobUrl"]
+    assert listing.content_hash != stored_hash  # so a stored copy is updated

@@ -20,6 +20,16 @@ from core.textclean import without_pictures
 from crawlers.common import USER_AGENT, build_http_timeout, build_listings, content_hash
 from core.normalize import classify_category
 
+# Companies that switched off their public Ashby pages and show their jobs on their own
+# site. Ashby still lists the jobs, but every jobs.ashbyhq.com link answers 404. Each
+# address below was opened in a browser with ?ashby_jid=<job id> and showed that job with
+# its application form (2027-01-01).
+OWN_CAREER_PAGES = {
+    "didero": "https://www.didero.ai/careers",
+    "fortell": "https://www.fortell.com/careers",
+    "saronic": "https://www.saronic.com/careers/joblistings",
+}
+
 
 class AshbyAdapter:
     """SourceAdapter for one company's Ashby job board.
@@ -76,6 +86,14 @@ class AshbyAdapter:
         self.last_board_state = "ok" if jobs else "empty"
         self._last_health = "ok"
 
+        if jobs and self._public_pages_are_off(jobs):
+            # Not read, rather than empty: the jobs are then checked page by page and
+            # closed, instead of staying open with a dead Apply link.
+            print(f"ASHBY PAGES OFF: {self.board_token}: {len(jobs)} jobs have no public page")
+            self.last_board_state = "error"
+            self._last_health = "degraded"
+            return []
+
         listings = build_listings(
             jobs,
             self._raw_listing,
@@ -85,11 +103,34 @@ class AshbyAdapter:
             self.last_board_state = "error"
         return listings
 
+    def _public_pages_are_off(self, jobs: list) -> bool:
+        """Whether the first and last job both answer "not found" on jobs.ashbyhq.com.
+
+        Two jobs, because one may have closed since Ashby built the list. Any other
+        answer, or none, leaves the board as it is.
+        """
+        if self.board_token.casefold() in OWN_CAREER_PAGES:
+            return False
+        for job in (jobs[0], jobs[-1]):
+            url = job.get("jobUrl") if isinstance(job, dict) else None
+            if not isinstance(url, str) or not url.startswith("https://jobs.ashbyhq.com/"):
+                return False
+            try:
+                if self._client.head(url).status_code not in {404, 410}:
+                    return False
+            except httpx.RequestError:
+                return False
+        return True
+
     def _raw_listing(self, job: dict) -> RawListing:
         # Before the hash, so a listing stored with its pictures counts as changed.
         for field in ("descriptionPlain", "descriptionHtml"):
             if job.get(field):
                 job[field] = without_pictures(job[field])
+        own_page = OWN_CAREER_PAGES.get(self.board_token.casefold())
+        if own_page:
+            # Also before the hash, so listings stored with the dead link are updated.
+            job["ownPageUrl"] = f"{own_page}?ashby_jid={job['id']}"
         return RawListing(
             source_slug=self.source_slug,
             external_id=job["id"],
@@ -112,7 +153,7 @@ class AshbyAdapter:
             is_remote=job.get("isRemote"),
             category=classify_category(title),
             description_raw=job.get("descriptionPlain") or "",
-            apply_url=job["jobUrl"],
+            apply_url=job.get("ownPageUrl") or job["jobUrl"],
             **posting_date_fields(self.source_slug, job.get("publishedAt")),
             deadline=None,
             deadline_confidence="unknown",
