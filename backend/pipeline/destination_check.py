@@ -47,7 +47,8 @@ _JOBICY_EXPIRED = re.compile(
     r"\b(?:this |the )?job(?: posting| listing)? (?:has expired|(?:is )?expired|"
     r"(?:is )?no longer available)\b"
 )
-_LEVER_HOSTS = {"jobs.lever.co", "jobs.eu.lever.co"}
+# These hosts keep the page of an unlisted job, and mark only those pages noindex.
+_UNLISTED_NOINDEX_HOSTS = {"jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"}
 _NOINDEX = re.compile(r"""<meta\s[^>]*name=["']robots["'][^>]*content=["'][^"']*noindex""", re.I)
 _GREENHOUSE_HOSTS = frozenset(
     {
@@ -419,9 +420,9 @@ def _record_title_match(
         return
     # Require the exact posting path and its title. A redirect
     # to a careers index or recycled generic page is no rescue.
-    # Lever keeps the page of a job its company took off the public list, and marks
+    # Lever and Ashby keep the page of a job its company took off the public list, and mark
     # it noindex. Reopening from that page undid a correct closure until the next crawl.
-    unlisted = urlsplit(current).hostname in _LEVER_HOSTS and _NOINDEX.search(body)
+    unlisted = urlsplit(current).hostname in _UNLISTED_NOINDEX_HOSTS and _NOINDEX.search(body)
     result["same_posting"] = bool(
         not unlisted
         and len(words) >= 2
