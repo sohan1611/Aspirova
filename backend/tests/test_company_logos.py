@@ -34,7 +34,7 @@ from pipeline.company_logos import (
     score_candidates,
     title_matches,
     wikidata_candidates,
-    wikimedia_logo_url,
+    wikimedia_logo_urls,
 )
 from core.normalize import company_key
 
@@ -383,7 +383,7 @@ def test_robots_disallow_skips_homepage_and_caches_per_domain() -> None:
     urls = icon_candidates("acme.example", homepage, "logo.png")
     assert any("duckduckgo.com" in url for url in urls)
     assert any("google.com" in url for url in urls)
-    assert any("commons.wikimedia.org" in url for url in urls)
+    assert any("upload.wikimedia.org" in url for url in urls)
 
 
 @pytest.mark.parametrize("robots_status", [None, 404, 500])
@@ -459,7 +459,8 @@ def test_homepage_metadata_icons_hygiene_and_final_url() -> None:
         "https://acme.example/apple-touch-icon.png",
         "https://icons.duckduckgo.com/ip3/acme.example.ico",
         "https://www.google.com/s2/favicons?domain=acme.example&sz=128",
-        "https://commons.wikimedia.org/wiki/Special:FilePath/Logo%20with%20spaces.png?width=256",
+        "https://upload.wikimedia.org/wikipedia/commons/0/05/Logo_with_spaces.png",
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/0/05/Logo_with_spaces.png/330px-Logo_with_spaces.png",
     ]
 
 
@@ -535,7 +536,34 @@ def test_failed_sources_contribute_no_signal() -> None:
     decision = discover_domain(fetcher, "Acme", [], {})
     assert (decision.status, decision.candidates) == ("not_found", {})
     assert company_key("Acme Pvt. Ltd.") == "acme"
-    assert "%2F" in wikimedia_logo_url("Logo/name.png")
+    assert all("Logo%2Fname.png" in url for url in wikimedia_logo_urls("Logo/name.png"))
+
+
+# Addresses copied from Wikimedia Commons, not worked out with our own code.
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("DHL Logo.svg", ["thumb/a/ac/DHL_Logo.svg/330px-DHL_Logo.svg.png"]),
+        ("dHL  Logo.svg", ["thumb/a/ac/DHL_Logo.svg/330px-DHL_Logo.svg.png"]),
+        (" DHL_Logo.svg ", ["thumb/a/ac/DHL_Logo.svg/330px-DHL_Logo.svg.png"]),
+        (
+            "Nypalogo.jpg",
+            ["0/0c/Nypalogo.jpg", "thumb/0/0c/Nypalogo.jpg/330px-Nypalogo.jpg"],
+        ),
+        (
+            "OYO Rooms (logo).png",
+            [
+                "1/19/OYO_Rooms_%28logo%29.png",
+                "thumb/1/19/OYO_Rooms_%28logo%29.png/330px-OYO_Rooms_%28logo%29.png",
+            ],
+        ),
+        ("RT\u00c9 logo.svg", ["thumb/9/9b/RT%C3%89_logo.svg/330px-RT%C3%89_logo.svg.png"]),
+        ("RTE\u0301 logo.svg", ["thumb/9/9b/RT%C3%89_logo.svg/330px-RT%C3%89_logo.svg.png"]),
+    ],
+)
+def test_wikimedia_addresses_match_commons(filename: str, expected: list[str]) -> None:
+    base = "https://upload.wikimedia.org/wikipedia/commons/"
+    assert wikimedia_logo_urls(filename) == [base + path for path in expected]
 
 
 def test_http_fetcher_limits_each_host_including_redirects() -> None:

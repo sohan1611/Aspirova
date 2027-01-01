@@ -1,8 +1,10 @@
 """Deterministic company-domain discovery with an injected HTTP boundary."""
 
+import hashlib
 import json
 import re
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -431,12 +433,25 @@ def discover_domain(
     return score_candidates(key, candidates, homepages)
 
 
-def wikimedia_logo_url(filename: str) -> str:
-    return (
-        "https://commons.wikimedia.org/wiki/Special:FilePath/"
-        + quote(filename, safe="")
-        + "?width=256"
-    )
+def wikimedia_logo_urls(filename: str) -> list[str]:
+    """Return the direct addresses of a Commons file, in the order to try them.
+
+    Commons' robots.txt closes the /wiki/Special: pages that redirect to these.
+    The folder names come from the MD5 of the file name as Commons stores it.
+    An SVG uses its 330 px PNG copy. Other images use the original, and the copy
+    only if the original is too large: Commons enlarges small images in copies,
+    which would hide them from the minimum size check.
+    """
+    name = re.sub(r"[ _]+", "_", unicodedata.normalize("NFC", filename)).strip("_")
+    name = name[:1].upper() + name[1:]
+    digest = hashlib.md5(name.encode(), usedforsecurity=False).hexdigest()
+    quoted = quote(name, safe="")
+    path = f"{digest[0]}/{digest[:2]}/{quoted}"
+    base = "https://upload.wikimedia.org/wikipedia/commons"
+    copy = f"{base}/thumb/{path}/330px-{quoted}"
+    if name.lower().endswith(".svg"):
+        return [f"{copy}.png"]
+    return [f"{base}/{path}", copy]
 
 
 def icon_candidates(domain: str, homepage: Homepage, p154_filename: str | None) -> list[str]:
@@ -449,5 +464,5 @@ def icon_candidates(domain: str, homepage: Homepage, p154_filename: str | None) 
         ]
     )
     if p154_filename:
-        urls.append(wikimedia_logo_url(p154_filename))
+        urls.extend(wikimedia_logo_urls(p154_filename))
     return list(dict.fromkeys(urls))

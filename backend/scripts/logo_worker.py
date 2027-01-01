@@ -49,7 +49,7 @@ from pipeline.company_logos import (
     inspect_homepage,
     same_brand_site,
     wikidata_candidates,
-    wikimedia_logo_url,
+    wikimedia_logo_urls,
 )
 from core.normalize import company_key
 
@@ -273,14 +273,14 @@ def domain_logo(
     if homepage.url and (not final_domain or not same_brand_site(domain, final_domain)):
         result.evidence["reason"] = "homepage redirected off domain"
         return result
-    p154_url = wikimedia_logo_url(p154_filename) if p154_filename else None
+    p154_urls = wikimedia_logo_urls(p154_filename) if p154_filename else []
     requests = LogoFetches(fetcher)
     logo = best_logo(
         requests,
         icon_candidates(final_domain or domain, homepage, p154_filename),
-        p154_url=p154_url,
+        p154_urls=p154_urls,
     )
-    if logo is None and p154_url is None:
+    if logo is None and not p154_urls:
         # Trusted domains bypass discovery; still require the exact entity-name
         # and current official-website match before using its P154 wordmark.
         filenames = {
@@ -289,16 +289,12 @@ def domain_logo(
             if candidate.p154_filename and same_brand_site(domain, candidate.domain)
         }
         if len(filenames) == 1:
-            p154_url = wikimedia_logo_url(next(iter(filenames)))
-            logo = best_logo(requests, [], p154_url=p154_url)
+            p154_urls = wikimedia_logo_urls(next(iter(filenames)))
+            logo = best_logo(requests, [], p154_urls=p154_urls)
     if logo is None:
         result.evidence["reason"] = "no valid icon"
         return result
-    source = (
-        "wikidata_logo"
-        if p154_url and requests.origins.get(logo.url) == p154_url
-        else "domain_icon"
-    )
+    source = "wikidata_logo" if requests.origins.get(logo.url) in p154_urls else "domain_icon"
     return image_outcome(logo, source, domain)
 
 

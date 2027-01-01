@@ -647,9 +647,10 @@ def test_offline_generic_guard_counts_distinct_domains(tmp_path):
     )
 
 
-def test_wikimedia_redirect_keeps_wikidata_source():
+@pytest.mark.parametrize("position", [0, 1])
+def test_wikimedia_redirect_keeps_wikidata_source(position):
     fetcher = FakeFetcher()
-    url = worker.wikimedia_logo_url("Example.png")
+    url = worker.wikimedia_logo_urls("Example.png")[position]
     fetcher.image(url)
     image = fetcher.responses[url]
     fetcher.responses[url] = FetchResult(
@@ -863,7 +864,7 @@ def test_trusted_homepage_redirect_uses_final_domain_icons(final_domain, accepte
 
 def test_trusted_domain_wordmark_requires_matching_official_website(monkeypatch):
     fetcher = FakeFetcher()
-    image = worker.wikimedia_logo_url("Acme.svg")
+    [image] = worker.wikimedia_logo_urls("Acme.svg")
     fetcher.image(image)
     candidates = [Candidate("other.example", {"wikidata"}, "Acme.svg")]
     monkeypatch.setattr(worker, "wikidata_candidates", lambda *_: candidates)

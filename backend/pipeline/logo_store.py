@@ -3,6 +3,7 @@
 import hashlib
 import re
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
@@ -187,12 +188,12 @@ def validate_and_normalize(
 
 
 def best_logo(
-    fetcher: Fetcher, urls: list[str], p154_url: str | None = None
+    fetcher: Fetcher, urls: list[str], p154_urls: Sequence[str] = ()
 ) -> NormalizedLogo | None:
     best = None
     existing = 0
     for url in dict.fromkeys(urls):
-        if not http_url(url) or url == p154_url:
+        if not http_url(url) or url in p154_urls:
             continue
         result = fetcher.get(url)
         if result is None or result.status != 200:
@@ -207,10 +208,11 @@ def best_logo(
             break
     # An entity's wordmark is evidence only after the domain icon path fails.
     # It must never win over a valid square icon just because it is larger.
-    if best is None and p154_url and http_url(p154_url):
-        result = fetcher.get(p154_url)
-        if result is not None:
-            best = validate_and_normalize(result, max_aspect=4.0)
+    if best is None:
+        for url in p154_urls:
+            result = fetcher.get(url)
+            if result is not None and result.status == 200:
+                return validate_and_normalize(result, max_aspect=4.0)
     return best
 
 
