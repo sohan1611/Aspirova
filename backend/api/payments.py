@@ -319,18 +319,22 @@ def _apply_annual_switch(
             subscription.id,
             upgrade.id,
         )
-        # 5. Do not roll back the annual grant: the customer keeps what they paid
-        # for, while the retained old ID permits manual double-billing repair.
-        upgrade.status = "applied_with_error"
-        db.commit()
-        _send_upgrade_reconciliation_alert(
-            db,
-            subscription,
-            target_plan,
-            upgrade,
-            old_razorpay_sub_id=old_razorpay_sub_id,
-        )
-        return
+        # The webhook clears the old ID if Razorpay reported the cancellation
+        # there first; then nothing is left to repair.
+        db.refresh(subscription, with_for_update=True)
+        if subscription.razorpay_sub_id is not None:
+            # 5. Do not roll back the annual grant: the customer keeps what they paid
+            # for, while the retained old ID permits manual double-billing repair.
+            upgrade.status = "applied_with_error"
+            db.commit()
+            _send_upgrade_reconciliation_alert(
+                db,
+                subscription,
+                target_plan,
+                upgrade,
+                old_razorpay_sub_id=old_razorpay_sub_id,
+            )
+            return
 
     # 4. Null the old ID only after Razorpay confirms cancellation. The resulting
     # subscription.cancelled webhook cannot match and revoke the new annual access.
@@ -665,6 +669,26 @@ def _apply_razorpay_webhook(db: Session, payload: dict) -> dict:
     # terminal subscription or rewind the local billing period.
     if subscription.status in _TERMINAL_STATUSES:
         return {"status": "ignored_terminal", "event": event}
+
+    annual_switch = db.scalar(
+        select(models.SubscriptionUpgrade)
+        .where(
+            models.SubscriptionUpgrade.subscription_id == subscription.id,
+            models.SubscriptionUpgrade.kind == "monthly_to_annual_switch",
+            models.SubscriptionUpgrade.status.in_(("paid", "applied_with_error")),
+        )
+        .limit(1)
+    )
+    if annual_switch is not None:
+        # The customer has paid for annual, so this ID is only the old monthly plan
+        # waiting to be cancelled. Its messages must not change the annual access.
+        if new_status in _TERMINAL_STATUSES:
+            subscription.razorpay_sub_id = None
+            if annual_switch.status == "applied_with_error":
+                annual_switch.status = "applied"
+            db.commit()
+        logger.info("Old monthly plan of subscription %s: %s", subscription.id, event)
+        return {"status": "ignored_replaced_plan", "event": event}
 
     event_time = _webhook_event_time(payload.get("created_at"))
     # Terminal events always apply: dropping a cancellation could leave paid access
