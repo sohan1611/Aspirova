@@ -20,11 +20,17 @@ from pipeline.company_resolution import resolve_company
 from scripts import logo_worker as worker
 
 
-def test_shipped_overrides_are_domain_entries():
+def test_shipped_overrides_are_domain_or_commons_image_entries():
     overrides = worker.load_overrides(worker.DEFAULT_OVERRIDES)
     assert overrides
     assert list(overrides) == sorted(overrides)
     for slug, entry in overrides.items():
+        if set(entry) == {"logo_url"}:
+            # The image file itself: Commons' robots.txt closes its /wiki/Special: pages.
+            assert entry["logo_url"].startswith(
+                "https://upload.wikimedia.org/wikipedia/commons/"
+            ), slug
+            continue
         assert set(entry) == {"domain"}, slug
         assert isinstance(entry["domain"], str), slug
         assert entry["domain"] and entry["domain"] == entry["domain"].strip(), slug

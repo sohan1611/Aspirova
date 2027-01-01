@@ -417,7 +417,7 @@
     "domain": "devrev.ai"
   },
   "dhl-express-38b99051": {
-    "domain": "dhl.com"
+    "logo_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/DHL_Express_logo.svg/500px-DHL_Express_logo.svg.png"
   },
   "directv-732c05dc": {
     "domain": "directv.com"
@@ -535,6 +535,9 @@
   },
   "ford-india-8cd9affb": {
     "domain": "ford.com"
+  },
+  "ford-motor-company-dfa6fb49": {
+    "logo_url": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Ford_logo_flat.svg"
   },
   "fortinet-da2f4179": {
     "domain": "fortinet.com"
