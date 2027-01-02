@@ -76,9 +76,12 @@ def test_closed_listing_source_is_ungated(
         response.dispose()
     assert items, "Need a closed listing to check its source"
     visit(f"/opportunity/{quote(items[0]['slug'], safe='')}")
-    source = page.get_by_role("region", name="Application actions").locator(
-        'a[target="_blank"]:not([href*="wa.me"])'
+    actions = page.get_by_role("region", name="Application actions")
+    # A page cached before its deadline shows Apply until hydration closes it.
+    expect(actions).to_contain_text(
+        re.compile(r"(Applications|Registrations) (may have )?closed")
     )
+    source = actions.locator('a[target="_blank"]:not([href*="wa.me"])')
     expect(source).to_be_visible()
     destination = source.get_attribute("href")
     assert destination

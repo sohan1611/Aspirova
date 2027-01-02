@@ -131,6 +131,17 @@ export default async function OpportunityPage({ params }: PageProps) {
   );
   const dates = listingDateText(opportunity);
   const actions = listingActionText(opportunity, { withdrawn, closed, stale }, dates);
+  // Shown for a closed listing, and swapped in when the deadline passes on a page rendered before it.
+  const closedActions = (label: string) => (
+    <div className="flex flex-wrap items-center gap-3">
+      <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{label}</span>
+      {applyHref && (
+        <Button size="lg" variant="outline" className={SOURCE_LINK_CLASSES} asChild>
+          <a href={applyHref} target="_blank" rel="noopener noreferrer">{withoutArrow(actions.verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></a>
+        </Button>
+      )}
+    </div>
+  );
   const locationSummary = summarizeLocation(opportunity.location);
   const isRole = opportunity.category === "internship" || opportunity.category === "job";
   const payText = isRole ? formatCompensation(opportunity.meta) : null;
@@ -267,20 +278,9 @@ export default async function OpportunityPage({ params }: PageProps) {
                 <TrackerStageNotice slug={opportunity.slug} />
                 <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
                   <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-3 sm:contents">
-                    <DeadlineSwitch deadline={applicationDeadline} expired={
-                      <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{expiryLabel}</span>
-                    }>{withdrawn ? (
+                    <DeadlineSwitch deadline={applicationDeadline} expired={closedActions(expiryLabel)}>{withdrawn ? (
                       <span className="inline-flex min-h-11 items-center font-medium text-destructive">Listing withdrawn</span>
-                    ) : closed ? (
-                      <div className="flex flex-wrap items-center gap-3">
-                        <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{closedLabel}</span>
-                        {applyHref && (
-                          <Button size="lg" variant="outline" className={SOURCE_LINK_CLASSES} asChild>
-                            <a href={applyHref} target="_blank" rel="noopener noreferrer">{withoutArrow(actions.verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></a>
-                          </Button>
-                        )}
-                      </div>
-                    ) : stale ? (
+                    ) : closed ? closedActions(closedLabel) : stale ? (
                       <div className="flex flex-wrap items-center gap-3">
                         <span className="inline-flex min-h-11 items-center rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-muted-foreground">{staleLabel}</span>
                         <ApplyLink slug={opportunity.slug} href={opportunity.apply_url} size="lg" variant="outline" className={SOURCE_LINK_CLASSES}>{withoutArrow(actions.verifyLabel)}<ArrowUpRight className="size-4 shrink-0" aria-hidden="true" /></ApplyLink>
