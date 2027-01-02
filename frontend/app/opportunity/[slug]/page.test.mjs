@@ -15,12 +15,14 @@ const frontend = fileURLToPath(new URL("../../../", import.meta.url));
 const anchor = ({ children, href, "aria-label": ariaLabel }) => React.createElement("a", { href, "aria-label": ariaLabel }, children);
 const label = ({ children }) => React.createElement("span", {}, children);
 let current;
+let deadlinePassed;
 const requestCaches = [];
 const opportunityCalls = [];
 const similarCalls = [];
 
 beforeEach(() => {
   current = base;
+  deadlinePassed = false;
   for (const entries of requestCaches) entries.clear();
   for (const calls of [opportunityCalls, similarCalls]) calls.length = 0;
 });
@@ -56,7 +58,9 @@ function load(filename) {
       };
       if (name === "@/components/ui/badge") return { Badge: label };
       if (name === "@/components/ui/button") return { Button: label };
-      if (name === "@/components/DeadlineSwitch") return { default: ({ children }) => children };
+      if (name === "@/components/DeadlineSwitch") return {
+        default: ({ deadline, expired, children }) => deadlinePassed && deadline ? expired : children,
+      };
       if (name === "@/components/ApplyLink") return {
         default: ({ children, href }) => React.createElement("a", { href, "data-apply": true }, children),
       };
@@ -134,6 +138,19 @@ test("an approaching deadline lowers the detail ISR window, and expired markup o
   const closed = renderToStaticMarkup(await page.default(props));
   assert.doesNotMatch(closed, /"JobPosting"|data-apply/);
   assert.match(closed, /Applications closed/);
+});
+
+test("a deadline that passes on a cached page keeps an ungated source link", async () => {
+  current = { ...base, deadline: new Date(Date.now() + 30_000).toISOString(), deadline_confidence: "explicit" };
+  const actions = (html) => html.match(/<section aria-label="Application actions"[^>]*>[\s\S]*?<\/section>/)[0];
+  const open = actions(renderToStaticMarkup(await page.default(props)));
+  assert.match(open, /data-apply/);
+
+  deadlinePassed = true;
+  const expired = actions(renderToStaticMarkup(await page.default(props)));
+  assert.match(expired, /Applications closed/);
+  assert.match(expired, /href="https:\/\/example.com\/apply" target="_blank" rel="noopener noreferrer"/);
+  assert.doesNotMatch(expired, /data-apply/);
 });
 
 test("missing opportunities still return a 404 during ISR", async () => {
